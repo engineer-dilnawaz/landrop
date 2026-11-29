@@ -2,6 +2,7 @@
 // ask for gzip over plain HTTP, so the page downloads at about a third of its size with nothing to compress per request.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
 const TEXT = /\.(js|css|html|json|svg|txt|webmanifest|map)$/;
@@ -21,5 +22,5 @@ const walk = (dir) => {
     }
   }
 };
-walk(new URL("../out", import.meta.url).pathname);
+walk(fileURLToPath(new URL("../out", import.meta.url)));
 console.log(`gzip: ${(before / 1024).toFixed(0)} KB -> ${(after / 1024).toFixed(0)} KB`);
