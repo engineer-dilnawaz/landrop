@@ -6,7 +6,7 @@
   "author": "LANDrop",
   "main": "dist/main.cjs",
   "scripts": {
-    "build": "esbuild src/main.ts src/preload.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --external:bufferutil --external:utf-8-validate --outdir=dist --out-extension:.js=.cjs",
+    "build": "esbuild src/main.ts src/preload.ts --bundle --minify --platform=node --format=cjs --target=node22 --external:electron --external:bufferutil --external:utf-8-validate --outdir=dist --out-extension:.js=.cjs",
     "start": "electron .",
     "dist": "electron-builder --mac",
     "typecheck": "tsc -p .",

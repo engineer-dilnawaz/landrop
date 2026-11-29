@@ -198,6 +198,7 @@ export async function buildApp({
     await app.register(fastifyStatic, {
       root: webDir,
       cacheControl: false, // set per file below
+      preCompressed: true, // the web build ships .gz copies of its text files
       setHeaders: (res, path) => {
         // Build assets have content hashes in their names and never change; pages must be rechecked
         // so an updated LANDrop reaches phones on their next visit.
