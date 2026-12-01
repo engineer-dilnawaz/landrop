@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { hostname, networkInterfaces } from "node:os";
+import { hostname, networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import type { Socket } from "node:net";
 import { PassThrough, Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
@@ -23,6 +23,8 @@ import {
   PROTOCOL_VERSION,
   SubmitChecksumRequestSchema,
   UpdateChatMetaRequestSchema,
+  MergeDevicesRequestSchema,
+  RenameNetworkDeviceRequestSchema,
   FeedbackRequestSchema,
   type Feedback,
   UpdateGroupRequestSchema,
@@ -35,9 +37,9 @@ import {
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
-import { ChatStore, HttpError, platformOf } from "./chat.js";
+import { ChatStore, HttpError, platformOf, type GuestPlatform } from "./chat.js";
 import { LiveFiles, type TabKey } from "./live.js";
-import { hardwareAddressOf, scanNetwork as scanHostNetwork } from "./network.js";
+import { hardwareAddressOf, inSubnet, neighboursReadable as hostNeighboursReadable, routerAddress, scanNetwork as scanHostNetwork, type ScannedDevice } from "./network.js";
 import { FolderIndex } from "./folder.js";
 import { zipFolder } from "./zip.js";
 import { isAllowedOrigin } from "./origin.js";
@@ -52,8 +54,10 @@ export interface AppOptions {
   liveGraceMs?: number;
   /** The built web app. Served at "/", so devices open one address for both the app and the API. */
   webDir?: string;
-  /** Lists the other devices on the host's network; tests substitute their own. */
-  scanNetwork?: () => Promise<NetworkDevice[]>;
+  /** Lists the other devices on the host's network, checking each for LANDrop on this port; tests substitute their own. */
+  scanNetwork?: (port: number) => Promise<ScannedDevice[]>;
+  /** Whether the system lets this app see the network's devices (macOS Local Network access); tests substitute their own. */
+  neighboursReadable?: () => Promise<boolean>;
   /**
    * What identifies the phone or computer at an address, shared by all its browsers: by default its
    * Wi-Fi hardware address, or "host" for this machine. Tests substitute their own.
@@ -89,6 +93,8 @@ const LIVE_MAX_PIECE_BYTES = 2 * 1024 * 1024;
 
 /** Network scans are reused this long, so everyone opening "Available devices" at once costs one scan. */
 const NETWORK_SCAN_TTL_MS = 15_000;
+/** How long an address is taken to still belong to the same phone. */
+const SAME_ADDRESS_MS = 24 * 60 * 60 * 1000;
 
 type MessageParams = { id: string };
 
@@ -100,6 +106,7 @@ export async function buildApp({
   liveGraceMs = 10_000,
   webDir,
   scanNetwork = scanHostNetwork,
+  neighboursReadable = hostNeighboursReadable,
   machineOf = async (address) => (isHost(address) ? "host" : hardwareAddressOf(address)),
   onMessage,
   onFeedback,
@@ -225,16 +232,52 @@ export async function buildApp({
     return store.usageSince(Date.now() - 24 * 60 * 60 * 1000);
   });
 
-  let networkScan: { at: number; devices: Promise<NetworkDevice[]> } | undefined;
+  /**
+   * When the hardware address can't be read (macOS without Local Network access), browsers of one kind
+   * on one address are one phone: the router gives each device its own address and keeps it for days.
+   * Only within a day, since the address may since have gone to another phone; never for unknown kinds.
+   */
+  function machineByAddress(deviceId: string, address: string, platform: GuestPlatform): string | undefined {
+    if (platform === "other") return undefined;
+    return store.machineAt(address, platform, deviceId, Date.now() - SAME_ADDRESS_MS) ?? machineId(`address:${address}:${deviceId}`);
+  }
+
+  let networkScan: { at: number; devices: Promise<ScannedDevice[]> } | undefined;
   app.get(routes.network, async (request) => {
     authenticate(request);
-    if (!networkScan || Date.now() - networkScan.at > NETWORK_SCAN_TTL_MS) {
-      const devices = scanNetwork();
+    // "Scan again" asks for a fresh scan; opening the picker reuses a recent one.
+    const fresh = (request.query as { fresh?: string }).fresh === "1";
+    if (fresh || !networkScan || Date.now() - networkScan.at > NETWORK_SCAN_TTL_MS) {
+      const devices = scanNetwork((app.server.address() as { port: number }).port);
       networkScan = { at: Date.now(), devices };
       devices.catch(() => (networkScan = undefined)); // try again next time
     }
+    // Anything already on LANDrop is in its own list: open now (by address), or joined before (by machine).
     const usingLanDrop = new Set([...sessions.values()].map((s) => s.address));
-    return { devices: (await networkScan.devices).filter((d) => !usingLanDrop.has(d.address)) };
+    const knownMachines = new Set(store.directory().map((d) => d.machine));
+    const devices = (await networkScan.devices).filter(
+      (d) => !usingLanDrop.has(d.address) && !(d.mac && knownMachines.has(machineId(d.mac))),
+    );
+    // Only worth a word when nothing at all was found: the scan asks devices directly when the table is hidden.
+    const blocked = devices.length === 0 && !(await neighboursReadable());
+    const names = store.networkNames();
+    return {
+      devices: devices.map(({ mac, ...device }) => {
+        const name = names.get(networkKey(device.address, mac));
+        return name ? { ...device, name } : device;
+      }),
+      ...(blocked && { localNetworkBlocked: true }),
+    };
+  });
+
+  app.post(routes.networkName, async (request, reply) => {
+    authenticate(request);
+    if (!isHost(request.socket.remoteAddress)) return reply.code(403).send({ message: "Only the host can name devices" });
+    const { address, name } = parse(RenameNetworkDeviceRequestSchema, request.body);
+    const found = (await networkScan?.devices.catch(() => undefined))?.find((d) => d.address === address);
+    if (!found) throw new HttpError(404, "That device isn't on the Wi-Fi now");
+    store.setNetworkName(networkKey(address, found.mac), name);
+    return { ok: true };
   });
 
   app.get(routes.ws, { websocket: true }, (socket, request) => {
@@ -279,7 +322,8 @@ export async function buildApp({
           tab: `${message.deviceId}:${message.tabId}`,
           address: normalizeAddress(request.socket.remoteAddress),
         };
-        store.setPlatform(message.deviceId, platformOf(request.headers["user-agent"]));
+        const platform = platformOf(request.headers["user-agent"]);
+        store.setConnection(message.deviceId, platform, session.address);
         live.tabConnected(session.tab);
         for (const other of sessions.values()) {
           if (other.device.id === session.device.id) other.device.name = session.device.name;
@@ -290,10 +334,10 @@ export async function buildApp({
         // Worked out after joining, so a slow lookup never delays it; lists group browsers once it's known.
         machineOf(address)
           .then((key) => {
-            if (!key || !sessions.has(socket)) return;
-            // Hashed: other devices only need to compare machines, not learn hardware addresses.
-            const machine = createHash("sha256").update(key).digest("hex").slice(0, 16);
-            store.setMachine(device.id, machine);
+            if (!sessions.has(socket)) return;
+            const found = key ? machineId(key) : machineByAddress(device.id, address, platform);
+            if (!found) return;
+            const machine = store.setMachine(device.id, found);
             for (const s of sessions.values()) if (s.device.id === device.id) s.device.machine = machine;
             broadcast({ type: "presence:update", online: online() });
           })
@@ -461,6 +505,18 @@ export async function buildApp({
     const updated = await store.removeAvatar(device.id);
     broadcast({ type: "device:updated", device: updated });
     return updated;
+  });
+
+  app.post(routes.mergeDevices, async (request, reply) => {
+    authenticate(request);
+    if (!isHost(request.socket.remoteAddress)) return reply.code(403).send({ message: "Only the host can merge devices" });
+    const merged = store.mergeDevices(parse(MergeDevicesRequestSchema, request.body).deviceIds);
+    for (const device of merged) {
+      for (const s of sessions.values()) if (s.device.id === device.id) s.device.machine = device.machine;
+      broadcast({ type: "device:updated", device });
+    }
+    broadcast({ type: "presence:update", online: online() });
+    return { devices: merged };
   });
 
   app.get<{ Params: MessageParams }>(routes.deviceAvatar(":id"), async (request, reply) => {
@@ -675,12 +731,33 @@ export function parseRange(
   return start > end || start >= size ? "unsatisfiable" : { start, end };
 }
 
-/** The addresses other devices on this machine's networks can open to reach LANDrop. */
+/** What the host's name for a network device is kept under: its hardware address (hashed) when known, so it follows the device to a new address. */
+const networkKey = (address: string, mac: string | undefined) => (mac ? `mac:${machineId(mac)}` : `address:${address}`);
+
+/** Hashed: other devices only need to compare machines, not learn hardware addresses. */
+const machineId = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 16);
+
+/** The addresses other devices on this machine's networks can open to reach LANDrop, the likeliest first (the QR code uses it). */
 export function joinUrls(port: number): string[] {
-  return Object.values(networkInterfaces())
-    .flat()
-    .filter((net) => net && net.family === "IPv4" && !net.internal)
-    .map((net) => `http://${net!.address}:${port}`);
+  return orderJoinAddresses(networkInterfaces(), routerAddress()).map((address) => `http://${address}:${port}`);
+}
+
+/** Adapters other devices can't reach: virtual machines, containers, VPN tunnels, hotspots for nearby Apple devices. */
+const VIRTUAL_ADAPTER = /vethernet|hyper-v|wsl|virtualbox|vboxnet|vmware|vmnet|docker|bridge|utun|tun\d|tap|ppp|ipsec|zerotier|tailscale|wireguard|vpn|bluetooth|awdl|llw|anpi/i;
+
+/**
+ * This machine's IPv4 addresses in the order to offer them: the one on the router's network first (the
+ * Wi-Fi everyone else is on), then real adapters, then virtual ones. Self-assigned 169.254 addresses,
+ * which mean an adapter got no network, are left out.
+ */
+export function orderJoinAddresses(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>, gateway: string | undefined): string[] {
+  const rank = (name: string, net: NetworkInterfaceInfo) => (gateway && inSubnet(gateway, net) ? 0 : VIRTUAL_ADAPTER.test(name) ? 2 : 1);
+  return Object.entries(interfaces)
+    .flatMap(([name, nets]) => (nets ?? []).map((net) => ({ name, net })))
+    .filter(({ net }) => net.family === "IPv4" && !net.internal && !net.address.startsWith("169.254."))
+    .map((entry, order) => ({ ...entry, order, rank: rank(entry.name, entry.net) }))
+    .sort((a, b) => a.rank - b.rank || a.order - b.order)
+    .map(({ net }) => net.address);
 }
 
 /** True when the request comes from the machine running this server. */

@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     "./app": "./src/app.ts",
-    "./host": "./src/host.ts"
+    "./host": "./src/host.ts",
+    "./origin": "./src/origin.ts"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-export type EmptyKind = "search" | "unread" | "groups" | "private" | "devices";
+export type EmptyKind = "search" | "unread" | "groups" | "private";
 
 /** A flat illustration for a list with nothing in it: a soft disc, the subject in the accent colour. */
 function Art({ kind }: { kind: EmptyKind }) {
@@ -34,14 +34,6 @@ function Art({ kind }: { kind: EmptyKind }) {
           <path d="M26 28h44a8 8 0 0 1 8 8v22a8 8 0 0 1-8 8H50L36 78V66h-10a8 8 0 0 1-8-8V36a8 8 0 0 1 8-8Z" fill="currentColor" opacity=".35" />
           <rect x="35" y="43" width="26" height="19" rx="5" fill="currentColor" />
           <path d="M40 43v-4a8 8 0 0 1 16 0v4" fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
-        </>
-      )}
-      {kind === "devices" && (
-        <>
-          <rect x="18" y="30" width="44" height="30" rx="5" fill="currentColor" opacity=".55" />
-          <rect x="30" y="64" width="20" height="5" rx="2.5" fill="currentColor" opacity=".55" />
-          <rect x="58" y="38" width="20" height="34" rx="5" fill="currentColor" />
-          <circle cx="68" cy="66" r="2" fill="var(--panel)" />
         </>
       )}
     </svg>

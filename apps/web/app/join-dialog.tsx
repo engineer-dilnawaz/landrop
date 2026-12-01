@@ -6,6 +6,14 @@ import { FILLED_BUTTON, SaveIcon, ShareIcon, Sheet, copyText } from "./ui";
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+/** The links other devices can open to join: this page's own address, or the host's network addresses when it's "localhost". */
+export async function shareableLinks(networkAddresses: () => Promise<string[]>): Promise<string[]> {
+  if (!LOOPBACK.has(location.hostname)) return [location.origin];
+  // Keep this page's port, so `next dev` shares its own port rather than the server's.
+  const hosts = (await networkAddresses()).map((u) => new URL(u).hostname);
+  return hosts.map((host) => `${location.protocol}//${host}${location.port ? `:${location.port}` : ""}`);
+}
+
 /**
  * A QR code other devices scan to join. A page opened by its network address shares that
  * address; one opened as "localhost" on the host asks the server for its network addresses,
@@ -27,13 +35,7 @@ export function JoinDialog({
 
   useEffect(() => {
     let cancelled = false;
-    const load = async (): Promise<string[]> => {
-      if (!LOOPBACK.has(location.hostname)) return [location.origin];
-      // Keep this page's port, so `next dev` shares its own port rather than the server's.
-      const hosts = (await networkAddresses()).map((u) => new URL(u).hostname);
-      return hosts.map((host) => `${location.protocol}//${host}${location.port ? `:${location.port}` : ""}`);
-    };
-    load().then(
+    shareableLinks(networkAddresses).then(
       (found) => !cancelled && setUrls(found),
       () => !cancelled && setUrls([]),
     );

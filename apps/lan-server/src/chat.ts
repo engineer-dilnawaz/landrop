@@ -190,6 +190,9 @@ export class ChatStore {
     if (!deviceColumns.includes("machine")) db.exec("ALTER TABLE devices ADD COLUMN machine TEXT");
     if (!deviceColumns.includes("avatar_at")) db.exec("ALTER TABLE devices ADD COLUMN avatar_at INTEGER");
     if (!deviceColumns.includes("platform")) db.exec("ALTER TABLE devices ADD COLUMN platform TEXT");
+    if (!deviceColumns.includes("address")) db.exec("ALTER TABLE devices ADD COLUMN address TEXT");
+    if (!deviceColumns.includes("machine_merged")) db.exec("ALTER TABLE devices ADD COLUMN machine_merged INTEGER");
+    db.exec("CREATE TABLE IF NOT EXISTS network_names (key TEXT PRIMARY KEY, name TEXT NOT NULL)");
     await mkdir(join(dataDir, "avatars"), { recursive: true });
     const store = new ChatStore(db, filesDir, join(dataDir, "avatars"), broadcast);
     await store.failInterruptedUploads();
@@ -251,9 +254,22 @@ export class ChatStore {
     return true;
   }
 
-  /** What kind of device last connected, for the usage counts only; never shown to anyone. */
-  setPlatform(id: string, platform: GuestPlatform): void {
-    this.db.prepare("UPDATE devices SET platform = ? WHERE id = ?").run(platform, id);
+  /**
+   * What kind of device last connected and from which address. Used for the usage counts and to group
+   * one phone's browsers when its hardware address can't be read; never shown to anyone.
+   */
+  setConnection(id: string, platform: GuestPlatform, address: string): void {
+    this.db.prepare("UPDATE devices SET platform = ?, address = ? WHERE id = ?").run(platform, address, id);
+  }
+
+  /** The machine of another device of this kind that connected from this address since `since`, if any. */
+  machineAt(address: string, platform: GuestPlatform, exceptId: string, since: number): string | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT machine FROM devices WHERE address = ? AND platform = ? AND id != ? AND last_seen >= ? AND machine IS NOT NULL ORDER BY last_seen DESC LIMIT 1",
+      )
+      .get(address, platform, exceptId, since) as { machine: string } | undefined;
+    return row?.machine;
   }
 
   /**
@@ -314,8 +330,33 @@ export class ChatStore {
   }
 
   /** Records which phone or computer a device (one browser) runs on. */
-  setMachine(id: string, machine: string): void {
-    this.db.prepare("UPDATE devices SET machine = ? WHERE id = ?").run(machine, id);
+  /** Records which machine a device is on, unless the host merged it by hand; returns the machine it is on now. */
+  setMachine(id: string, machine: string): string {
+    this.db.prepare("UPDATE devices SET machine = ? WHERE id = ? AND machine_merged IS NULL").run(machine, id);
+    return (this.db.prepare("SELECT machine FROM devices WHERE id = ?").get(id) as { machine: string }).machine;
+  }
+
+  /** The host's names for things on the Wi-Fi that aren't on LANDrop, by hardware address (or address). */
+  networkNames(): Map<string, string> {
+    const rows = this.db.prepare("SELECT key, name FROM network_names").all() as { key: string; name: string }[];
+    return new Map(rows.map((r) => [r.key, r.name]));
+  }
+
+  /** Sets, or with an empty name clears, the host's name for one thing on the Wi-Fi. */
+  setNetworkName(key: string, name: string): void {
+    if (name) this.db.prepare("INSERT INTO network_names (key, name) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name").run(key, name);
+    else this.db.prepare("DELETE FROM network_names WHERE key = ?").run(key);
+  }
+
+  /** The host's word that these devices are one: they share a new machine that later lookups don't change. */
+  mergeDevices(ids: string[]): KnownDevice[] {
+    const unique = [...new Set(ids)];
+    const known = new Set(this.directory().map((d) => d.id));
+    if (unique.length < 2 || unique.some((id) => !known.has(id))) throw new HttpError(400, "Pick at least two devices that have joined");
+    const machine = randomBytes(8).toString("hex");
+    const update = this.db.prepare("UPDATE devices SET machine = ?, machine_merged = 1 WHERE id = ?");
+    for (const id of unique) update.run(machine, id);
+    return this.directory().filter((d) => unique.includes(d.id));
   }
 
   /** Records that a device was connected until now. */

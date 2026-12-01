@@ -19,7 +19,7 @@ import { useInstallApp } from "./install-app";
 import { CropSheet } from "./crop-sheet";
 import { deviceDetails, deviceLines } from "./device-details";
 import { AVATARS, AvatarArt, avatarPicture,  type AvatarId } from "./avatars";
-import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, ICON_BUTTON, ImageIcon, InstallIcon, NewChatIcon, PeopleIcon, Sheet, SunIcon, TickIcon, UserIcon } from "./ui";
+import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, ICON_BUTTON, ImageIcon, InstallIcon, NewChatIcon, PeopleIcon, Segmented, Sheet, SunIcon, TickIcon, UserIcon } from "./ui";
 
 export type Theme = "system" | "light" | "dark";
 
@@ -703,49 +703,6 @@ function NameForm({ selfName, onRename }: { selfName?: string; onRename: (name: 
         </button>
       </div>
     </form>
-  );
-}
-
-/** A row of options with a highlight that slides to the chosen one. */
-function Segmented<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  /** Id of the heading that names the choice. */
-  label: string;
-  options: readonly (readonly [T, string])[];
-  value: T;
-  onChange: (value: T) => void;
-}) {
-  const index = options.findIndex(([id]) => id === value);
-  return (
-    <div
-      className="relative mt-3 grid rounded-xl bg-field p-1"
-      style={{ gridTemplateColumns: `repeat(${options.length}, 1fr)` }}
-      role="radiogroup"
-      aria-labelledby={label}
-    >
-      <span
-        aria-hidden
-        className="absolute inset-y-1 left-1 rounded-lg bg-panel transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
-        style={{ width: `calc((100% - 0.5rem) / ${options.length})`, transform: `translateX(${index * 100}%)` }}
-      />
-      {options.map(([id, text]) => (
-        <button
-          key={id}
-          role="radio"
-          aria-checked={value === id}
-          onClick={() => onChange(id)}
-          className={`relative rounded-lg py-2 text-[15px] transition-colors duration-300 ${
-            value === id ? "font-medium text-foreground" : "text-muted hover:text-foreground"
-          }`}
-        >
-          {text}
-        </button>
-      ))}
-    </div>
   );
 }
 

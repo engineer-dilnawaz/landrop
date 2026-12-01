@@ -7,6 +7,29 @@ import { z } from "zod";
  */
 export const PROTOCOL_VERSION = 8;
 export const DEFAULT_LAN_PORT = 4545;
+
+/**
+ * The address of a LANDrop someone pasted or typed ("192.168.0.42", "…:4600", the full link, a
+ * ".local" name), as "http://host:port"; undefined for anything not on the local network.
+ */
+export function joinLinkFrom(input: string): string | undefined {
+  const text = input.trim();
+  if (!text) return undefined;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z]+:\/\//i.test(text) ? text : `http://${text}`);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:") return undefined;
+  const host = url.hostname.toLowerCase();
+  const octets = host.split(".").map(Number);
+  const isIpv4 = octets.length === 4 && host.split(".").every((o) => /^\d{1,3}$/.test(o)) && octets.every((o) => o <= 255);
+  const [a, b] = octets;
+  const local = isIpv4 ? a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) : host.endsWith(".local");
+  if (!local) return undefined;
+  return `http://${host}:${url.port || DEFAULT_LAN_PORT}`;
+}
 export const API_PREFIX = "/api/v1";
 
 export const MAX_TEXT_LENGTH = 64 * 1024;
@@ -55,7 +78,13 @@ export interface NetworkDevice {
   address: string;
   /** Only when the device or the router gives one out; many phones don't. */
   name?: string;
+  /** A best guess from its name and hardware address; absent when there's nothing to go on. */
+  kind?: NetworkDeviceKind;
+  /** Set when this device is itself running LANDrop: another computer's LANDrop to join. */
+  landrop?: { name: string; url: string };
 }
+
+export type NetworkDeviceKind = "router" | "phone" | "computer";
 
 const DeviceNameSchema = z.string().trim().min(1).max(MAX_DEVICE_NAME_LENGTH);
 
@@ -114,6 +143,14 @@ export const UpdateGroupRequestSchema = z
 export type UpdateGroupRequest = z.input<typeof UpdateGroupRequestSchema>;
 
 // ---------- Chat details everyone in a chat shares ----------
+
+/** The host says these devices are one phone or computer (its browsers), when LANDrop can't tell on its own. */
+export const MergeDevicesRequestSchema = z.object({ deviceIds: z.array(z.string().min(1).max(64)).min(2).max(MAX_GROUP_MEMBERS) });
+export type MergeDevicesRequest = z.input<typeof MergeDevicesRequestSchema>;
+
+/** The host's own name for something on the Wi-Fi that isn't on LANDrop; an empty name clears it. */
+export const RenameNetworkDeviceRequestSchema = z.object({ address: z.string().max(45), name: z.string().trim().max(MAX_DEVICE_NAME_LENGTH) });
+export type RenameNetworkDeviceRequest = z.input<typeof RenameNetworkDeviceRequestSchema>;
 
 export const MAX_LOUNGE_NAME_LENGTH = 40;
 
@@ -400,6 +437,8 @@ export const routes = {
   feedback: `${API_PREFIX}/feedback`,
   /** GET → { devices: NetworkDevice[] }: what else is on the host's network, minus devices using LANDrop. Takes a few seconds. */
   network: `${API_PREFIX}/network`,
+  /** POST RenameNetworkDeviceRequest (host only) → 200: names a device the last scan found. */
+  networkName: `${API_PREFIX}/network/name`,
   ws: `${API_PREFIX}/ws`,
   messages: `${API_PREFIX}/messages`,
   /** POST CreateGroupRequest → Group. */
@@ -416,6 +455,8 @@ export const routes = {
   chatRead: (id: string) => `${API_PREFIX}/chats/${id}/read`,
   /** GET (with ?token=) → the device's profile photo. PUT a JPEG, PNG or WebP (yours only); DELETE removes it. */
   deviceAvatar: (id: string) => `${API_PREFIX}/devices/${id}/avatar`,
+  /** POST MergeDevicesRequest (host only) → { devices: KnownDevice[] }: from now on these are shown as one device. */
+  mergeDevices: `${API_PREFIX}/devices/merge`,
   /** GET ?dir=… → FolderListing: what's directly inside one subfolder ("" or no dir for the top). */
   folderFiles: (id: string) => `${API_PREFIX}/messages/${id}/folder`,
   /** GET ?path=…&token=… → one file from a shared folder (add &preview=1 to show a photo or video inline). */

@@ -5,6 +5,7 @@ import { homedir, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { joinUrls } from "@landrop/lan-server/app";
 import { startHost } from "@landrop/lan-server/host";
+import { isAllowedOrigin } from "@landrop/lan-server/origin";
 import { DEFAULT_LAN_PORT, routes } from "@landrop/protocol";
 import { BrowserWindow, Menu, Notification, Tray, app, nativeImage, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell, ShareMenu, type MenuItemConstructorOptions } from "electron";
 import QRCode from "qrcode";
@@ -596,6 +597,57 @@ async function showQr() {
   await qrWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(qrPage(urls, qr))}`);
 }
 
+/**
+ * Another computer's LANDrop on this Wi-Fi (Devices → Join) opens in a window of its own; links to
+ * other sites open in the browser, not inside LANDrop.
+ */
+function openLinks(window: BrowserWindow) {
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (isLanDropAddress(url)) openOtherLanDrop(url);
+    else if (/^https?:/.test(url) || url.startsWith(LOCAL_NETWORK_SETTINGS)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  // Nor may a page take the window itself anywhere but its own LANDrop: a public site would look like
+  // LANDrop, and another computer's page must never inherit this window's preload.
+  const stayHome = (event: { preventDefault(): void }, url: string) => {
+    if (sameOrigin(url, window.webContents.getURL())) return;
+    event.preventDefault();
+    if (isLanDropAddress(url)) openOtherLanDrop(url);
+    else if (/^https?:/.test(url)) void shell.openExternal(url);
+  };
+  window.webContents.on("will-navigate", (event) => stayHome(event, event.url));
+  window.webContents.on("will-redirect", (event) => stayHome(event, event.url));
+}
+
+/** System Settings → Privacy & Security → Local Network, which the Devices tab links to when access is off. */
+const LOCAL_NETWORK_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** A plain-HTTP address on the local network, the only kind a LANDrop host serves. */
+function isLanDropAddress(url: string): boolean {
+  try {
+    const { protocol, origin } = new URL(url);
+    return protocol === "http:" && isAllowedOrigin(origin);
+  } catch {
+    return false;
+  }
+}
+
+/** Someone else's LANDrop is a guest page, as on a phone: no preload, so it can't reach this app. */
+function openOtherLanDrop(url: string) {
+  const window = new BrowserWindow({ width: 1100, height: 760, title: "LANDrop" });
+  trackWindow(window);
+  openLinks(window);
+  void window.loadURL(url);
+}
+
 function openChat() {
   if (chatWindow) {
     chatWindow.show();
@@ -605,11 +657,7 @@ function openChat() {
   chatWindow = new BrowserWindow({ width: 1100, height: 760, title: "LANDrop", webPreferences: { preload: join(__dirname, "preload.cjs") } });
   chatWindow.on("closed", () => (chatWindow = undefined));
   trackWindow(chatWindow);
-  // Links to other sites open in the browser, not inside LANDrop.
-  chatWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
+  openLinks(chatWindow);
   void chatWindow.loadURL(`http://localhost:${PORT}/`);
   app.focus({ steal: true });
 }

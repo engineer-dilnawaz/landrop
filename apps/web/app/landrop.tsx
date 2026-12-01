@@ -22,6 +22,8 @@ import {
   type KnownDevice,
   type Message,
   type MessageInfo,
+  type MergeDevicesRequest,
+  type RenameNetworkDeviceRequest,
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
@@ -252,10 +254,10 @@ async function fetchNetworkAddresses(): Promise<string[]> {
 }
 
 /** The other devices on the host's Wi-Fi that aren't using LANDrop. The host scans, so this takes a few seconds. */
-async function fetchNetworkDevices(token: string): Promise<NetworkDevice[]> {
-  const res = await fetch(serverBase() + routes.network, { headers: { authorization: `Bearer ${token}` } });
+async function fetchNetworkDevices(token: string, fresh: boolean): Promise<{ devices: NetworkDevice[]; localNetworkBlocked?: boolean }> {
+  const res = await fetch(serverBase() + routes.network + (fresh ? "?fresh=1" : ""), { headers: { authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error(`Request failed (${res.status})`);
-  return ((await res.json()) as { devices: NetworkDevice[] }).devices;
+  return (await res.json()) as { devices: NetworkDevice[]; localNetworkBlocked?: boolean };
 }
 
 /** Sends the host exactly the bytes a viewer asked for. The browser reads just that slice from disk. */
@@ -335,8 +337,12 @@ export default function LanDrop() {
     setPanel(next);
   };
   const picking = panel === "devices";
-  /** The picker's "Also on this Wi-Fi" list; undefined until the first scan finishes. */
+  /** The picker's "Not on LANDrop" list; undefined while a scan runs. */
   const [networkDevices, setNetworkDevices] = useState<NetworkDevice[]>();
+  /** The host's system won't let it see the Wi-Fi's devices (macOS Local Network access is off). */
+  const [localNetworkBlocked, setLocalNetworkBlocked] = useState(false);
+  /** Bumped by "Scan again" to rerun the scan below. */
+  const [networkScan, setNetworkScan] = useState(0);
   /** dragenter/dragleave fire for every child element; count them so the overlay doesn't flicker. */
   const dragDepth = useRef(0);
   const [viewing, setViewing] = useState<string>();
@@ -531,14 +537,18 @@ export default function LanDrop() {
   useEffect(() => {
     if (!picking || !token) return;
     let cancelled = false;
-    fetchNetworkDevices(token).then(
-      (devices) => !cancelled && setNetworkDevices(devices),
+    fetchNetworkDevices(token, networkScan > 0).then(
+      (scan) => {
+        if (cancelled) return;
+        setNetworkDevices(scan.devices);
+        setLocalNetworkBlocked(!!scan.localNetworkBlocked);
+      },
       () => !cancelled && setNetworkDevices([]),
     );
     return () => {
       cancelled = true;
     };
-  }, [picking, token]);
+  }, [picking, token, networkScan]);
 
   function openChat(id: string | undefined) {
     // Each chat keeps its own draft; replies and picked files belong to the chat they were made in.
@@ -910,7 +920,7 @@ export default function LanDrop() {
     .map((p) => ({ key: p.id, name: p.name, deviceIds: p.deviceIds, online: p.online, status: p.online ? "online" : formatLastSeen(p.lastSeen) }))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
   const pickableDevices: PickableDevice[] = people
-    .map((p) => ({ chatId: p.id, name: p.name, online: p.online, status: p.online ? "online" : formatLastSeen(p.lastSeen) }))
+    .map((p) => ({ chatId: p.id, name: p.name, online: p.online, status: p.online ? "online" : formatLastSeen(p.lastSeen), deviceIds: p.deviceIds }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   // ---------- Picking several messages ----------
@@ -1036,11 +1046,40 @@ export default function LanDrop() {
             <DevicePicker
               devices={pickableDevices}
               network={networkDevices}
+              networkAddresses={fetchNetworkAddresses}
+              localNetworkBlocked={state.isHost && localNetworkBlocked}
+              onMerge={
+                state.isHost
+                  ? (deviceIds) =>
+                      api(routes.mergeDevices, "POST", { deviceIds } satisfies MergeDevicesRequest).then(
+                        () => {},
+                        (err: Error) => dispatch({ type: "notice", notice: err.message }),
+                      )
+                  : undefined
+              }
+              onRenameNetwork={
+                state.isHost
+                  ? async (address, name) => {
+                      try {
+                        await api(routes.networkName, "POST", { address, name } satisfies RenameNetworkDeviceRequest);
+                        // The host applies names when listing, so its last scan comes back at once with the new one.
+                        const scan = await fetchNetworkDevices(tokenRef.current!, false);
+                        setNetworkDevices(scan.devices);
+                      } catch (err) {
+                        dispatch({ type: "notice", notice: (err as Error).message });
+                      }
+                    }
+                  : undefined
+              }
               onPick={(id) => {
                 goTo("chats");
                 openChat(id);
               }}
               onInvite={() => setInviting(true)}
+              onRescan={() => {
+                setNetworkDevices(undefined);
+                setNetworkScan((n) => n + 1);
+              }}
             />
           ) : panel === "settings" ? (
             <Settings

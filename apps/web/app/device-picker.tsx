@@ -1,10 +1,11 @@
 "use client";
 
-import type { NetworkDevice } from "@landrop/protocol";
+import type { NetworkDevice, NetworkDeviceKind } from "@landrop/protocol";
 import { ChatAvatar } from "./chat-list";
-import type { ReactNode } from "react";
-import { EmptyState } from "./empty-state";
-import { ICON_BUTTON, QrIcon, Spinner, WifiIcon } from "./ui";
+import { useEffect, useState, type ReactNode } from "react";
+import { shareableLinks } from "./join-dialog";
+import { MAX_DEVICE_NAME_LENGTH, joinLinkFrom, routes } from "@landrop/protocol";
+import { CopyIcon, copyText, DevicesIcon, EditIcon, FILLED_BUTTON, ICON_BUTTON, QrIcon, Segmented, Sheet, Spinner, TEXT_BUTTON, TickIcon, WifiIcon } from "./ui";
 
 export interface PickableDevice {
   /** The private chat with this device. */
@@ -13,6 +14,8 @@ export interface PickableDevice {
   online: boolean;
   /** "online" or "last seen …". */
   status: string;
+  /** Every LANDrop identity shown as this one device (its browsers). */
+  deviceIds: string[];
 }
 
 /**
@@ -24,67 +27,124 @@ export function DevicePicker({
   network,
   onPick,
   onInvite,
+  onRescan,
+  localNetworkBlocked,
+  onMerge,
+  onRenameNetwork,
+  networkAddresses,
 }: {
   devices: PickableDevice[];
   /** Everything else on the Wi-Fi, from the host's scan; undefined while it runs. */
   network: NetworkDevice[] | undefined;
   onPick: (chatId: string) => void;
   onInvite: () => void;
+  onRescan: () => void;
+  /** Only on the host's own window: it alone can change the setting. */
+  localNetworkBlocked?: boolean;
+  /** Only on the host's own window: marks devices as one when LANDrop can't tell on its own. */
+  onMerge?: (deviceIds: string[]) => Promise<void>;
+  /** Only on the host's own window: names something on the Wi-Fi; an empty name clears it. */
+  onRenameNetwork?: (address: string, name: string) => Promise<void>;
+  /** The host's addresses on its networks, for the copy-link button. */
+  networkAddresses: () => Promise<string[]>;
 }) {
-  const online = devices.filter((d) => d.online);
-  const offline = devices.filter((d) => !d.online);
+  const [tab, setTab] = useState<"landrop" | "local">("landrop");
+  /** Chats ticked while picking devices to merge; undefined when not picking. */
+  const [merging, setMerging] = useState<string[]>();
+  const toggle = (chatId: string) =>
+    setMerging((ids) => (ids!.includes(chatId) ? ids!.filter((id) => id !== chatId) : [...ids!, chatId]));
+  async function mergePicked() {
+    const deviceIds = devices.filter((d) => merging!.includes(d.chatId)).flatMap((d) => d.deviceIds);
+    await onMerge!(deviceIds);
+    setMerging(undefined);
+  }
+  // Online first; the status line and avatar dot tell the two apart.
+  const onLanDrop = [...devices.filter((d) => d.online), ...devices.filter((d) => !d.online)];
+  const otherLanDrops = network?.filter((d) => d.landrop) ?? [];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-16 shrink-0 items-center gap-2 px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:pt-0">
         <div className="min-w-0 flex-1 pl-3">
-          <h1 className="text-[20px] font-semibold leading-tight tracking-tight">Devices</h1>
+          <h1 id="devices-title" className="text-[20px] font-semibold leading-tight tracking-tight">
+            Devices
+          </h1>
           <p className="truncate text-[13px] text-muted">Pick one to start a private chat</p>
         </div>
+        <CopyLinkButton networkAddresses={networkAddresses} />
         <button onClick={onInvite} className={ICON_BUTTON} aria-label="Add a device: show QR code" title="Add a device">
           <QrIcon />
         </button>
       </header>
-      <button
-        onClick={onInvite}
-        className="mx-3 mb-1 mt-1 flex shrink-0 items-center gap-3.5 rounded-2xl bg-chip-on px-3 py-3 text-left text-chip-on-ink transition-colors hover:brightness-95 active:scale-[0.99]"
-      >
-        <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent-fill text-white">
-          <QrIcon />
-        </span>
-        <span className="min-w-0">
-          <span className="block text-[15.5px] font-medium text-foreground">Add a device</span>
-          <span className="block text-[13px]">Show the QR code to join</span>
-        </span>
-      </button>
+      <div className="shrink-0 px-3 pb-1">
+        <Segmented
+          label="devices-title"
+          options={[
+            ["landrop", "On LANDrop"],
+            ["local", "Not on LANDrop"],
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
+      </div>
 
       <div className="flex-1 overflow-y-auto">
-        {devices.length === 0 && (
-          <EmptyState
-            kind="devices"
-            title="No other devices yet"
-            action={
-              <button onClick={onInvite} className="rounded-xl bg-accent-fill px-5 py-2.5 text-[14px] font-medium text-white transition-transform active:scale-95">
-                Show QR code to join
-              </button>
-            }
-          >
-            Phones and computers on this Wi-Fi appear here once they scan the code.
-          </EmptyState>
+        {localNetworkBlocked && <LocalNetworkNote />}
+        {tab === "landrop" ? (
+          <>
+            <DeviceSection
+              title="On LANDrop"
+              devices={onLanDrop}
+              onPick={merging ? toggle : onPick}
+              selected={merging}
+              action={
+                onMerge &&
+                onLanDrop.length >= 2 && (
+                  <button
+                    onClick={() => setMerging(merging ? undefined : [])}
+                    className="rounded-lg bg-chip-on px-2.5 py-1 text-[12.5px] font-medium text-chip-on-ink transition-[filter] hover:brightness-95 active:scale-95"
+                  >
+                    {merging ? "Cancel" : "Merge"}
+                  </button>
+                )
+              }
+            />
+            {merging && (
+              <div className="sticky bottom-0 bg-panel px-3 pb-3 pt-2">
+                <p className="px-2 pb-2 text-[13px] text-muted">Tick the entries that are the same phone or computer, for example its different browsers.</p>
+                <button
+                  onClick={() => void mergePicked()}
+                  disabled={merging.length < 2}
+                  className="w-full rounded-xl bg-accent-fill py-2.5 text-[14.5px] font-medium text-white transition-transform active:scale-[0.99] disabled:opacity-50"
+                >
+                  {merging.length < 2 ? "Pick at least two" : `Show these ${merging.length} as one device`}
+                </button>
+              </div>
+            )}
+            <LanDropSection devices={otherLanDrops} />
+            <JoinWithLink />
+            {onLanDrop.length === 0 && otherLanDrops.length === 0 && (
+              <p className="px-5 py-6 text-center text-[14px] text-muted">
+                No other devices yet. Tap the QR icon above to let a phone or computer on this Wi-Fi join.
+              </p>
+            )}
+          </>
+        ) : (
+          <NetworkSection devices={network?.filter((d) => !d.landrop)} onInvite={onInvite} onRescan={onRescan} onRename={onRenameNetwork} />
         )}
-        <DeviceSection title="Online" devices={online} onPick={onPick} />
-        <DeviceSection title="Not online" devices={offline} onPick={onPick} />
-        <NetworkSection devices={network} onInvite={onInvite} />
       </div>
     </div>
   );
 }
 
-function SectionTitle({ children, count }: { children: ReactNode; count?: number }) {
+function SectionTitle({ children, count, action }: { children: ReactNode; count?: number; action?: ReactNode }) {
   return (
-    <h2 className="flex items-center gap-2 px-5 pb-1.5 pt-5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-      {children}
-      {count !== undefined && <span className="rounded-md bg-field px-1.5 tabular-nums">{count}</span>}
-    </h2>
+    <div className="flex items-center gap-2 px-5 pb-1.5 pt-5">
+      <h2 className="flex flex-1 items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
+        {children}
+        {count !== undefined && <span className="rounded-md bg-field px-1.5 tabular-nums">{count}</span>}
+      </h2>
+      {action}
+    </div>
   );
 }
 
@@ -92,20 +152,28 @@ function DeviceSection({
   title,
   devices,
   onPick,
+  action,
+  selected,
 }: {
   title: string;
   devices: PickableDevice[];
   onPick: (chatId: string) => void;
+  action?: ReactNode;
+  /** While picking devices to merge: the ones ticked so far. */
+  selected?: string[];
 }) {
   if (!devices.length) return null;
   return (
     <section aria-label={title}>
-      <SectionTitle count={devices.length}>{title}</SectionTitle>
+      <SectionTitle count={devices.length} action={action}>
+        {title}
+      </SectionTitle>
       <ul className="px-2">
         {devices.map((d) => (
           <li key={d.chatId}>
             <button
               onClick={() => onPick(d.chatId)}
+              aria-pressed={selected ? selected.includes(d.chatId) : undefined}
               className="flex h-[68px] w-full items-center gap-3.5 rounded-2xl px-3 text-left transition-colors hover:bg-hover active:bg-field"
             >
               <ChatAvatar chat={{ id: d.chatId, title: d.name, kind: "private", online: d.online }} />
@@ -113,6 +181,17 @@ function DeviceSection({
                 <p className="truncate text-[15.5px] font-medium">{d.name}</p>
                 <p className="truncate text-[13.5px] text-muted">{d.status}</p>
               </div>
+              {selected &&
+                (selected.includes(d.chatId) ? (
+                  <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-fill text-white">
+                    <TickIcon />
+                  </span>
+                ) : (
+                  // A ring in the muted text colour stays visible on the row's hover and pressed tones alike.
+                  <svg aria-hidden viewBox="0 0 24 24" className="size-6 shrink-0 text-muted">
+                    <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  </svg>
+                ))}
             </button>
           </li>
         ))}
@@ -122,41 +201,315 @@ function DeviceSection({
 }
 
 /**
+ * Other computers on the Wi-Fi running their own LANDrop. Joining opens theirs, as scanning their
+ * QR code would; the Mac and Windows app opens it in a window of its own.
+ */
+function LanDropSection({ devices }: { devices: NetworkDevice[] }) {
+  if (!devices.length) return null;
+  return (
+    <section aria-label="Other LANDrop computers">
+      <SectionTitle count={devices.length}>Other LANDrop computers</SectionTitle>
+      <ul className="px-2">
+        {devices.map((d) => (
+          <li key={d.address} className="flex h-[68px] items-center gap-3.5 rounded-2xl px-3">
+            <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
+              <DevicesIcon />
+            </span>
+            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              <p className="truncate text-[15.5px] font-medium">{d.landrop!.name}</p>
+              <p className="truncate text-[13.5px] text-muted">{d.address}</p>
+            </div>
+            <button
+              onClick={() => window.open(d.landrop!.url, "_blank")}
+              aria-label={`Join ${d.landrop!.name}'s LANDrop`}
+              className="shrink-0 rounded-lg bg-chip-on px-3.5 py-1.5 text-[13.5px] font-medium text-chip-on-ink transition-[filter] hover:brightness-95 active:scale-95"
+            >
+              Join
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * Shown when the scan found nothing at all, not even the router: macOS Local Network access is off,
+ * or the Wi-Fi keeps devices apart. LANDrop then can't find other computers or list what's on the Wi-Fi.
+ */
+function LocalNetworkNote() {
+  return (
+    <div className="mx-3 mt-3 rounded-2xl bg-banner px-4 py-3 text-banner-ink">
+      <p className="text-[14.5px] font-medium">LANDrop can’t see other devices on this Wi-Fi</p>
+      <p className="mt-0.5 text-[13.5px]">
+        Check that LANDrop is turned on in Local Network settings. Some Wi-Fi networks, like guest networks, also keep devices apart.
+      </p>
+      <button
+        onClick={() => window.open("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")}
+        className="mt-2.5 rounded-lg bg-banner-ink px-3 py-1.5 text-[13.5px] font-medium text-banner transition-[filter] hover:brightness-110 active:scale-95"
+      >
+        Open Settings
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Copies this LANDrop's link, for someone on another computer to paste into "Join with a link" (or
+ * open in a browser). Worked out when Devices opens, so the click copies at once: some browsers only
+ * allow copying straight from a click, not after waiting on the network.
+ */
+function CopyLinkButton({ networkAddresses }: { networkAddresses: () => Promise<string[]> }) {
+  const [link, setLink] = useState<string>();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    shareableLinks(networkAddresses).then(
+      (links) => !cancelled && setLink(links[0]),
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [networkAddresses]);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  if (!link) return null;
+  return (
+    <button
+      onClick={() => copyText(link) && setCopied(true)}
+      className={ICON_BUTTON}
+      aria-label={copied ? `Copied ${link}` : `Copy this LANDrop’s link: ${link}`}
+      title={copied ? "Copied" : `Copy link: ${link.replace(/^https?:\/\//, "")}`}
+    >
+      <span aria-live="polite" className={copied ? "text-accent" : undefined}>
+        {copied ? <TickIcon /> : <CopyIcon />}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * The fallback when another computer's LANDrop isn't found on its own: paste the link it shows under
+ * its QR code (or type its address), and it opens like Join does.
+ */
+function JoinWithLink() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        onClick={() => setOpen(true)}
+        className="mx-2 mt-3 flex h-[60px] w-[calc(100%-1rem)] items-center gap-3.5 rounded-2xl px-3 text-left transition-colors hover:bg-hover active:bg-field"
+      >
+        <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-chip-on text-chip-on-ink">
+          <DevicesIcon />
+        </span>
+        <span className="min-w-0">
+          <span className="block text-[15.5px] font-medium">Join with a link</span>
+          <span className="block truncate text-[13.5px] text-muted">Another computer’s LANDrop, from its link or address</span>
+        </span>
+      </button>
+      {open && <JoinLinkSheet onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function JoinLinkSheet({ onClose }: { onClose: () => void }) {
+  const [text, setText] = useState("");
+  const [problem, setProblem] = useState<string>();
+  const [checking, setChecking] = useState(false);
+  async function join() {
+    const link = joinLinkFrom(text);
+    if (!link) return setProblem("That isn’t an address on this Wi-Fi. It looks like 192.168.0.42 or http://192.168.0.42:4545.");
+    setChecking(true);
+    setProblem(undefined);
+    try {
+      // Make sure a LANDrop answers there before opening a window onto nothing.
+      const res = await fetch(link + routes.health, { signal: AbortSignal.timeout(3000) });
+      const body = (await res.json()) as { ok?: unknown };
+      if (body.ok !== true) throw new Error();
+      // Phone browsers block windows opened after waiting on the check; there, go in this tab. The Mac and
+      // Windows app always opens its own window (and `window.open` returns nothing there by design).
+      if (!window.open(link, "_blank") && !("landrop" in window)) location.assign(link);
+      onClose();
+    } catch {
+      setProblem("No LANDrop answered there. Check the address, that LANDrop is open on that computer, and that both are on the same Wi-Fi.");
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <Sheet labelledBy="join-link-title" onClose={onClose}>
+      <form
+        className="px-6 pb-2 pt-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void join();
+        }}
+      >
+        <h2 id="join-link-title" className="text-[20px] font-medium tracking-tight">
+          Join with a link
+        </h2>
+        <p className="mt-1 text-[14px] text-muted">
+          On the other computer, open LANDrop’s QR code and copy the link under it, or read out the address.
+        </p>
+        <input
+          autoFocus
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setProblem(undefined);
+          }}
+          inputMode="url"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          aria-label="Link or address"
+          placeholder="http://192.168.0.42:4545"
+          className="mt-4 h-11 w-full rounded-xl bg-field px-4 text-[16px] outline-none transition-colors placeholder:text-muted focus:bg-hover select-text [-webkit-user-select:text]"
+        />
+        {problem && (
+          <p role="alert" className="mt-2 text-[13.5px] text-danger">
+            {problem}
+          </p>
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className={TEXT_BUTTON}>
+            Cancel
+          </button>
+          <button type="submit" disabled={!text.trim() || checking} className={FILLED_BUTTON}>
+            {checking ? "Checking…" : "Join"}
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+/** The host's guess at what each device is; phones and tablets can't be told apart. */
+const KIND_LABELS: Record<NetworkDeviceKind, string> = { router: "Router", phone: "Phone or tablet", computer: "Computer" };
+
+/**
  * Devices on the same Wi-Fi that aren't using LANDrop. Nothing can be sent to them until someone
  * opens LANDrop there, so picking one shows the QR code to join.
  */
-function NetworkSection({ devices, onInvite }: { devices: NetworkDevice[] | undefined; onInvite: () => void }) {
-  if (devices?.length === 0) return null;
+function NetworkSection({
+  devices,
+  onInvite,
+  onRescan,
+  onRename,
+}: {
+  devices: NetworkDevice[] | undefined;
+  onInvite: () => void;
+  onRescan: () => void;
+  /** Only on the host's own window: its names are kept on the host. */
+  onRename?: (address: string, name: string) => Promise<void>;
+}) {
+  const [naming, setNaming] = useState<NetworkDevice>();
   return (
-    <section aria-label="Also on this Wi-Fi" aria-busy={!devices}>
-      <SectionTitle count={devices?.length}>Also on this Wi-Fi</SectionTitle>
+    <section aria-label="Not on LANDrop" aria-busy={!devices}>
+      <SectionTitle
+        count={devices?.length}
+        action={
+          devices && (
+            <button onClick={onRescan} className="rounded-lg bg-chip-on px-2.5 py-1 text-[12.5px] font-medium text-chip-on-ink transition-[filter] hover:brightness-95 active:scale-95">
+              Scan again
+            </button>
+          )
+        }
+      >
+        Not on LANDrop
+      </SectionTitle>
       {!devices ? (
         <p className="flex items-center gap-2 px-5 py-2 text-[14px] text-muted">
           <Spinner size={12} />
           Looking for devices on this Wi-Fi…
         </p>
+      ) : devices.length === 0 ? (
+        <p className="px-5 py-2 text-[14px] text-muted">
+          Nothing else found on this Wi-Fi. Phones that are asleep may not answer; wake them and scan again.
+        </p>
       ) : (
         <ul className="px-2">
           {devices.map((d) => (
-            <li key={d.address}>
+            <li key={d.address} className="flex items-center gap-1">
               <button
                 onClick={onInvite}
-                className="flex h-[68px] w-full items-center gap-3.5 rounded-2xl px-3 text-left transition-colors hover:bg-hover active:bg-field"
+                className="flex h-[68px] min-w-0 flex-1 items-center gap-3.5 rounded-2xl px-3 text-left transition-colors hover:bg-hover active:bg-field"
               >
                 <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
                   <WifiIcon />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-                  <p className="truncate text-[15.5px] font-medium">{d.name ?? d.address}</p>
+                  <p className="truncate text-[15.5px] font-medium">{d.name ?? (d.kind ? KIND_LABELS[d.kind] : d.address)}</p>
                   <p className="truncate text-[13.5px] text-muted">
-                    {d.name ? `${d.address} · ` : ""}Not on LANDrop · tap to invite
+                    {[d.name && d.kind && KIND_LABELS[d.kind], (d.name || d.kind) && d.address, "tap to invite"].filter(Boolean).join(" · ")}
                   </p>
                 </div>
               </button>
+              {onRename && (
+                <button onClick={() => setNaming(d)} className={ICON_BUTTON} aria-label={`Name ${d.name ?? d.address}`} title="Name this device">
+                  <EditIcon />
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
+      {naming && onRename && (
+        <NameDeviceSheet
+          device={naming}
+          onSave={async (name) => {
+            await onRename(naming.address, name);
+            setNaming(undefined);
+          }}
+          onClose={() => setNaming(undefined)}
+        />
+      )}
     </section>
+  );
+}
+
+/** The host's own name for something on the Wi-Fi, for devices that don't announce one. */
+function NameDeviceSheet({ device, onSave, onClose }: { device: NetworkDevice; onSave: (name: string) => void; onClose: () => void }) {
+  const [name, setName] = useState(device.name ?? "");
+  const trimmed = name.trim();
+  return (
+    <Sheet labelledBy="name-device-title" onClose={onClose}>
+      <form
+        className="px-6 pb-2 pt-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave(trimmed);
+        }}
+      >
+        <h2 id="name-device-title" className="text-[20px] font-medium tracking-tight">
+          Name this device
+        </h2>
+        <p className="mt-1 text-[14px] text-muted">
+          {device.address}. The name is kept on this computer and follows the device if its address changes. Leave it empty to show what the device calls itself.
+        </p>
+        <input
+          autoFocus
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          maxLength={MAX_DEVICE_NAME_LENGTH}
+          aria-label="Device name"
+          placeholder={device.kind ? KIND_LABELS[device.kind] : "Device name"}
+          className="mt-4 h-11 w-full rounded-xl bg-field px-4 text-[16px] outline-none transition-colors placeholder:text-muted focus:bg-hover select-text [-webkit-user-select:text]"
+        />
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className={TEXT_BUTTON}>
+            Cancel
+          </button>
+          <button type="submit" className={FILLED_BUTTON}>
+            Save
+          </button>
+        </div>
+      </form>
+    </Sheet>
   );
 }

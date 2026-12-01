@@ -3,13 +3,16 @@ import dgram from "node:dgram";
 import { lookupService } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
-import type { NetworkDevice } from "@landrop/protocol";
+import { routes, type NetworkDevice, type NetworkDeviceKind } from "@landrop/protocol";
+import { bonjourNames, knockTcp, netbiosNames } from "./names.js";
 
 /** Larger networks are only scanned around this machine, so a scan stays a few hundred packets. */
 const MAX_SCAN_HOSTS = 1024;
 /** How long devices get to answer the knock before the neighbour table is read. */
 const ANSWER_MS = 1500;
 const NAME_TIMEOUT_MS = 1500;
+/** How long a knock waits: a device on the Wi-Fi accepts or refuses within milliseconds. */
+const KNOCK_MS = 700;
 
 /**
  * Finds the devices on this machine's networks the way "who's on my Wi-Fi" apps do, without the
@@ -17,14 +20,94 @@ const NAME_TIMEOUT_MS = 1500;
  * neighbour (ARP) table. Names come from the system resolver, which asks the router's DNS and,
  * on macOS, Bonjour; many phones announce neither, and they appear by address alone.
  */
-export async function scanNetwork(): Promise<NetworkDevice[]> {
+/** A scanned device with its hardware address, which the host keeps to itself. */
+export type ScannedDevice = NetworkDevice & { mac?: string };
+
+export async function scanNetwork(port: number): Promise<ScannedDevice[]> {
   const subnets = localSubnets();
-  await knock(subnets.flatMap(hostsOf));
   const own = new Set(subnets.map((s) => s.address));
-  const found = parseNeighbours(await readNeighbours()).filter(
-    (n) => !own.has(n.address) && subnets.some((s) => inSubnet(n.address, s)),
+  const hosts = subnets.flatMap(hostsOf).filter((a) => !own.has(a));
+  const gateway = readRoutes().then(parseGateway);
+  // The LANDrop app on macOS is shown an empty table (see neighboursReadable), so there it asks every address instead.
+  if (!(await neighboursReadable())) return discover(hosts, port, await gateway);
+  await knock(hosts);
+  const found = parseNeighbours(await readNeighbours()).filter((n) => !own.has(n.address) && subnets.some((s) => inSubnet(n.address, s)));
+  return describe(found, port, await gateway, false);
+}
+
+/**
+ * Finds devices without the system's table: anything that answers a knock on LANDrop's port (even
+ * by refusing it), Bonjour or NetBIOS is there. Hardware addresses stay unknown this way.
+ */
+async function discover(hosts: string[], port: number, gateway: string | undefined): Promise<ScannedDevice[]> {
+  const [knocked, bonjour, netbios] = await Promise.all([
+    knockTcp(hosts, port, KNOCK_MS),
+    bonjourNames(hosts, NAME_TIMEOUT_MS),
+    netbiosNames(hosts, NAME_TIMEOUT_MS),
+  ]);
+  // The router often ignores knocks, but its address is known from the routing table.
+  const found = hosts.filter((a) => a === gateway || knocked.has(a) || bonjour.has(a) || netbios.has(a)).map((address) => ({ address }));
+  return describe(found, port, gateway, true, { bonjour, netbios, open: new Set([...knocked].filter(([, r]) => r === "open").map(([a]) => a)) });
+}
+
+/**
+ * Names, kinds and LANDrop answers for found devices. Devices' own answers first (Bonjour, then
+ * Windows' NetBIOS), then whatever the router calls them; all asked at once, so names add no time
+ * beyond the slowest single answer. `known` reuses what discovery already heard.
+ */
+async function describe(
+  found: { address: string; mac?: string }[],
+  port: number,
+  gateway: string | undefined,
+  discovered: boolean,
+  known?: { bonjour: Map<string, string>; netbios: Map<string, string>; open: Set<string> },
+): Promise<ScannedDevice[]> {
+  const addresses = found.map((n) => n.address);
+  const answers = known
+    ? Promise.resolve([known.bonjour, known.netbios] as const)
+    : Promise.all([bonjourNames(addresses, NAME_TIMEOUT_MS), netbiosNames(addresses, NAME_TIMEOUT_MS)]);
+  return Promise.all(
+    found.map(async ({ address, mac }) => {
+      // A knock that wasn't accepted means nothing listens on LANDrop's port, so there's no LANDrop to ask.
+      const ask = !discovered || known!.open.has(address);
+      const [routerName, landrop, [bonjour, netbios]] = await Promise.all([nameOf(address), ask ? probeLanDrop(address, port) : undefined, answers]);
+      const name = bonjour.get(address) ?? netbios.get(address) ?? routerName;
+      return { address, mac, name, kind: kindOf({ address, mac, name }, gateway), landrop };
+    }),
   );
-  return Promise.all(found.map(async ({ address }) => ({ address, name: await nameOf(address) })));
+}
+
+/**
+ * Whether another computer at this address is running LANDrop on the same port, and its name.
+ * Only `ok` and `host` of the health answer are used, which every released version sends.
+ */
+export async function probeLanDrop(address: string, port: number, timeoutMs = 1000): Promise<{ name: string; url: string } | undefined> {
+  const url = `http://${address}:${port}`;
+  try {
+    const res = await fetch(url + routes.health, { signal: AbortSignal.timeout(timeoutMs) });
+    const body = (await res.json()) as { ok?: unknown; host?: unknown };
+    if (body.ok !== true || typeof body.host !== "string") return undefined;
+    return { name: body.host.replace(/\.local$/, ""), url };
+  } catch {
+    return undefined; // nothing listening, not LANDrop, or too slow
+  }
+}
+
+/**
+ * What a device probably is. The router can't be asked without its password, so this goes by what
+ * the scan sees: the router's own address, a name that gives it away, or a private hardware address,
+ * which iPhones and Android phones use on every Wi-Fi by default (computers rarely do).
+ */
+export function kindOf(
+  { address, mac, name }: { address: string; mac?: string; name?: string },
+  gateway: string | undefined,
+): NetworkDeviceKind | undefined {
+  if (address === gateway) return "router";
+  if (name && /iphone|ipad|android|galaxy|pixel|redmi|xiaomi|oneplus|oppo|vivo|realme|huawei|phone|tablet/i.test(name)) return "phone";
+  if (name && /mac|imac|desktop-|laptop-|pc\b|windows|thinkpad|surface/i.test(name)) return "computer";
+  // The "locally administered" bit marks an address the device made up rather than the one it was built with.
+  if (mac && parseInt(mac.split(":")[0], 16) & 2) return "phone";
+  return undefined;
 }
 
 interface Subnet {
@@ -42,7 +125,7 @@ function localSubnets(): Subnet[] {
 const toInt = (ip: string) => ip.split(".").reduce((acc, part) => (acc << 8) + Number(part), 0) >>> 0;
 const toIp = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
 
-function inSubnet(ip: string, { address, netmask }: Subnet): boolean {
+export function inSubnet(ip: string, { address, netmask }: Subnet): boolean {
   const mask = toInt(netmask);
   return ((toInt(ip) & mask) >>> 0) === ((toInt(address) & mask) >>> 0);
 }
@@ -65,6 +148,14 @@ async function knock(hosts: string[]): Promise<void> {
   for (const host of hosts) socket.send(Buffer.alloc(0), 9, host, () => {}); // port 9: "discard"
   await new Promise((resolve) => setTimeout(resolve, ANSWER_MS));
   socket.close();
+}
+
+/**
+ * Whether the system lets LANDrop read its table of nearby devices. A Mac app without Local Network
+ * access gets an empty table (not an error); a readable one always lists at least the router.
+ */
+export async function neighboursReadable(): Promise<boolean> {
+  return (await readNeighbours()).trim() !== "";
 }
 
 /** The hardware (MAC) address the system has seen for a nearby IPv4 address, if any. */
@@ -106,6 +197,10 @@ async function nameOf(address: string): Promise<string | undefined> {
   return Promise.race([lookup, timeout]);
 }
 
+/** The router's address as last read: at start and on every network check (every 10 s while hosting). */
+let lastGateway: string | undefined;
+export const routerAddress = () => lastGateway;
+
 /** The network this machine is on: its router's address, and its hardware address when that can be read. */
 export interface Network {
   /** The router's IP address. Many routers share the common ones (192.168.0.1), so alone it can't tell networks apart. */
@@ -123,6 +218,7 @@ export interface Network {
  */
 export async function currentNetwork(): Promise<Network | undefined> {
   const gateway = parseGateway(await readRoutes());
+  lastGateway = gateway;
   if (!gateway) return undefined;
   let mac = await hardwareAddressOf(gateway);
   if (!mac) {

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -29,10 +29,12 @@ import {
 } from "@landrop/protocol";
 import { DatabaseSync } from "node:sqlite";
 import { ChatStore, platformOf } from "../src/chat.js";
-import { buildApp, contentDisposition, parseRange } from "../src/app.js";
+import { buildApp, contentDisposition, orderJoinAddresses, parseRange } from "../src/app.js";
 import { startHost } from "../src/host.js";
 import type { Network } from "../src/network.js";
-import { hostsOf, parseGateway, parseNeighbours } from "../src/network.js";
+import { hostsOf, kindOf, parseGateway, parseNeighbours, probeLanDrop, type ScannedDevice } from "../src/network.js";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 
 let base: string;
 let dataDir: string;
@@ -73,8 +75,8 @@ interface Client {
 }
 
 /** `tabId` stands for one open page; reusing it is that page reconnecting. */
-function open(identity: Identity, name: string, tabId = randomBytes(16).toString("hex")) {
-  const socket = new WebSocket(base.replace("http", "ws") + routes.ws);
+function open(identity: Identity, name: string, tabId = randomBytes(16).toString("hex"), userAgent?: string) {
+  const socket = new WebSocket(base.replace("http", "ws") + routes.ws, userAgent ? { headers: { "user-agent": userAgent } } : undefined);
   const events: ServerEvent[] = [];
   const listeners = new Set<() => void>();
   socket.on("message", (raw) => {
@@ -103,8 +105,8 @@ function open(identity: Identity, name: string, tabId = randomBytes(16).toString
   return { socket, waitFor, ready };
 }
 
-async function join_(name: string, identity = newIdentity(), tabId?: string): Promise<Client> {
-  const { socket, waitFor, ready } = open(identity, name, tabId);
+async function join_(name: string, identity = newIdentity(), tabId?: string, userAgent?: string): Promise<Client> {
+  const { socket, waitFor, ready } = open(identity, name, tabId, userAgent);
   await ready;
   const welcome = await waitFor("session:welcome");
   return { token: welcome.token, socket, welcome, waitFor };
@@ -1043,7 +1045,7 @@ describe("one address for everything", () => {
 describe("other devices on the network", () => {
   async function startWithScan(scan: () => Promise<NetworkDevice[]>) {
     await app.close();
-    app = await buildApp({ dataDir, scanNetwork: scan });
+    app = await buildApp({ dataDir, scanNetwork: scan, neighboursReadable: async () => true });
     await app.listen({ host: "127.0.0.1", port: 0 });
     base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
   }
@@ -1059,6 +1061,57 @@ describe("other devices on the network", () => {
     expect(await res.json()).toEqual({ devices: [{ address: "192.168.0.50", name: "Living-Room-TV" }] });
   });
 
+  it("leaves out a phone that joined before but has LANDrop closed, so it isn't listed twice", async () => {
+    // A phone keeps its hardware address on one Wi-Fi, so the scan finding it again is the same phone.
+    const macs = ["4a:11:22:33:44:55", "9e:66:77:88:99:00"];
+    await app.close();
+    app = await buildApp({
+      dataDir,
+      machineOf: async () => macs.shift(),
+      neighboursReadable: async () => true,
+      scanNetwork: async () => [
+        { address: "192.168.0.60", mac: "4a:11:22:33:44:55" },
+        { address: "192.168.0.61", mac: "02:aa:bb:cc:dd:ee" },
+      ],
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+
+    const phone = await join_("Pixel");
+    await phone.waitFor("presence:update", (e) => e.online.some((d) => !!d.machine));
+    phone.socket.close();
+    const laptop = await join_("Laptop");
+    const res = await list(laptop.token);
+    // Only the device LANDrop has never seen, and without its hardware address (other devices only compare hashes).
+    expect(await res.json()).toEqual({ devices: [{ address: "192.168.0.61" }] });
+  });
+
+  // macOS hands an app without Local Network access an empty device table instead of an error, so
+  // the host has to say so: otherwise the empty list looks like an empty Wi-Fi.
+  it("says when the system won't let LANDrop see the network, so the app can ask for access", async () => {
+    await app.close();
+    app = await buildApp({ dataDir, scanNetwork: async () => [], neighboursReadable: async () => false });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+    const alice = await join_("Alice");
+    expect(await (await list(alice.token)).json()).toEqual({ devices: [], localNetworkBlocked: true });
+  });
+
+  it("says nothing extra when devices were found by asking them, even though the table is hidden", async () => {
+    await app.close();
+    app = await buildApp({ dataDir, scanNetwork: async () => [{ address: "192.168.0.1", kind: "router" }], neighboursReadable: async () => false });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+    const alice = await join_("Alice");
+    expect(await (await list(alice.token)).json()).toEqual({ devices: [{ address: "192.168.0.1", kind: "router" }] });
+  });
+
+  it("says nothing extra when the network can be seen", async () => {
+    await startWithScan(async () => []);
+    const alice = await join_("Alice");
+    expect(await (await list(alice.token)).json()).toEqual({ devices: [] });
+  });
+
   it("is only for devices that joined: the network's contents are not for passers-by", async () => {
     await startWithScan(async () => [{ address: "192.168.0.50" }]);
     expect((await list()).status).toBe(401);
@@ -1070,6 +1123,16 @@ describe("other devices on the network", () => {
     const alice = await join_("Alice");
     await Promise.all([list(alice.token), list(alice.token), list(alice.token)]);
     expect(scans).toBe(1);
+  });
+
+  it("scans afresh on Scan again, so a phone that just woke up can appear", async () => {
+    let scans = 0;
+    await startWithScan(async () => (scans++, [{ address: "192.168.0.50" }]));
+    const alice = await join_("Alice");
+    await list(alice.token);
+    const res = await fetch(base + routes.network + "?fresh=1", { headers: { authorization: `Bearer ${alice.token}` } });
+    expect(res.status).toBe(200);
+    expect(scans).toBe(2);
   });
 
   it("reads the neighbour tables of macOS, Windows and Linux, skipping who didn't answer", () => {
@@ -1107,6 +1170,176 @@ describe("other devices on the network", () => {
     const huge = hostsOf({ address: "10.20.30.40", netmask: "255.0.0.0" });
     expect(huge).toHaveLength(254);
     expect(huge[0]).toBe("10.20.30.1");
+  });
+});
+
+// Without macOS's Local Network permission the host can't read hardware addresses. Safari, Chrome
+// and the home-screen app on one iPhone then each looked like a different phone in Devices.
+describe("one phone, several browsers, no hardware address", () => {
+  const IPHONE_SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile Safari/604.1";
+  const IPHONE_CHROME = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 CriOS/131.0 Mobile Safari/604.1";
+  const ANDROID = "Mozilla/5.0 (Linux; Android 15; SM-S731B) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36";
+
+  beforeEach(async () => {
+    await app.close();
+    app = await buildApp({ dataDir, machineOf: async () => undefined });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+  });
+  const machineOf = async (client: Client, id: string) =>
+    (await client.waitFor("presence:update", (e) => !!e.online.find((d) => d.id === id)?.machine)).online.find((d) => d.id === id)!.machine;
+
+  it("groups browsers of the same kind that connect from one address", async () => {
+    const safari = await join_("iPhone · Safari", newIdentity(), undefined, IPHONE_SAFARI);
+    const chrome = await join_("iPhone · Chrome", newIdentity(), undefined, IPHONE_CHROME);
+    const a = await machineOf(chrome, safari.welcome.self.id);
+    const b = await machineOf(chrome, chrome.welcome.self.id);
+    expect(a).toBeDefined();
+    expect(b).toBe(a);
+  });
+
+  it("keeps an iPhone and an Android phone apart, whatever their address", async () => {
+    const iphone = await join_("iPhone", newIdentity(), undefined, IPHONE_SAFARI);
+    const android = await join_("Android", newIdentity(), undefined, ANDROID);
+    const a = await machineOf(android, iphone.welcome.self.id);
+    const b = await machineOf(android, android.welcome.self.id);
+    expect(b).not.toBe(a);
+  });
+
+  it("doesn't group with a browser last seen from that address over a day ago, which may have been another phone", async () => {
+    const old = await join_("Old iPhone", newIdentity(), undefined, IPHONE_SAFARI);
+    const oldId = old.welcome.self.id;
+    const oldMachine = await machineOf(old, oldId);
+    old.socket.close();
+    await new Promise((r) => setTimeout(r, 100));
+    const db = new DatabaseSync(join(dataDir, "landrop.db"));
+    db.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now() - 2 * 24 * 60 * 60 * 1000, oldId);
+    db.close();
+    const fresh = await join_("New iPhone", newIdentity(), undefined, IPHONE_CHROME);
+    expect(await machineOf(fresh, fresh.welcome.self.id)).not.toBe(oldMachine);
+  });
+
+  it("makes no guess for a browser it can't tell the kind of", async () => {
+    const a = await join_("Unknown A");
+    const b = await join_("Unknown B");
+    await new Promise((r) => setTimeout(r, 200));
+    const online = (await b.waitFor("presence:update", (e) => e.online.length === 2)).online;
+    expect(online.every((d) => !d.machine)).toBe(true);
+    void a;
+  });
+});
+
+// Many phones announce no name at all, so the host can give one to anything on the Wi-Fi.
+describe("naming devices that aren't on LANDrop", () => {
+  let scan: ScannedDevice[] = [];
+  async function startNaming(isHost: () => boolean) {
+    await app.close();
+    app = await buildApp({ dataDir, isHost, machineOf: async () => undefined, neighboursReadable: async () => true, scanNetwork: async () => scan });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+  }
+  const rename = (client: Client, address: string, name: string) => api(client, "POST", routes.networkName, { address, name });
+  const listed = async (client: Client) =>
+    ((await (await api(client, "GET", routes.network + "?fresh=1")).json()) as { devices: NetworkDevice[] }).devices;
+
+  it("shows the host's name for a device from then on", async () => {
+    scan = [{ address: "192.168.0.60", mac: "3e:41:c2:83:2a:60", kind: "phone" }];
+    await startNaming(() => true);
+    const host = await join_("Mac");
+    await listed(host);
+    expect((await rename(host, "192.168.0.60", "Ali's iPhone")).status).toBe(200);
+    expect(await listed(host)).toEqual([{ address: "192.168.0.60", kind: "phone", name: "Ali's iPhone" }]);
+  });
+
+  it("keeps the name when the phone comes back on another address", async () => {
+    scan = [{ address: "192.168.0.60", mac: "3e:41:c2:83:2a:60" }];
+    await startNaming(() => true);
+    const host = await join_("Mac");
+    await listed(host);
+    await rename(host, "192.168.0.60", "Ali's iPhone");
+    scan = [{ address: "192.168.0.77", mac: "3e:41:c2:83:2a:60" }];
+    expect((await listed(host))[0].name).toBe("Ali's iPhone");
+  });
+
+  it("goes back to the device's own name when the host clears it", async () => {
+    scan = [{ address: "192.168.0.158", mac: "d6:fc:e9:da:ac:75", name: "Android_29GODV8G" }];
+    await startNaming(() => true);
+    const host = await join_("Mac");
+    await listed(host);
+    await rename(host, "192.168.0.158", "Sara's Galaxy");
+    await rename(host, "192.168.0.158", "  ");
+    expect((await listed(host))[0].name).toBe("Android_29GODV8G");
+  });
+
+  it("is only for the host, and only for devices the scan found", async () => {
+    scan = [{ address: "192.168.0.60", mac: "3e:41:c2:83:2a:60" }];
+    await startNaming(() => false);
+    const guest = await join_("Guest");
+    await listed(guest);
+    expect((await rename(guest, "192.168.0.60", "Mine now")).status).toBe(403);
+    await startNaming(() => true);
+    const host = await join_("Mac");
+    await listed(host);
+    expect((await rename(host, "192.168.0.99", "Nobody")).status).toBe(404);
+  });
+});
+
+// The fallback when LANDrop can't tell on its own: the host says "these are one device".
+describe("merging devices by hand", () => {
+  let nextMac: string | undefined;
+  async function startHostApp(isHost: () => boolean) {
+    await app.close();
+    nextMac = undefined;
+    app = await buildApp({ dataDir, isHost, machineOf: async () => nextMac });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+  }
+  const merge = (client: Client, deviceIds: string[]) => api(client, "POST", routes.mergeDevices, { deviceIds });
+
+  it("lets the host mark several devices as one and tells everyone", async () => {
+    await startHostApp(() => true);
+    const host = await join_("Mac");
+    const safari = await join_("iPhone · Safari");
+    const chrome = await join_("iPhone · Chrome");
+    const ids = [safari.welcome.self.id, chrome.welcome.self.id];
+    const updates = Promise.all(ids.map((id) => host.waitFor("device:updated", (e) => e.device.id === id && !!e.device.machine)));
+    expect((await merge(host, ids)).status).toBe(200);
+    const [a, b] = await updates;
+    expect(a.device.machine).toBeDefined();
+    expect(b.device.machine).toBe(a.device.machine);
+  });
+
+  it("keeps the merge when a merged device connects again", async () => {
+    await startHostApp(() => true);
+    const host = await join_("Mac");
+    const identity = newIdentity();
+    const safari = await join_("iPhone · Safari", identity);
+    const chrome = await join_("iPhone · Chrome");
+    const ids = [safari.welcome.self.id, chrome.welcome.self.id];
+    const merged = host.waitFor("device:updated", (e) => e.device.id === ids[0] && !!e.device.machine);
+    await merge(host, ids);
+    const machine = (await merged).device.machine;
+    safari.socket.close();
+    // Its hardware address can be read this time, which on its own would give it another machine.
+    nextMac = "4a:11:22:33:44:55";
+    const again = await join_("iPhone · Safari", identity);
+    const seen = await again.waitFor("presence:update", (e) => !!e.online.find((d) => d.id === ids[0])?.machine);
+    expect(seen.online.find((d) => d.id === ids[0])!.machine).toBe(machine);
+  });
+
+  it("is only for the host, so a guest can't rearrange everyone's contacts", async () => {
+    await startHostApp(() => false);
+    const guest = await join_("Guest");
+    const other = await join_("Other");
+    expect((await merge(guest, [guest.welcome.self.id, other.welcome.self.id])).status).toBe(403);
+  });
+
+  it("needs at least two devices that have joined", async () => {
+    await startHostApp(() => true);
+    const host = await join_("Mac");
+    const phone = await join_("Phone");
+    expect((await merge(host, [phone.welcome.self.id])).status).toBe(400);
+    expect((await merge(host, [phone.welcome.self.id, "f".repeat(32)])).status).toBe(400);
   });
 });
 
@@ -1243,6 +1476,110 @@ describe("history per network", () => {
     expect(existsSync(join(folder, "landrop.db"))).toBe(true);
     expect(existsSync(join(folder, "files", "m1"))).toBe(true);
     expect(existsSync(join(dataDir, "landrop.db"))).toBe(false);
+  });
+});
+
+// Laptops find each other this way instead of scanning QR codes, so a wrong answer either hides a
+// colleague's LANDrop or offers a Join button that opens something that isn't LANDrop.
+describe("finding other LANDrop computers", () => {
+  const servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((s) => new Promise((resolve) => s.close(resolve))));
+  });
+  async function serve(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<number> {
+    const server = createServer(handler);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return (server.address() as AddressInfo).port;
+  }
+
+  it("recognises a LANDrop computer by its health answer and names it", async () => {
+    const other = await buildApp({ dataDir: await mkdtemp(join(tmpdir(), "landrop-other-")) });
+    try {
+      await other.listen({ host: "127.0.0.1", port: 0 });
+      const port = (other.server.address() as AddressInfo).port;
+      expect(await probeLanDrop("127.0.0.1", port)).toEqual({
+        name: hostname().replace(/\.local$/, ""),
+        url: `http://127.0.0.1:${port}`,
+      });
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("ignores a web server that isn't LANDrop", async () => {
+    const port = await serve((_req, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"hello":1}'));
+    expect(await probeLanDrop("127.0.0.1", port)).toBeUndefined();
+  });
+
+  it("gives up quickly on a computer that doesn't answer", async () => {
+    const port = await serve(() => {}); // never responds
+    const started = Date.now();
+    expect(await probeLanDrop("127.0.0.1", port, 200)).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("returns nothing when no LANDrop is listening", async () => {
+    const port = await serve(() => {});
+    await new Promise((resolve) => servers.pop()!.close(resolve));
+    expect(await probeLanDrop("127.0.0.1", port)).toBeUndefined();
+  });
+});
+
+// The "Not on LANDrop" list labels devices by these guesses, so a wrong rule mislabels real devices.
+describe("kindOf", () => {
+  const gateway = "192.168.0.1";
+  const builtIn = "3c:78:95:1e:4d:9c"; // a manufacturer's address, as routers and most computers use
+  const made = "96:58:e5:77:1a:89"; // a private address, as iPhones and Android phones use by default
+
+  it("labels the router by its address, whatever its name or hardware address", () => {
+    expect(kindOf({ address: gateway, mac: made, name: "iPhone" }, gateway)).toBe("router");
+  });
+
+  it("trusts a telling name over the hardware address", () => {
+    expect(kindOf({ address: "192.168.0.5", mac: builtIn, name: "Dilnawazs-iPhone" }, gateway)).toBe("phone");
+    expect(kindOf({ address: "192.168.0.6", mac: made, name: "Dilnawazs-MacBook-Pro" }, gateway)).toBe("computer");
+    expect(kindOf({ address: "192.168.0.7", mac: builtIn, name: "DESKTOP-4F2K9" }, gateway)).toBe("computer");
+  });
+
+  it("takes an unnamed device with a private hardware address for a phone", () => {
+    expect(kindOf({ address: "192.168.0.8", mac: made }, gateway)).toBe("phone");
+  });
+
+  it("makes no guess when there's nothing to go on", () => {
+    expect(kindOf({ address: "192.168.0.9", mac: builtIn }, gateway)).toBeUndefined();
+    expect(kindOf({ address: "192.168.0.9", mac: builtIn, name: "living-room" }, gateway)).toBeUndefined();
+  });
+});
+
+// The QR code and copied link use the first address. On a Windows laptop with WSL or VirtualBox, a
+// virtual adapter could come first, so phones and other computers got an address they can't reach.
+describe("which address to share", () => {
+  const nic = (address: string, netmask: string, internal = false) => ({ address, netmask, family: "IPv4" as const, internal, mac: "", cidr: null });
+  const windowsLaptop = {
+    "vEthernet (WSL)": [nic("172.28.0.1", "255.255.240.0")],
+    "VirtualBox Host-Only Network": [nic("192.168.56.1", "255.255.255.0")],
+    "Ethernet 3": [nic("169.254.12.5", "255.255.0.0")],
+    "Wi-Fi": [nic("192.168.0.153", "255.255.255.0")],
+    "Loopback Pseudo-Interface 1": [nic("127.0.0.1", "255.0.0.0", true)],
+  };
+
+  it("puts the address on the router's network first", () => {
+    expect(orderJoinAddresses(windowsLaptop, "192.168.0.1")).toEqual(["192.168.0.153", "172.28.0.1", "192.168.56.1"]);
+  });
+
+  it("still prefers the real Wi-Fi over virtual adapters while the router isn't known yet", () => {
+    expect(orderJoinAddresses(windowsLaptop, undefined)[0]).toBe("192.168.0.153");
+  });
+
+  it("never offers a self-assigned 169.254 address, which no other device can reach", () => {
+    expect(orderJoinAddresses({ "Ethernet 3": [nic("169.254.12.5", "255.255.0.0")] }, undefined)).toEqual([]);
+  });
+
+  it("keeps a Mac's Wi-Fi ahead of its VPN tunnel", () => {
+    const mac = { utun4: [nic("10.100.85.124", "255.255.255.255")], en0: [nic("192.168.0.153", "255.255.255.0")] };
+    expect(orderJoinAddresses(mac, "192.168.0.1")).toEqual(["192.168.0.153", "10.100.85.124"]);
+    expect(orderJoinAddresses(mac, undefined)[0]).toBe("192.168.0.153");
   });
 });
 

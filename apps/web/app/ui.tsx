@@ -674,3 +674,46 @@ export function DropdownMenu({
 export const ICON_BUTTON = "flex size-10 shrink-0 items-center justify-center rounded-full text-muted transition-all hover:bg-hover active:scale-90";
 /** Header bars of the list and the chat share one height so their borders meet, like WhatsApp Web. */
 export const BAR = "flex h-16 shrink-0 items-center gap-2 bg-bar px-4 pt-[env(safe-area-inset-top)] box-content md:box-border md:pt-0";
+
+/** A row of options with a highlight that slides to the chosen one. */
+export function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  /** Id of the heading that names the choice. */
+  label: string;
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  const index = options.findIndex(([id]) => id === value);
+  return (
+    <div
+      className="relative mt-3 grid rounded-xl bg-field p-1"
+      style={{ gridTemplateColumns: `repeat(${options.length}, 1fr)` }}
+      role="radiogroup"
+      aria-labelledby={label}
+    >
+      <span
+        aria-hidden
+        className="absolute inset-y-1 left-1 rounded-lg bg-panel transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+        style={{ width: `calc((100% - 0.5rem) / ${options.length})`, transform: `translateX(${index * 100}%)` }}
+      />
+      {options.map(([id, text]) => (
+        <button
+          key={id}
+          role="radio"
+          aria-checked={value === id}
+          onClick={() => onChange(id)}
+          className={`relative rounded-lg py-2 text-[15px] transition-colors duration-300 ${
+            value === id ? "font-medium text-foreground" : "text-muted hover:text-foreground"
+          }`}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}

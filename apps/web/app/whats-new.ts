@@ -9,6 +9,31 @@ export interface Feature {
 /** What each release added, newest first. Add an entry here when a release ships something people will notice. */
 export const RELEASES: { version: string; features: Feature[] }[] = [
   {
+    version: "0.2.11",
+    features: [
+      {
+        title: "Laptops that find each other",
+        description: "Other computers running LANDrop on your Wi-Fi now show up in Devices. Join one to chat and send files with it, no QR code needed.",
+        tryIt: "Open LANDrop on two computers on the same Wi-Fi, then Devices → On LANDrop → Join.",
+      },
+      {
+        title: "Join with a link",
+        description: "If a computer isn't found on its own, copy its link and paste it on the other one.",
+        tryIt: "Tap the copy button at the top of Devices, then on the other computer choose Join with a link.",
+      },
+      {
+        title: "Everything on your Wi-Fi",
+        description: "Not on LANDrop lists the router, phones and computers that haven't joined yet, with their names where they share one. Name any of them yourself.",
+        tryIt: "Open Devices → Not on LANDrop and tap the pencil next to a device.",
+      },
+      {
+        title: "One phone, one entry",
+        description: "A phone's different browsers now count as one device. If the same phone still shows twice, merge the entries.",
+        tryIt: "Open Devices → On LANDrop → Merge and tick the entries that are the same phone.",
+      },
+    ],
+  },
+  {
     version: "0.2.7",
     features: [
       {
