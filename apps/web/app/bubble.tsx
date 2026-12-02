@@ -3,12 +3,14 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { isAvailable, previewKind, type Attachment, type Message } from "@landrop/protocol";
 import type { Progress } from "./landrop";
-import { SparkleField } from "./sparkle-field";
+// Live files used to twinkle; kept for a special case later.
+// import { SparkleField } from "./sparkle-field";
 import type { Receipt } from "./receipts";
 import { VoicePlayer, formatClock } from "./voice";
 import { JsonViewer, parseJson } from "./json-viewer";
 import { detectSnippet } from "./snippets";
 import { SnippetViewer } from "./snippet-viewer";
+import { StreamInfo } from "./stream-info";
 import {
   AlertIcon,
   ChevronIcon,
@@ -44,6 +46,16 @@ const VideoIcon = () => (
   </svg>
 );
 
+/** A file card's icon and name: a button that opens the file when LANDrop can show it. */
+function FileCardBody({ open, children }: { open?: () => void; children: ReactNode }) {
+  if (!open) return <span className="flex min-w-0 flex-1 items-center gap-2.5">{children}</span>;
+  return (
+    <button onClick={open} className="flex min-w-0 flex-1 items-center gap-2.5 text-left" title="Open">
+      {children}
+    </button>
+  );
+}
+
 interface Gesture {
   x: number;
   y: number;
@@ -62,11 +74,14 @@ export function Bubble({
   progress,
   downloadUrl,
   previewUrl,
+  localPreview,
   onReply,
   onLongPress,
   onQuoteTap,
   onOpenMedia,
   onOpenFolder,
+  onOpenFile,
+  onShareAgain,
   avatar,
   receipt,
   pinned = false,
@@ -79,8 +94,14 @@ export function Bubble({
   progress?: Progress;
   downloadUrl: string;
   previewUrl: string;
+  /** Your own photo or video, from this device: shown while it uploads, instead of a file card. */
+  localPreview?: string;
   onOpenMedia: () => void;
   onOpenFolder: () => void;
+  /** Opens a PDF, text or code file in LANDrop's viewer; absent for files it can't show. */
+  onOpenFile?: () => void;
+  /** Your own streamed file that went offline: stream it again. */
+  onShareAgain?: () => void;
   onReply: () => void;
   /** Press and hold, right-click, or the ⌄ button: the message's actions. */
   onLongPress: () => void;
@@ -107,13 +128,19 @@ export function Bubble({
   /** A curl command, code or Markdown gets the same kind of button. */
   const snippet = useMemo(() => (json === undefined && message.text ? detectSnippet(message.text) : undefined), [json, message.text]);
   const [viewingSnippet, setViewingSnippet] = useState(false);
+  /** Marks a live file; pressing it says what streamed means. */
+  const streamButton = (onMedia: boolean) =>
+    a && <StreamInfo name={a.name} own={own} senderName={senderName} look={onMedia ? "media" : "row"} allow={() => !gestureConsumedClick.current} />;
   const hasViewer = json !== undefined || snippet !== undefined;
   const shortText = message.text && !expanded ? truncateLongText(message.text) : undefined;
   /** Like WhatsApp, a message of just one to three emoji shows them big; more emoji a step up from text. */
   const emojis = message.text ? emojiOnlyCount(message.text) : 0;
   const emojiSize = emojis === 0 ? "" : (["text-[48px] leading-[58px]", "text-[40px] leading-[50px]", "text-[34px] leading-[44px]"][emojis - 1] ?? "text-[24px] leading-8");
-  // Previews only once the host has verified the bytes (or live from the sender); formats this browser can't show fall back to the file card.
-  const preview = a && isAvailable(a) && !previewFailed ? previewKind(a) : undefined;
+  // Previews only once the host has verified the bytes (or live from the sender), or straight away from
+  // the sender's own copy; formats this browser can't show fall back to the file card.
+  const uploading = a?.status === "uploading" && !!localPreview;
+  const preview = a && (isAvailable(a) || uploading) && !previewFailed ? previewKind(a) : undefined;
+  const mediaUrl = localPreview ?? previewUrl;
   /** Photos and videos fill the bubble; voice messages sit inside it like text. */
   const media = preview === "image" || preview === "video";
   const meta = <Meta at={message.createdAt} own={own} status={a?.status} receipt={receipt} pinned={pinned} />;
@@ -186,12 +213,12 @@ export function Bubble({
         {...handlers}
         aria-label={own ? undefined : `${senderName}:`}
         style={{ transform: dx ? `translateX(${dx}px)` : undefined }}
-        // "isolate" lets a live file's sparkles sit between the bubble colour and its content.
+        // "isolate" lets a live file's sparkles (see SparkleField below) sit between the bubble colour and its content.
         className={`group relative isolate min-w-0 max-w-[85%] touch-pan-y rounded-(--bubble-radius) text-(length:--chat-text) leading-(--chat-leading) select-none [-webkit-touch-callout:none] [-webkit-user-select:none] md:max-w-[65%] ${
           dx ? "" : "transition-transform"
         } ${own ? "bg-bubble-out text-bubble-out-ink" : "bg-bubble-in text-foreground"} ${
-          // Media fills the bubble with a thin frame; live media gets a wider one so its sparkles show.
-          media ? (a?.status === "live" ? "p-2" : "p-[3px]") : "px-3 pb-2 pt-2"
+          // Media fills the bubble with a thin frame. With sparkles, live media took a wider one ("p-2") so they showed.
+          media ? "p-[3px]" : "px-3 pb-2 pt-2"
         }`}
       >
         {/* WhatsApp's ⌄ on hover: the same actions as press and hold. */}
@@ -263,7 +290,7 @@ export function Bubble({
           <div className="relative">
             {/* eslint-disable-next-line @next/next/no-img-element -- served by the LAN host, not optimisable by Next */}
             <img
-              src={previewUrl}
+              src={mediaUrl}
               alt={a.name}
               loading="lazy"
               draggable={false}
@@ -272,7 +299,8 @@ export function Bubble({
               className="block max-h-80 min-h-24 min-w-40 max-w-full cursor-zoom-in rounded-(--media-radius) bg-black/10 object-cover md:max-w-[330px]"
             />
             {/* GIFs already loop in the bubble; the badge says why it's moving. */}
-            {a.mimeType === "image/gif" && <span className={`${BADGE} left-2 top-2`}>GIF</span>}
+            {a.mimeType === "image/gif" && <span className={`${BADGE} ${a.status === "live" ? "left-11" : "left-2"} top-2`}>GIF</span>}
+            {a.status === "live" && streamButton(true)}
             {!message.text && (
               <span className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-end justify-end rounded-b-(--media-radius) bg-linear-to-b from-transparent to-black/45 px-2 pb-1 text-white">
                 <Meta at={message.createdAt} own={own} status={a.status} receipt={receipt} pinned={pinned} onMedia />
@@ -281,7 +309,8 @@ export function Bubble({
           </div>
         )}
         {a && preview === "video" && (
-          <>
+          // Relative, so a live video's stream button sits over it without nesting inside the play button.
+          <div className="relative">
             <button
               onClick={() => !gestureConsumedClick.current && onOpenMedia()}
               aria-label={`Play ${a.name}`}
@@ -289,7 +318,7 @@ export function Bubble({
             >
               {/* A still frame; it plays full screen. "#t=0.1" makes iOS Safari show that frame instead of a blank box. */}
               <video
-                src={`${previewUrl}#t=0.1`}
+                src={`${mediaUrl}#t=0.1`}
                 muted
                 playsInline
                 preload="metadata"
@@ -302,11 +331,7 @@ export function Bubble({
                   <PlayIcon size={30} />
                 </span>
               </span>
-              {a.status === "live" && (
-                <span className={`${BADGE} left-2 top-2`} title={own ? "Streamed from this device; keep LANDrop open" : "Streamed from the sender; gone when they go offline"}>
-                  {own ? "Live from this device" : "Live · while sender is online"}
-                </span>
-              )}
+
               {videoLength !== undefined && (
                 <span className={`${BADGE} bottom-1.5 left-2 flex items-center gap-1`}>
                   <VideoIcon />
@@ -319,17 +344,25 @@ export function Bubble({
                 </span>
               )}
             </button>
-          </>
+            {a.status === "live" && streamButton(true)}
+          </div>
         )}
         {a && preview === "audio" && (
           <div className={message.text ? "mb-1" : ""}>
-            <VoicePlayer id={message.id} src={previewUrl} size={a.size} own={own} onError={() => setPreviewFailed(true)} />
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <VoicePlayer id={message.id} src={previewUrl} size={a.size} own={own} onError={() => setPreviewFailed(true)} />
+              </div>
+              {a.status === "live" && streamButton(false)}
+            </div>
             {!message.text && <div className="-mt-4 flex justify-end">{meta}</div>}
           </div>
         )}
         {a && !preview && (
           <div className={`flex min-w-60 flex-col gap-1 md:min-w-72 ${message.text ? "mb-1" : ""}`}>
             <div className="-mx-1 flex items-center gap-2.5 rounded-md bg-black/5 p-2.5 dark:bg-black/20">
+              {/* A PDF, text or code file opens in LANDrop's viewer when its card is pressed. */}
+              <FileCardBody open={a.folder || !isAvailable(a) || !onOpenFile ? undefined : () => !gestureConsumedClick.current && onOpenFile()}>
               {a.folder ? (
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-[6px] bg-[#ffbc38] text-white">
                   <FolderIcon size={24} />
@@ -347,8 +380,11 @@ export function Bubble({
                   {a.status === "ready" && " · ✓ verified"}
                   {a.status === "failed" && " · didn't finish sending"}
                   {a.status === "live" && (own ? " · live from this device, keep LANDrop open" : " · live while the sender is online")}
+                  {a.status === "offline" && " · offline"}
                 </p>
               </div>
+              </FileCardBody>
+              {a.status === "live" && streamButton(false)}
             </div>
             {/* Folders open inside LANDrop, like a folder on the computer; the zip is the secondary way. */}
             {a.folder && isAvailable(a) && (
@@ -360,18 +396,37 @@ export function Bubble({
               </button>
             )}
             {a.status === "uploading" && <UploadProgress size={a.size} progress={progress} />}
+            {a.status === "offline" && (
+              <p className="text-[13px] leading-[18px] opacity-75">
+                {own
+                  ? onShareAgain
+                    ? "You went offline, so this stopped streaming. Share it again to make it available."
+                    : "You went offline, so this stopped streaming. Send the folder again to share it."
+                  : `${senderName} went offline. It opens again when they share it again.`}
+              </p>
+            )}
+            {onShareAgain && (
+              <button
+                onClick={() => !gestureConsumedClick.current && onShareAgain()}
+                className="-mx-1 rounded-md py-2 text-[14px] font-medium text-[#027eb5] hover:bg-black/5 dark:text-[#53bdeb] dark:hover:bg-black/20"
+              >
+                Share again
+              </button>
+            )}
             {!message.text && <div className="flex justify-end pt-0.5">{meta}</div>}
           </div>
         )}
+        {/* Live files used to twinkle; kept for a special case later.
         {a?.status === "live" && (
           <span className="absolute inset-0 -z-10 rounded-[inherit]">
             <SparkleField />
           </span>
-        )}
+        )} */}
       </div>
       <QuickActions
         text={message.text}
         save={a && isAvailable(a) ? { url: downloadUrl, name: a.name } : undefined}
+        upload={uploading && preview ? { size: a!.size, progress } : undefined}
       />
       {/* Outside the bubble: React passes a portal's events up through its parents, and the bubble's would start a long press. */}
       {viewingJson && json !== undefined && <JsonViewer json={json} onClose={() => setViewingJson(false)} />}
@@ -383,10 +438,13 @@ export function Bubble({
 const QUICK_ACTION =
   "flex size-8 items-center justify-center rounded-full bg-panel/90 text-muted hover:text-foreground";
 
-/** Copy and Save, always beside the bubble; the press-and-hold sheet has every action. */
-function QuickActions({ text, save }: { text?: string; save?: { url: string; name: string } }) {
+/**
+ * Copy and Save, always beside the bubble; the press-and-hold sheet has every action. While your photo
+ * or video uploads, how far it has got stands where Save will be.
+ */
+function QuickActions({ text, save, upload }: { text?: string; save?: { url: string; name: string }; upload?: { size: number; progress?: Progress } }) {
   const [copied, setCopied] = useState(false);
-  if (!text && !save) return null;
+  if (!text && !save && !upload) return null;
   return (
     <div className="flex shrink-0 gap-1">
       {text && (
@@ -414,7 +472,43 @@ function QuickActions({ text, save }: { text?: string; save?: { url: string; nam
           <SaveIcon />
         </a>
       )}
+      {upload && <UploadRing {...upload} />}
     </div>
+  );
+}
+
+/** How much of an upload the host has, as a ring with the percentage inside. */
+function UploadRing({ size, progress }: { size: number; progress?: Progress }) {
+  const fraction = size > 0 ? Math.min(1, (progress?.bytesReceived ?? 0) / size) : 0;
+  const percent = Math.floor(fraction * 100);
+  const r = 17;
+  const around = 2 * Math.PI * r;
+  return (
+    <span
+      role="progressbar"
+      aria-label="Uploading"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent}
+      title={percent >= 100 ? "Verifying…" : `Uploading: ${percent}%`}
+      className="relative flex size-10 items-center justify-center rounded-full bg-panel/90 text-foreground"
+    >
+      <svg viewBox="0 0 40 40" className="absolute inset-0 -rotate-90" aria-hidden>
+        <circle cx="20" cy="20" r={r} fill="none" strokeWidth="3" className="stroke-current opacity-15" />
+        <circle
+          cx="20"
+          cy="20"
+          r={r}
+          fill="none"
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeDasharray={around}
+          strokeDashoffset={around * (1 - fraction)}
+          className="stroke-accent transition-[stroke-dashoffset] duration-300"
+        />
+      </svg>
+      <span className="text-[10px] font-semibold tabular-nums">{percent}%</span>
+    </span>
   );
 }
 

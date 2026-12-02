@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { MAX_ATTACHMENT_BYTES, type Message } from "@landrop/protocol";
 import { Bubble, TIME_GAP_MS } from "./bubble";
 import { ChatAvatar, type ChatKind } from "./chat-list";
+import { canOpenFile } from "./file-viewer";
 import { FolderArchive } from "./folder";
 import type { Receipt } from "./receipts";
 import { SelectionBar } from "./selection";
@@ -12,7 +13,9 @@ import {
   Avatar,
   BackIcon,
   CameraIcon,
+  ChevronIcon,
   CloseIcon,
+  StreamIcon,
   DropdownMenu,
   FILLED_BUTTON,
   FileIcon,
@@ -22,8 +25,8 @@ import {
   LockIcon,
   PinIcon,
   PlusIcon,
-  QrIcon,
   SHEET_ITEM,
+  SearchIcon,
   SendIcon,
   Sheet,
   Spinner,
@@ -61,12 +64,17 @@ export function ChatView({
   urls,
   composer,
   onBack,
-  onInvite,
   onGroupInfo,
+  onShowFiles,
   onLeaveGroup,
   onClearChat,
   onOpenMedia,
   onOpenFolder,
+  onOpenFile,
+  onShareAgain,
+  localPreviews,
+  focusId,
+  onFocused,
   onOpenSender,
   receiptOf,
   onReply,
@@ -89,6 +97,12 @@ export function ChatView({
     replyTo?: Message;
     setText: (text: string) => void;
     removeFile: (index: number) => void;
+    /** Whether a picked file will stream from this device instead of uploading. */
+    streams: (file: File) => boolean;
+    /** Too big to upload: it can only stream. */
+    mustStream: (file: File) => boolean;
+    /** Stream this one file, or upload it, whatever Settings says. */
+    setStreams: (file: File, on: boolean) => void;
     chooseFiles: (files: File[]) => void;
     /** What a folder picker returned: the folder's files with their paths. */
     pickFolder: (list: FileList) => void;
@@ -102,16 +116,26 @@ export function ChatView({
   };
   /** Leaves the chat: back to the list on phones, the welcome screen on computers. */
   onBack: () => void;
-  /** Shows the join QR code, with Save and Share, so more devices can join. */
-  onInvite: () => void;
   /** A group's members, name and settings. */
   onGroupInfo: () => void;
+  /** Everything shared in the chat: photos, videos and files. */
+  onShowFiles: () => void;
   /** Asks first. */
   onLeaveGroup: () => void;
   /** Clear the group or delete a private chat (asks first). */
   onClearChat: () => void;
   onOpenMedia: (message: Message) => void;
   onOpenFolder: (message: Message) => void;
+  /** Opens a PDF, text or code file in LANDrop's viewer. */
+  onOpenFile: (message: Message) => void;
+  /** Streams one of your files that went offline again. */
+  onShareAgain: (message: Message) => void;
+  /** Your own photos and videos, from this device, by message: shown while they upload. */
+  localPreviews: Record<string, string>;
+  /** A message to bring into view and flash, once it's here: one a notification or link points at. */
+  focusId?: string;
+  /** The focused message is in view. */
+  onFocused: () => void;
   /** Opens the private chat with whoever sent a message. */
   onOpenSender: (deviceId: string) => void;
   /** The ticks on one of your messages. */
@@ -149,6 +173,32 @@ export function ChatView({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const touch = () => matchMedia("(pointer: coarse)").matches;
 
+  /**
+   * Search in this chat: what's typed, what was last searched for (Enter or the search button; typing alone
+   * never moves the chat), and which match is shown, counted from the oldest. Undefined when not searching.
+   */
+  const [searching, setSearch] = useState<{ chatId: string; query: string; searched: string; at: number }>();
+  // A search belongs to the chat it was started in; another chat opens without one.
+  const search = searching?.chatId === chat.id ? searching : undefined;
+  const needle = search?.searched.trim().toLowerCase() ?? "";
+  const matches = needle
+    ? messages.filter((m) => (m.text ?? "").toLowerCase().includes(needle) || (m.attachment?.name ?? "").toLowerCase().includes(needle)).map((m) => m.id)
+    : [];
+  const at = search ? Math.min(search.at, matches.length - 1) : -1;
+  const currentMatch = at >= 0 ? matches[at] : undefined;
+  // Each match shown is brought to the middle of the chat.
+  useEffect(() => {
+    if (currentMatch) document.getElementById(`message-${currentMatch}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [currentMatch]);
+  /** Searches for what's typed, starting on the newest match as WhatsApp does; older ones are up. */
+  const runSearch = () => {
+    if (!search) return;
+    const q = search.query.trim().toLowerCase();
+    const count = q ? messages.filter((m) => (m.text ?? "").toLowerCase().includes(q) || (m.attachment?.name ?? "").toLowerCase().includes(q)).length : 0;
+    setSearch({ ...search, searched: search.query, at: count - 1 });
+  };
+  const step = (by: number) => setSearch((s) => s && { ...s, at: Math.max(0, Math.min(matches.length - 1, at + by)) });
+
   // Open at the newest message, and follow new ones as they arrive, like a chat app.
   useLayoutEffect(() => {
     atBottomRef.current = true;
@@ -178,12 +228,21 @@ export function ChatView({
     };
   }, []);
 
-  function showMessage(id: string) {
+  /** `smooth: false` jumps straight there: a chat still loading its photos would cut a smooth scroll short. */
+  function showMessage(id: string, smooth = true) {
     const el = document.getElementById(`message-${id}`);
-    if (!el) return;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (!el) return false;
+    // Stay on it: photos loading below mustn't pull the chat back down to the newest message.
+    atBottomRef.current = false;
+    el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "instant" });
     el.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 700, delay: 250 });
+    return true;
   }
+
+  // A notification or link pointing at a message: shown once it has arrived (the chat may still be loading).
+  useEffect(() => {
+    if (focusId && showMessage(focusId, false)) onFocused();
+  });
 
   /** Pasting an image or file anywhere in the chat attaches it, like dropping it. */
   function attachPasted(e: React.ClipboardEvent) {
@@ -209,17 +268,58 @@ export function ChatView({
           onDelete={selection.onDelete}
           onCancel={selection.onCancel}
         />
+      ) : search ? (
+      <header className="z-10 flex h-16 shrink-0 items-center gap-1 bg-bar px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:gap-2 md:px-4 md:pt-0">
+        <button onClick={() => setSearch(undefined)} className={`${ICON_BUTTON} text-foreground`} aria-label="Close search" title="Close search">
+          <BackIcon />
+        </button>
+        <input
+          autoFocus
+          type="search"
+          value={search.query}
+          onChange={(e) => setSearch({ ...search, query: e.target.value })}
+          onKeyDown={(e) => {
+            // Enter searches; pressed again for the same words, it goes to the next older match (Shift+Enter: newer).
+            // Escape closes the search, not the chat.
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (search.query !== search.searched) runSearch();
+              else step(e.shiftKey ? 1 : -1);
+            }
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              setSearch(undefined);
+            }
+          }}
+          placeholder="Search this chat"
+          aria-label="Search this chat"
+          className="h-10 min-w-0 flex-1 rounded-full bg-field px-4 text-[15px] outline-none placeholder:text-muted"
+        />
+        <button onClick={runSearch} disabled={!search.query.trim()} className={ICON_BUTTON} aria-label="Search" title="Search">
+          <SearchIcon />
+        </button>
+        <span aria-live="polite" className="shrink-0 px-1 text-[13px] tabular-nums text-muted">
+          {needle ? (matches.length ? `${at + 1} of ${matches.length}` : "No results") : ""}
+        </span>
+        <button onClick={() => step(-1)} disabled={at <= 0} className={ICON_BUTTON} aria-label="Older match" title="Older match">
+          <span className="rotate-180">
+            <ChevronIcon />
+          </span>
+        </button>
+        <button onClick={() => step(1)} disabled={at < 0 || at >= matches.length - 1} className={ICON_BUTTON} aria-label="Newer match" title="Newer match">
+          <ChevronIcon />
+        </button>
+      </header>
       ) : (
       <header className="z-10 flex h-16 shrink-0 items-center gap-1 bg-bar px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:gap-3 md:px-4 md:pt-0">
         <button onClick={onBack} className={`${ICON_BUTTON} text-foreground md:hidden`} aria-label="Back to chats">
           <BackIcon />
         </button>
-        {/* Like WhatsApp, a group's name opens its info. */}
+        {/* Like WhatsApp, a group's name opens its info; any other chat's, what's been shared in it. */}
         <button
-          onClick={chat.kind === "group" ? onGroupInfo : undefined}
-          disabled={chat.kind !== "group"}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default"
-          aria-label={chat.kind === "group" ? `${chat.title}: group info` : undefined}
+          onClick={chat.kind === "group" ? onGroupInfo : onShowFiles}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          aria-label={chat.kind === "group" ? `${chat.title}: group info` : `${chat.title}: media and files`}
         >
           <ChatAvatar chat={chat} size="header" />
           <span className="min-w-0 flex-1 pl-2 md:pl-0">
@@ -227,16 +327,14 @@ export function ChatView({
             <span className="block truncate text-[13px] text-muted">{chat.subtitle}</span>
           </span>
         </button>
-        {chat.kind === "everyone" && (
-          <button onClick={onInvite} className={ICON_BUTTON} aria-label="Invite devices: show QR code" title="Invite devices">
-            <QrIcon />
-          </button>
-        )}
+        <button onClick={() => setSearch({ chatId: chat.id, query: "", searched: "", at: -1 })} className={ICON_BUTTON} aria-label="Search this chat" title="Search">
+          <SearchIcon />
+        </button>
         <DropdownMenu
           label="Chat menu"
           items={[
-            ...(chat.kind === "everyone" ? [{ label: "Invite devices", onSelect: onInvite }] : []),
             ...(chat.kind === "group" ? [{ label: "Group info", onSelect: onGroupInfo }] : []),
+            { label: "Media and files", onSelect: onShowFiles },
             { label: chatPinned ? "Unpin chat" : "Pin chat to top", onSelect: onTogglePinChat },
             ...(chat.kind === "everyone" ? [{ label: "Rename chat", onSelect: onRename }] : []),
             { label: "Close chat", onSelect: onBack },
@@ -301,7 +399,9 @@ export function ChatView({
                       {formatDay(m.createdAt)}
                     </p>
                   )}
-                  <div className={`relative rounded-lg transition-colors ${selection ? "cursor-pointer pl-8" : ""} ${selection?.ids.has(m.id) ? "bg-accent/15" : ""}`}>
+                  <div
+                    className={`relative rounded-lg transition-colors ${selection ? "cursor-pointer pl-8" : ""} ${selection?.ids.has(m.id) || currentMatch === m.id ? "bg-accent/15" : ""}`}
+                  >
                   {selection && (
                     <>
                       <span
@@ -329,8 +429,11 @@ export function ChatView({
                     pinned={pinned?.id === m.id}
                     downloadUrl={download}
                     previewUrl={preview}
+                    localPreview={localPreviews[m.id]}
                     onOpenMedia={() => onOpenMedia(m)}
                     onOpenFolder={() => onOpenFolder(m)}
+                    onOpenFile={m.attachment && canOpenFile(m.attachment.name, m.attachment.mimeType) ? () => onOpenFile(m) : undefined}
+                    onShareAgain={own && m.attachment?.status === "offline" && !m.attachment.folder ? () => onShareAgain(m) : undefined}
                     onReply={() => onReply(m)}
                     onLongPress={() => {
                       // iOS may already have started selecting under the finger; clear it before the menu opens.
@@ -426,7 +529,28 @@ export function ChatView({
                   <span className="text-muted">
                     {f instanceof FolderArchive && `${f.files.length.toLocaleString()} ${f.files.length === 1 ? "file" : "files"} · `}
                     {formatBytes(f.size)}
+                    {composer.streams(f) && " · streams"}
                   </span>
+                  {/* Stream this one from here instead of uploading it, or the other way round. */}
+                  <button
+                    role="switch"
+                    aria-checked={composer.streams(f)}
+                    aria-label={`Stream ${f.name} instead of uploading it`}
+                    title={
+                      composer.mustStream(f)
+                        ? "Too big to upload, so it streams from this device"
+                        : composer.streams(f)
+                          ? "Streams from this device. Press to upload it instead"
+                          : "Uploads. Press to stream it from this device instead"
+                    }
+                    disabled={composer.mustStream(f)}
+                    onClick={() => composer.setStreams(f, !composer.streams(f))}
+                    className={`flex size-6 items-center justify-center rounded-full ${
+                      composer.streams(f) ? "bg-accent-fill text-white" : "text-muted hover:bg-hover"
+                    } disabled:opacity-60`}
+                  >
+                    <StreamIcon size={14} />
+                  </button>
                   <button
                     aria-label={`Remove ${f.name}`}
                     className="flex size-6 items-center justify-center rounded-full text-muted hover:bg-hover"

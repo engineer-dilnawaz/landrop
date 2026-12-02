@@ -46,6 +46,8 @@ import {
 } from "./folder";
 import { FolderBrowser } from "./folder-browser";
 import { MediaViewer, type MediaItem } from "./media-viewer";
+import { FileViewer } from "./file-viewer";
+import { ChatFiles } from "./chat-files";
 import { MessageInfoSheet } from "./message-info";
 import { receiptOf, recipientsOf, type ReceiptContext, type Reads } from "./receipts";
 import { BottomTabs, Rail, type Panel } from "./nav";
@@ -54,7 +56,7 @@ import { DEFAULT_LOUNGE_NAME } from "./lounge";
 import { RenameChatSheet } from "./rename-chat";
 import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet } from "./selection";
-import { Settings, SettingsDetail, uploadsUnderCap, type SettingsPage } from "./settings";
+import { Settings, SettingsDetail, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
 import { Sidebar } from "./sidebar";
 import {
   AvatarPhotos,
@@ -114,10 +116,12 @@ interface State {
   /** What the members of each chat share: its pinned message, and the LANDrop group's name. */
   meta: Record<string, ChatMeta>;
   notice?: string;
+  /** The message a notice is about, which its Show button opens. */
+  noticeAt?: { chatId: string; messageId: string };
 }
 
 type Action =
-  /** `using`: this device was watching or saving the file a message:deleted event removes. */
+  /** `using`: this device was watching or saving the file of the message the event is about. */
   | { type: "event"; event: ServerEvent; using?: boolean }
   | { type: "disconnected" }
   | { type: "notice"; notice?: string }
@@ -170,7 +174,7 @@ function contactChats(devices: Record<string, KnownDevice>, selfId: string, chat
 
 function reducer(state: State, action: Action): State {
   if (action.type === "disconnected") return { ...state, connection: "offline", online: [], token: undefined };
-  if (action.type === "notice") return { ...state, notice: action.notice };
+  if (action.type === "notice") return { ...state, notice: action.notice, noticeAt: undefined };
   if (action.type === "loadRead") {
     if (state.readAt) return state;
     // A device's first visit: everything already in the history counts as read.
@@ -222,25 +226,34 @@ function reducer(state: State, action: Action): State {
     case "chat:cleared":
       return { ...state, messages: state.messages.filter((m) => m.chatId !== e.chatId || m.createdAt > e.before) };
     case "message:created":
-    case "message:updated":
       return { ...state, messages: upsert(state.messages, e.message) };
+    case "message:updated": {
+      const messages = upsert(state.messages, e.message);
+      const was = state.messages.find((m) => m.id === e.message.id)?.attachment?.status;
+      const a = e.message.attachment;
+      const sender = state.devices[e.message.senderId]?.name ?? e.message.senderName;
+      const at = { chatId: e.message.chatId, messageId: e.message.id };
+      // Someone else's streamed file came back: worth a word, with a way to it.
+      if (a && was === "offline" && a.status === "live" && e.message.senderId !== state.self?.id) {
+        return { ...state, messages, notice: `${sender} shared “${a.name}” again.`, noticeAt: at };
+      }
+      // Only someone watching or saving a streamed file needs telling that it stopped; the chat shows it otherwise.
+      if (a && was === "live" && a.status === "offline" && action.using) {
+        return { ...state, messages, notice: `“${a.name}” stopped: ${sender} went offline.`, noticeAt: at };
+      }
+      return { ...state, messages };
+    }
     case "message:deleted": {
       const progress = { ...state.progress };
       delete progress[e.messageId];
-      const gone = state.messages.find((m) => m.id === e.messageId);
-      // Only someone watching or saving a live file needs to know why it vanished.
-      const notice =
-        e.reason === "sender-offline" && action.using && gone?.attachment
-          ? `“${gone.attachment.name}” is no longer available. ${state.devices[gone.senderId]?.name ?? gone.senderName} went offline.`
-          : state.notice;
-      return { ...state, messages: state.messages.filter((m) => m.id !== e.messageId), progress, notice };
+      return { ...state, messages: state.messages.filter((m) => m.id !== e.messageId), progress };
     }
     case "stream:request":
       return state;
     case "attachment:progress":
       return { ...state, progress: { ...state.progress, [e.messageId]: e } };
     case "error":
-      return { ...state, notice: e.message };
+      return { ...state, notice: e.message, noticeAt: undefined };
   }
 }
 
@@ -281,11 +294,14 @@ async function serveLiveRange(
   });
 }
 
+/** The open chat, from an address like #/chat/<chat>, or #/chat/<chat>/<message> to show one message in it. */
 function chatIdFromHash(): string | undefined {
-  const match = /^#\/chat\/(.+)$/.exec(location.hash);
+  const match = /^#\/chat\/([^/]+)/.exec(location.hash);
   const id = match && decodeURIComponent(match[1]);
   return id && (chatMembers(id) || isGroupId(id)) ? id : undefined;
 }
+
+const messageIdFromHash = (): string | undefined => /^#\/chat\/[^/]+\/([0-9a-f-]{36})$/.exec(location.hash)?.[1];
 
 export default function LanDrop() {
   const [state, dispatch] = useReducer(reducer, initialState);
@@ -306,6 +322,8 @@ export default function LanDrop() {
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   /** The shared folder open in the folder browser, by message id. */
   const [openFolder, setOpenFolder] = useState<string>();
+  /** The open chat's Media and files screen is showing. */
+  const [showingFiles, setShowingFiles] = useState(false);
   /** The message whose info (who has read it) is open. */
   const [infoFor, setInfoFor] = useState<string>();
   /** The chat whose press-and-hold menu is open in the list. */
@@ -352,6 +370,15 @@ export default function LanDrop() {
   /** dragenter/dragleave fire for every child element; count them so the overlay doesn't flicker. */
   const dragDepth = useRef(0);
   const [viewing, setViewing] = useState<string>();
+  /** The PDF, text or code file open in the viewer. */
+  const [reading, setReading] = useState<string>();
+  /**
+   * Your own photos and videos, shown from the file on this device: at once while they upload, and
+   * afterwards without loading again. Object URLs point at the file on disk; nothing is copied.
+   */
+  const [localPreviews, setLocalPreviews] = useState<Record<string, string>>({});
+  /** A message the address points at, to bring into view once the chat shows it. */
+  const [focusId, setFocusId] = useState<string>();
   const socketRef = useRef<WebSocket | null>(null);
   const tokenRef = useRef<string | undefined>(undefined);
   const identityRef = useRef<Identity | null>(null);
@@ -456,7 +483,15 @@ export default function LanDrop() {
           return void serveLiveRange(event, liveFilesRef.current, liveAnnouncementsRef.current, tokenRef.current);
         }
         if (event.type === "message:deleted") liveFilesRef.current.delete(event.messageId);
-        dispatch({ type: "event", event, using: event.type === "message:deleted" && usedRef.current.has(event.messageId) });
+        dispatch({ type: "event", event, using: event.type === "message:updated" && usedRef.current.has(event.message.id) });
+        // Back after the host restarted: this page still holds the files it streamed, so they stream again.
+        if (event.type === "session:welcome") {
+          for (const m of event.messages) {
+            if (m.senderId === event.self.id && m.attachment?.status === "offline" && liveFilesRef.current.has(m.id)) {
+              void fetch(serverBase() + routes.rehost(m.id), { method: "POST", headers: { authorization: `Bearer ${event.token}` } }).catch(() => {});
+            }
+          }
+        }
         if (event.type === "session:welcome") dispatch({ type: "loadRead", stored: loadReadState() });
         // Messages arriving in the chat on screen are read as they arrive.
         const open = chatIdRef.current;
@@ -487,6 +522,7 @@ export default function LanDrop() {
       const id = chatIdFromHash();
       chatIdRef.current = id;
       setChatId(id);
+      setFocusId(id && messageIdFromHash());
       if (id) dispatch({ type: "read", chatId: id });
     };
     // Playing a video or saving a file anywhere (bubble, menu, viewer) marks it in use. Listened for
@@ -556,15 +592,17 @@ export default function LanDrop() {
     };
   }, [picking, token, networkScan]);
 
-  function openChat(id: string | undefined) {
+  /** `messageId`: brings that message into view, as a notification or a notice's Show button does. */
+  function openChat(id: string | undefined, messageId?: string) {
     // Each chat keeps its own draft; replies and picked files belong to the chat they were made in.
     setReplyTo(undefined);
     setFiles([]);
     setSelection(undefined);
+    setShowingFiles(false);
     if (id) {
       // Marked as opened from inside LANDrop, so closing can go back to the list. Like WhatsApp, only one
       // chat sits above the list: switching chats replaces it, so Back always returns to the list.
-      const url = `#/chat/${encodeURIComponent(id)}`;
+      const url = `#/chat/${encodeURIComponent(id)}${messageId ? `/${messageId}` : ""}`;
       if (history.state?.openedHere && chatIdFromHash()) history.replaceState(history.state, "", url);
       else history.pushState({ openedHere: true }, "", url);
       window.dispatchEvent(new HashChangeEvent("hashchange"));
@@ -573,6 +611,31 @@ export default function LanDrop() {
       if (history.state?.openedHere) history.back();
       else location.replace("#");
     }
+  }
+
+  /**
+   * Streams one of your files that went offline again. This page streams it if it still holds it;
+   * otherwise you pick it again, and it must be the same file: same name and size.
+   */
+  function shareAgain(message: Message) {
+    const a = message.attachment!;
+    const send = () =>
+      api(routes.rehost(message.id), "POST").catch((err: Error) => {
+        dispatch({ type: "notice", notice: `Couldn't share “${a.name}” again: ${err.message}` });
+      });
+    if (liveFilesRef.current.has(message.id)) return void send();
+    const input = document.createElement("input");
+    input.type = "file";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      if (file.name !== a.name || file.size !== a.size) {
+        return dispatch({ type: "notice", notice: `That isn't “${a.name}” (${formatBytes(a.size)}). Pick the same file to share it again.` });
+      }
+      liveFilesRef.current.set(message.id, file);
+      void send();
+    };
+    input.click();
   }
 
   function rename(name: string) {
@@ -627,6 +690,21 @@ export default function LanDrop() {
   const pickFolder = (list: FileList) => void addFolder(pickedFolderName(list), (onProgress, signal) => folderFromPicker(list, onProgress, signal));
   const dropFolder = (entry: FileSystemDirectoryEntry) => void addFolder(entry.name, (onProgress, signal) => folderFromDrop(entry, onProgress, signal));
 
+  /** Files whose stream-or-upload the user chose in the composer, against what Settings would do. */
+  const [streamChoice, setStreamChoice] = useState(new Map<File, boolean>());
+  /** Too big to upload: it can only stream. */
+  const mustStream = (file: File) => file.size > (file instanceof FolderArchive ? MAX_FOLDER_UPLOAD_BYTES : MAX_ATTACHMENT_BYTES);
+  /** Whether a file streams from this device rather than being uploaded, when sent to `chatId`. */
+  const streams = (file: File, chatId: string) => {
+    if (mustStream(file)) return true;
+    const chosen = streamChoice.get(file);
+    if (chosen !== undefined) return chosen;
+    // A computer you joined has its own switch: files to it are copied unless Settings says stream them.
+    const toComputer = !!people.find((p) => p.id === chatId)?.computer;
+    // With uploads turned off in Settings, every file streams from here: it opens at once and leaves when this device does.
+    return toComputer ? streamToComputers() : !uploadsUnderCap();
+  };
+
   function chooseFiles(picked: File[]) {
     setFiles((current) => [...current, ...picked]);
     dispatch({ type: "notice", notice: undefined });
@@ -647,6 +725,7 @@ export default function LanDrop() {
     let replyToId = replyTo?.id;
     setDrafts((d) => ({ ...d, [chatId]: "" }));
     setFiles([]);
+    setStreamChoice(new Map());
     setReplyTo(undefined);
     try {
       if (body) {
@@ -657,8 +736,7 @@ export default function LanDrop() {
         // Over the cap, the file isn't uploaded: it stays on this device and is streamed to whoever opens it.
         // Folders have a higher cap, and their sender serves them while they upload, so they open at once.
         const folder = file instanceof FolderArchive ? file : undefined;
-        // With uploads turned off in Settings, every file streams from here: it opens at once and leaves when this device does.
-        const live = !uploadsUnderCap() || file.size > (folder ? MAX_FOLDER_UPLOAD_BYTES : MAX_ATTACHMENT_BYTES);
+        const live = streams(file, chatId);
         const request = { chatId, replyToId, attachment: { name: file.name, size: file.size, mimeType: file.type || "application/octet-stream", live } };
         // A folder's list of files can be huge, so it's written out without freezing the page.
         const announcement = folder
@@ -668,12 +746,14 @@ export default function LanDrop() {
         const message = await announcement.finally(() => liveAnnouncementsRef.current.delete(announcement));
         replyToId = undefined;
         if (live || folder) liveFilesRef.current.set(message.id, file);
-        if (!live) void uploadAttachment(message.id, file);
-        else {
-          dispatch({
-            type: "notice",
-            notice: `${file.name} is shared live from this device. Keep LANDrop open here, or it leaves the chat.`,
-          });
+        // A live file needs no word here: its stream icon says so, and explains when pressed.
+        if (!live) {
+          const kind = !folder && message.attachment ? previewKind(message.attachment) : undefined;
+          if (kind === "image" || kind === "video") {
+            const url = URL.createObjectURL(file);
+            setLocalPreviews((all) => ({ ...all, [message.id]: url }));
+          }
+          void uploadAttachment(message.id, file);
         }
       }
     } catch (err) {
@@ -817,6 +897,7 @@ export default function LanDrop() {
           lastSeen,
           chatIds: members.map((d) => privateChatId(selfId, d.id)),
           deviceIds: members.map((d) => d.id),
+          computer: members.some((d) => d.computer),
         };
       })
     : [];
@@ -877,6 +958,8 @@ export default function LanDrop() {
     return { id, chatIds, title: name, kind: "private", online, subtitle: online ? "online" : formatLastSeen(lastSeen) };
   })();
   const chatMessages = activeChat ? state.messages.filter((m) => activeChat.chatIds.includes(m.chatId)) : [];
+  // A file removed while it's open closes its viewer.
+  const readingMessage = reading ? chatMessages.find((m) => m.id === reading) : undefined;
 
   // ---------- Chat list ----------
 
@@ -908,7 +991,7 @@ export default function LanDrop() {
     ? [
         summarize(GROUP_CHAT_ID, loungeName, "everyone", false),
         ...Object.values(state.groups).map((g) => summarize(g.id, g.name, "group", false)),
-        ...people.map((p) => summarize(p.id, p.name, "private", p.online, p.chatIds)),
+        ...people.map((p) => ({ ...summarize(p.id, p.name, "private", p.online, p.chatIds), device: p.computer ? ("computer" as const) : ("phone" as const) })),
       ]
         .filter((c) => c.kind !== "private" || c.lastAt !== undefined || c.id === activeChat?.id)
         .map((c) => ({ ...c, pinned: pins.chats.includes(c.id) }))
@@ -1067,6 +1150,7 @@ export default function LanDrop() {
           selfId={selfId}
           onPanel={goTo}
           onInvite={() => setInviting(true)}
+          onHome={() => activeChat && openChat(undefined)}
         />
         <Sidebar hidden={panel === "settings" ? !!settingsPage : showJoinLink || !!activeChat}>
           {panel === "devices" ? (
@@ -1143,6 +1227,11 @@ export default function LanDrop() {
               onRename={rename}
               onPhoto={(photo) => void setPhoto(photo)}
               onFeedback={(feedback) => api<void>(routes.feedback, "POST", feedback)}
+              onHostVersion={() =>
+                fetch(serverBase() + routes.health)
+                  .then((res) => res.json() as Promise<{ version?: string }>)
+                  .then((health) => health.version)
+              }
               onBack={() => setSettingsPage(undefined)}
             />
           ) : activeChat ? (
@@ -1159,6 +1248,9 @@ export default function LanDrop() {
                 replyTo,
                 setText: (text) => setDrafts((d) => ({ ...d, [activeChat.id]: text })),
                 removeFile: (index) => setFiles((current) => current.filter((_, i) => i !== index)),
+                streams: (file) => streams(file, activeChat.id),
+                mustStream,
+                setStreams: (file, on) => setStreamChoice((all) => new Map(all).set(file, on)),
                 chooseFiles,
                 pickFolder,
                 dropFolder,
@@ -1168,8 +1260,8 @@ export default function LanDrop() {
                 notice: (notice) => dispatch({ type: "notice", notice }),
               }}
               onBack={() => openChat(undefined)}
-              onInvite={() => setInviting(true)}
               onGroupInfo={() => setGroupInfo(true)}
+              onShowFiles={() => setShowingFiles(true)}
               onLeaveGroup={() => setLeaving(openGroup)}
               onClearChat={() =>
                 setHeldChat(
@@ -1184,6 +1276,15 @@ export default function LanDrop() {
               }
               onOpenMedia={(m) => setViewing(m.id)}
             onOpenFolder={(m) => setOpenFolder(m.id)}
+              onOpenFile={(m) => setReading(m.id)}
+              onShareAgain={shareAgain}
+              localPreviews={localPreviews}
+              focusId={focusId}
+              onFocused={() => {
+                setFocusId(undefined);
+                // Shown: the address goes back to just the chat, so a reload doesn't jump there again.
+                history.replaceState(history.state, "", `#/chat/${encodeURIComponent(activeChat.id)}`);
+              }}
               receiptOf={(m) => receiptOf(m, receiptContext)}
               onOpenSender={(deviceId) => {
                 if (!selfId || deviceId === selfId) return;
@@ -1245,6 +1346,17 @@ export default function LanDrop() {
             className="notice-in fixed bottom-24 left-1/2 z-30 flex w-[min(92vw,30rem)] -translate-x-1/2 items-start justify-between gap-3 rounded-lg bg-panel py-3 pl-5 pr-2 text-[14px] text-foreground md:bottom-6"
           >
             <span className="pt-0.5">{state.notice}</span>
+            {state.noticeAt && (
+              <button
+                className="shrink-0 rounded-full px-3 py-0.5 text-[14px] font-medium text-accent hover:bg-hover"
+                onClick={() => {
+                  openChat(state.noticeAt!.chatId, state.noticeAt!.messageId);
+                  dispatch({ type: "notice" });
+                }}
+              >
+                Show
+              </button>
+            )}
             <button
               className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover"
               onClick={() => dispatch({ type: "notice" })}
@@ -1268,14 +1380,48 @@ export default function LanDrop() {
         {viewing && (
           <MediaViewer
             items={chatMessages.flatMap((m): MediaItem[] => {
-              const kind = m.attachment && isAvailable(m.attachment) ? previewKind(m.attachment) : undefined;
+              // Your own photo or video opens from this device while it uploads.
+              const local = localPreviews[m.id];
+              const kind = m.attachment && (isAvailable(m.attachment) || local) ? previewKind(m.attachment) : undefined;
               if (kind !== "image" && kind !== "video") return [];
-              const { preview, download } = urls(m.id);
+              const { preview, download } = local ? { preview: local, download: local } : urls(m.id);
               const sender = m.senderId === selfId ? "You" : nameOf(m.senderId, m.senderName);
-              return [{ id: m.id, name: m.attachment!.name, kind, src: preview, download, title: `${sender} · ${formatDay(m.createdAt)} at ${formatTime(m.createdAt)}` }];
+              const live = m.attachment!.status === "live" ? { own: m.senderId === selfId, senderName: nameOf(m.senderId, m.senderName) } : undefined;
+              return [{ id: m.id, name: m.attachment!.name, kind, src: preview, download, title: `${sender} · ${formatDay(m.createdAt)} at ${formatTime(m.createdAt)}`, live }];
             })}
             startId={viewing}
             onClose={() => setViewing(undefined)}
+          />
+        )}
+
+        {showingFiles && activeChat && (
+          <ChatFiles
+            title={activeChat.title}
+            messages={chatMessages}
+            selfId={selfId}
+            nameOf={nameOf}
+            urls={urls}
+            onOpenMedia={(m) => setViewing(m.id)}
+            onOpenFile={(m) => setReading(m.id)}
+            onOpenFolder={(m) => setOpenFolder(m.id)}
+            onShowMessage={(m) => openChat(m.chatId, m.id)}
+            onClose={() => setShowingFiles(false)}
+          />
+        )}
+        {readingMessage?.attachment && (
+          <FileViewer
+            name={readingMessage.attachment.name}
+            mimeType={readingMessage.attachment.mimeType}
+            title={`${readingMessage.senderId === selfId ? "You" : nameOf(readingMessage.senderId, readingMessage.senderName)} · ${formatDay(readingMessage.createdAt)}`}
+            size={readingMessage.attachment.size}
+            src={urls(readingMessage.id).download}
+            download={urls(readingMessage.id).download}
+            live={
+              readingMessage.attachment.status === "live"
+                ? { own: readingMessage.senderId === selfId, senderName: nameOf(readingMessage.senderId, readingMessage.senderName) }
+                : undefined
+            }
+            onClose={() => setReading(undefined)}
           />
         )}
 

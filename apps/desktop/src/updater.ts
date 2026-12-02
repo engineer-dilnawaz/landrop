@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { access, constants, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -51,6 +51,13 @@ export async function downloadInstaller(
   }
   onProgress(received, total || received);
   return file;
+}
+
+/** A file's SHA-256, read in pieces so a large installer never blocks LANDrop. */
+export async function fileSha256(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  await pipeline(createReadStream(file), hash);
+  return hash.digest("hex");
 }
 
 /** The checksum GitHub lists for a release file ("sha256:…"), if it lists one. */

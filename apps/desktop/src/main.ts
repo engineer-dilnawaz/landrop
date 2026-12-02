@@ -12,7 +12,7 @@ import { BrowserWindow, WebContentsView, Menu, Notification, Tray, app, nativeIm
 import QRCode from "qrcode";
 import { describeMessage, isNewer, releaseFrom, type Release } from "./notices";
 import { sendFeedback, sendUsagePing, type UsagePing } from "./usage";
-import { canReplaceInPlace, checksumOf, downloadInstaller, installOnMac, installOnWindows, runningBundle } from "./updater";
+import { canReplaceInPlace, checksumOf, downloadInstaller, fileSha256, installOnMac, installOnWindows, runningBundle } from "./updater";
 
 /**
  * LANDrop for Mac and Windows: runs the LANDrop host from the menu bar or system tray, so phones on this
@@ -58,6 +58,10 @@ interface Settings {
   usage: boolean;
   /** Random, made the first time a ping is sent; it tells installs apart and identifies no one. */
   installId?: string;
+  /** Download new versions in the background, to install on restart or the next launch. On unless turned off in Settings. */
+  autoUpdate: boolean;
+  /** An update downloaded but not yet restarted into: it installs the next time LANDrop opens. */
+  pendingUpdate?: { version: string; file: string; sha256?: string };
 }
 
 /** Where an update is: shown in the chat window's header and the menus. */
@@ -69,7 +73,7 @@ type UpdateState =
   | { phase: "failed"; version: string; message: string };
 
 const settingsFile = () => join(app.getPath("userData"), "settings.json");
-let settings: Settings = { askedAboutLogin: false, keepAwake: false, notifications: true, previews: true, usage: true };
+let settings: Settings = { askedAboutLogin: false, keepAwake: false, notifications: true, previews: true, usage: true, autoUpdate: true };
 let availableUpdate: Release | undefined;
 let updateState: UpdateState = { phase: "idle" };
 /** The installer that finished downloading, ready to run when LANDrop restarts. */
@@ -88,8 +92,10 @@ let awakeBlocker: number | undefined;
 app.setName("LANDrop");
 app.setPath("userData", join(app.getPath("appData"), app.isPackaged ? "LANDrop" : "LANDrop Dev"));
 
-// Windows shows toasts under this name; without it they appear as "electron.app.LANDrop".
-if (process.platform === "win32") app.setAppUserModelId("app.landrop.desktop");
+// Windows shows toasts under this name; without it they appear as "electron.app.LANDrop". Windows only shows
+// toasts for an id a Start Menu shortcut carries: the installer's has this one, while a development build has
+// none, so it uses Electron's own path, the id Windows gives an unregistered app.
+if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "app.landrop.desktop" : process.execPath);
 
 // Every crash is reported (while usage sharing is on), so it can be fixed without anyone writing in.
 process.on("uncaughtException", (err) => {
@@ -127,12 +133,14 @@ async function start() {
   } catch {
     // First run: defaults.
   }
+  if (await installPendingUpdate()) return;
 
   let server: Awaited<ReturnType<typeof startHost>>;
   try {
     server = await startHost({
       dataDir: DATA_DIR,
       port: PORT,
+      appVersion: app.getVersion(),
       webDir: existsSync(join(WEB_DIR, "index.html")) ? WEB_DIR : undefined,
       onMessage: notifyMessage,
       onStorageProblem: (problem) => {
@@ -140,21 +148,21 @@ async function start() {
         void reportCrash("storage", error, problem.kind);
         void explainProblem("storage", error, storageProblemText(problem));
       },
-      // Another Mac or PC pressed Join on this one: with the user's yes, open its LANDrop so this computer appears in its chats.
+      // Another Mac or PC pressed Join on this one: with the user's yes, each appears in the other's own chat list.
       onInvite: async ({ name, url }) => {
         void app.dock?.show();
         app.focus({ steal: true });
         const { response } = await dialog.showMessageBox({
           type: "question",
           message: `${name} wants to connect`,
-          detail: `Accept to join their LANDrop (${new URL(url).host}). You'll appear in their chats and can message each other.`,
+          detail: `Accept to chat with them (${new URL(url).host}). They'll appear in your chats, and you in theirs.`,
           buttons: ["Accept", "Decline"],
           defaultId: 0,
           cancelId: 1,
         });
         if (BrowserWindow.getAllWindows().length === 0) app.dock?.hide();
         if (response !== 0) return false;
-        openOtherLanDrop(url);
+        openChat();
         return true;
       },
       onFeedback: async (feedback) => {
@@ -206,8 +214,36 @@ async function start() {
     if (MOCK_UPDATE) return mockUpdate(0);
     void installDownloadedUpdate();
   });
+  // Settings asks, without the dialogs the menu's Check for Updates shows: is there a newer version?
+  ipcMain.handle("update:check", async (event) => {
+    if (!fromChat(event)) return undefined;
+    if (MOCK_UPDATE) return { latest: "0.2.5" };
+    try {
+      const latest = await latestRelease();
+      availableUpdate = isNewer(latest.version, app.getVersion()) ? latest : undefined;
+      if (availableUpdate) autoDownload(availableUpdate);
+      return { latest: availableUpdate?.version };
+    } catch {
+      return { offline: true };
+    }
+  });
+  ipcMain.handle("update:auto", (event, on?: unknown) => {
+    if (!fromChat(event)) return undefined;
+    if (typeof on === "boolean") {
+      settings.autoUpdate = on;
+      saveSettings();
+      if (on && availableUpdate) autoDownload(availableUpdate);
+    }
+    return settings.autoUpdate;
+  });
   ipcMain.handle("update:download", (event) => {
-    if (fromChat(event) && MOCK_UPDATE) mockUpdate(1);
+    if (!fromChat(event)) return;
+    if (MOCK_UPDATE) return mockUpdate(1);
+    const release = availableUpdate;
+    if (!release || updateState.phase === "downloading" || updateState.phase === "ready") return;
+    // No installer for this computer in the release: its page opens instead, as the menu's update does.
+    if (!release.installerUrl) return void shell.openExternal(release.url);
+    void downloadUpdate(release, release.installerUrl);
   });
   if (MOCK_UPDATE) mockUpdate(0);
   ipcMain.handle("app:info", (event) => (fromChat(event) ? { version: app.getVersion(), previous: settings.lastRunVersion, system: systemLine() } : undefined));
@@ -286,7 +322,7 @@ function menu(): Menu {
 
 function quickActions(): MenuItemConstructorOptions[] {
   return [
-    { label: "Open LANDrop", accelerator: "CmdOrCtrl+O", click: openChat },
+    { label: "Open LANDrop", accelerator: "CmdOrCtrl+O", click: () => openChat() },
     { label: "Show QR Code to Join…", accelerator: "CmdOrCtrl+J", click: () => void showQr() },
     {
       label: "Copy Join Address",
@@ -408,7 +444,10 @@ function notifyMessage(event: Parameters<typeof describeMessage>[0]) {
   if (!settings.notifications || !Notification.isSupported() || chatWindow?.isFocused()) return;
   const { title, body } = describeMessage(event, settings.previews);
   const notification = new Notification({ title, body });
-  notification.on("click", openChat);
+  // Opens on the message itself, as the web app's address for it says.
+  notification.on("click", () => openChat(`#/chat/${encodeURIComponent(event.message.chatId)}/${event.message.id}`));
+  // Windows says when it won't show one (notifications off for LANDrop, or no shortcut to show it under).
+  notification.on("failed", (_event, error) => console.error("Windows didn't show a notification:", error));
   notification.show();
 }
 
@@ -416,15 +455,20 @@ function notifyMessage(event: Parameters<typeof describeMessage>[0]) {
  * Asks GitHub for the latest release. A manual check always answers; the background one stays quiet
  * unless there is something new it hasn't announced yet. LANDrop itself never needs the internet.
  */
+/** The newest release on GitHub. Throws when it can't be reached. */
+async function latestRelease(): Promise<Release> {
+  const response = await fetch(RELEASES_URL, {
+    headers: { Accept: "application/vnd.github+json" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+  return releaseFrom((await response.json()) as Parameters<typeof releaseFrom>[0]);
+}
+
 async function checkForUpdates({ quiet = false } = {}) {
   let latest: Release;
   try {
-    const response = await fetch(RELEASES_URL, {
-      headers: { Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
-    latest = releaseFrom((await response.json()) as Parameters<typeof releaseFrom>[0]);
+    latest = await latestRelease();
   } catch {
     if (quiet) return;
     await dialog.showMessageBox({
@@ -441,6 +485,7 @@ async function checkForUpdates({ quiet = false } = {}) {
   }
   availableUpdate = latest;
   if (!quiet) return showUpdate(latest);
+  if (autoDownload(latest)) return;
   if (settings.announcedVersion === latest.version) return;
   settings.announcedVersion = latest.version;
   saveSettings();
@@ -642,9 +687,55 @@ async function showUpdate(release: Release) {
   void downloadUpdate(release, release.installerUrl);
 }
 
-async function downloadUpdate(release: Release, installerUrl: string) {
+/**
+ * With Update automatically on, starts downloading a new version in the background; the chat window's
+ * banner then offers Restart. True when it took the update, so it isn't announced as well. Only the
+ * installed app does this: a development build would fetch real installers it can't use.
+ */
+function autoDownload(release: Release): boolean {
+  if (!settings.autoUpdate || !release.installerUrl || !app.isPackaged) return false;
+  if (updateState.phase === "idle" || updateState.phase === "available" || updateState.phase === "failed") {
+    void downloadUpdate(release, release.installerUrl, { background: true });
+  }
+  return true;
+}
+
+/**
+ * An update downloaded earlier and never restarted into installs now, before anything opens, and the new
+ * version starts in its place. True when LANDrop is quitting for it. A file that's gone, altered or no
+ * longer newer is forgotten, and the background check fetches it again.
+ */
+async function installPendingUpdate(): Promise<boolean> {
+  const pending = settings.pendingUpdate;
+  if (!pending) return false;
+  const usable =
+    isNewer(pending.version, app.getVersion()) &&
+    existsSync(pending.file) &&
+    (!pending.sha256 || (await fileSha256(pending.file).catch(() => undefined)) === pending.sha256);
+  if (!usable) {
+    settings.pendingUpdate = undefined;
+    saveSettings();
+    return false;
+  }
+  downloadedInstaller = pending.file;
+  // Where LANDrop can't replace itself (a development build, or a Mac copy outside a writable folder), the
+  // banner offers Restart instead, which explains the way by hand.
+  if (!app.isPackaged || (MAC && !(await canReplaceInPlace(runningBundle())))) {
+    setUpdateState({ phase: "ready", version: pending.version });
+    return false;
+  }
+  // Forgotten first: if the installer fails, the old version opens normally next time instead of trying again forever.
+  settings.pendingUpdate = undefined;
+  saveSettings();
+  if (MAC) installOnMac(pending.file, runningBundle());
+  else installOnWindows(pending.file);
+  app.quit();
+  return true;
+}
+
+async function downloadUpdate(release: Release, installerUrl: string, { background = false } = {}) {
   downloadAbort = new AbortController();
-  openChat();
+  if (!background) openChat();
   setUpdateState({ phase: "downloading", version: release.version, received: 0, total: 0 });
   try {
     downloadedInstaller = await downloadInstaller(
@@ -653,9 +744,20 @@ async function downloadUpdate(release: Release, installerUrl: string) {
       (received, total) => setUpdateState({ phase: "downloading", version: release.version, received, total }),
       downloadAbort.signal,
     );
+    settings.pendingUpdate = { version: release.version, file: downloadedInstaller, sha256: checksumOf(release.installerDigest) };
+    saveSettings();
     setUpdateState({ phase: "ready", version: release.version });
-    new Notification({ title: `LANDrop ${release.version} is ready`, body: "Restart LANDrop to finish updating." }).show();
+    if (Notification.isSupported()) {
+      const notification = new Notification({
+        title: `LANDrop ${release.version} is ready`,
+        body: "Restart LANDrop to update now, or it updates the next time it opens.",
+      });
+      notification.on("click", () => openChat());
+      notification.show();
+    }
   } catch (err) {
+    // A background download fails quietly; the next check, a few hours on, tries again.
+    if (background) return setUpdateState({ phase: "idle" });
     setUpdateState({ phase: "failed", version: release.version, message: (err as Error).message });
     const { response } = await dialog.showMessageBox({
       type: "warning",
@@ -848,10 +950,12 @@ function guestBarPage(host: string): string {
 </body></html>`;
 }
 
-function openChat() {
+/** Shows the chat window; with `at`, a web app address such as a chat or a message in one. */
+function openChat(at?: string) {
   if (chatWindow) {
     chatWindow.show();
     app.focus({ steal: true });
+    if (at) void chatWindow.webContents.executeJavaScript(`location.hash = ${JSON.stringify(at)}`).catch(() => {});
     return;
   }
   chatWindow = new BrowserWindow({ width: 1100, height: 760, title: "LANDrop", webPreferences: { preload: join(__dirname, "preload.cjs") } });
@@ -862,7 +966,7 @@ function openChat() {
   chatWindow.on("resize", layoutGuest);
   trackWindow(chatWindow);
   openLinks(chatWindow.webContents);
-  void chatWindow.loadURL(`http://localhost:${PORT}/`);
+  void chatWindow.loadURL(`http://localhost:${PORT}/${at ?? ""}`);
   app.focus({ steal: true });
 }
 

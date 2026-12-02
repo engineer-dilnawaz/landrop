@@ -868,17 +868,63 @@ describe("live files", () => {
     expect(afterStop).toBeLessThan(10); // nowhere near the ~100 pieces of the whole file
   });
 
-  it("removes a live file from the chat when its sender leaves, telling everyone why", async () => {
+  // Why: a streamed file vanishing from the chat left people unsure what had been sent. It stays,
+  // marked offline, so everyone sees what it was and its sender can share it again.
+  it("keeps a live file in the chat, marked offline, when its sender leaves", async () => {
     await app.close();
     await start(undefined, 50);
     const mac = await join_("Mac");
-    const phone = await join_("iPhone");
+    const phoneIdentity = newIdentity();
+    const phone = await join_("iPhone", phoneIdentity);
     const message = await goLive(mac, 1000);
 
     mac.socket.close();
-    const deleted = await phone.waitFor("message:deleted", (e) => e.messageId === message.id);
-    expect(deleted.reason).toBe("sender-offline");
-    expect((await download(phone, message.id)).status).toBe(404);
+    const offline = await phone.waitFor("message:updated", (e) => e.message.id === message.id);
+    expect(offline.message.attachment?.status).toBe("offline");
+    expect((await download(phone, message.id)).status).toBe(410);
+    const later = await join_("iPhone", phoneIdentity);
+    expect(later.welcome.messages.find((m) => m.id === message.id)?.attachment?.status).toBe("offline");
+  });
+
+  it("lets the sender share an offline file again from a new page, which then serves it", async () => {
+    await app.close();
+    await start(undefined, 50);
+    const identity = newIdentity();
+    const mac = await join_("Mac", identity);
+    const phone = await join_("iPhone");
+    const message = await goLive(mac, 1000);
+    mac.socket.close();
+    await phone.waitFor("message:updated", (e) => e.message.id === message.id && e.message.attachment?.status === "offline");
+
+    // Someone else can't claim it.
+    expect((await api(phone, "POST", routes.rehost(message.id))).status).toBe(403);
+
+    const reloaded = await join_("Mac", identity);
+    serveLive(reloaded);
+    expect((await api(reloaded, "POST", routes.rehost(message.id))).status).toBe(204);
+    const back = await phone.waitFor("message:updated", (e) => e.message.id === message.id && e.message.attachment?.status === "live");
+    expect(back.message.attachment?.name).toBe("movie.mp4");
+    const res = await download(phone, message.id);
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer()).equals(liveBytes(0, 999))).toBe(true);
+  });
+
+  it("brings a page's files back on their own when that same page reconnects after going offline", async () => {
+    await app.close();
+    await start(undefined, 50);
+    const identity = newIdentity();
+    const tabId = randomBytes(16).toString("hex");
+    const mac = await join_("Mac", identity, tabId);
+    const phone = await join_("iPhone");
+    const message = await goLive(mac, 1000);
+    mac.socket.close();
+    await phone.waitFor("message:updated", (e) => e.message.id === message.id && e.message.attachment?.status === "offline");
+
+    // A long Wi-Fi drop, not a reload: the page still holds the file.
+    const back = await join_("Mac", identity, tabId);
+    serveLive(back);
+    await phone.waitFor("message:updated", (e) => e.message.id === message.id && e.message.attachment?.status === "live");
+    expect((await download(phone, message.id)).status).toBe(200);
   });
 
   it("keeps a live file through a brief reconnect of the same page, which still holds the file", async () => {
@@ -1599,16 +1645,39 @@ describe("parseGateway", () => {
 describe("host message hook", () => {
   // Why: the host app turns this into a system notification, so it must fire for what others send
   // to the host, and never echo the host's own messages or leak chats the host isn't part of.
-  async function startWithHook() {
+  async function startWithHook(liveGraceMs?: number) {
     await app.close();
-    const seen: { message: Message; groupName?: string }[] = [];
+    const seen: { message: Message; groupName?: string; again?: true }[] = [];
     let fromHost = false;
-    app = await buildApp({ dataDir, isHost: () => fromHost, onMessage: (e) => seen.push(e) });
+    app = await buildApp({ dataDir, isHost: () => fromHost, onMessage: (e) => seen.push(e), liveGraceMs });
     await app.listen({ host: "127.0.0.1", port: 0 });
     base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
     return { seen, asHost: (on: boolean) => (fromHost = on) };
   }
   const post = (client: Client, chatId: string, text: string) => api(client, "POST", routes.messages, { chatId, text });
+
+  // Why: whoever was waiting for a streamed file should hear it's back without watching the chat.
+  it("reports a streamed file shared again after its sender went offline", async () => {
+    const { seen, asHost } = await startWithHook(50);
+    asHost(true);
+    const host = await join_("Host");
+    asHost(false);
+    const identity = newIdentity();
+    const guest = await join_("Guest", identity);
+    const message = await goLive(guest, 1000);
+    guest.socket.close();
+    await host.waitFor("message:updated", (e) => e.message.id === message.id && e.message.attachment?.status === "offline");
+
+    const reloaded = await join_("Guest", identity);
+    expect((await api(reloaded, "POST", routes.rehost(message.id))).status).toBe(204);
+    expect(seen.map((e) => [e.message.id, e.again])).toEqual([
+      [message.id, undefined],
+      [message.id, true],
+    ]);
+    // Asked again while it's live: nothing new to tell.
+    expect((await api(reloaded, "POST", routes.rehost(message.id))).status).toBe(204);
+    expect(seen).toHaveLength(2);
+  });
 
   it("reports what a guest sends to everyone, but not the host's own messages", async () => {
     const { seen, asHost } = await startWithHook();
@@ -1862,54 +1931,235 @@ describe("kinds of device", () => {
 });
 
 describe("joining another LANDrop", () => {
-  /** Another computer's LANDrop: its user's answer is `answer`, and on yes it connects to the inviter as `name`. */
-  async function otherLanDrop(answer: boolean | undefined) {
-    const otherDir = await mkdtemp(join(tmpdir(), "landrop-test-"));
+  /** Runs `fn` against another LANDrop at `url`: the helpers here talk to `base`. */
+  async function at<T>(url: string, fn: () => Promise<T>): Promise<T> {
+    const saved = base;
+    base = url;
+    try {
+      return await fn();
+    } finally {
+      base = saved;
+    }
+  }
+
+  /**
+   * Another computer's LANDrop, with its own window open as "Other Mac". Its user's answer is `answer`;
+   * `port` reopens one that was closed, at the same address, keeping its history.
+   */
+  async function otherLanDrop(answer: boolean | undefined, reopen?: { dir: string; port: number; identity: Identity }) {
+    const otherDir = reopen?.dir ?? (await mkdtemp(join(tmpdir(), "landrop-test-")));
     const invites: { name: string; url: string }[] = [];
+    // Both servers are on 127.0.0.1 here, so the other one counts only its own window as its host.
+    let hostWindow = true;
     const other = await buildApp({
       dataDir: otherDir,
-      isHost: () => false,
+      isHost: () => hostWindow,
       onInvite:
         answer === undefined
           ? undefined
           : async (from) => {
               invites.push(from);
-              if (answer) await join_("Other Mac");
               return answer;
             },
     });
-    await other.listen({ host: "127.0.0.1", port: 0 });
-    const url = `http://127.0.0.1:${(other.server.address() as { port: number }).port}`;
-    return { url, invites, close: async () => (await other.close(), await rm(otherDir, { recursive: true, force: true })) };
+    await other.listen({ host: "127.0.0.1", port: reopen?.port ?? 0 });
+    const port = (other.server.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}`;
+    const identity = reopen?.identity ?? newIdentity();
+    const window = await at(url, () => join_("Other Mac", identity));
+    hostWindow = false;
+    return {
+      url,
+      port,
+      identity,
+      dir: otherDir,
+      window,
+      invites,
+      stop: () => other.close(),
+      close: async () => (await other.close(), await rm(otherDir, { recursive: true, force: true })),
+    };
   }
-  const invite = (url: string) =>
-    fetch(base + routes.invite, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url }) });
 
-  // The point of Join: the other computer ends up as a device here, so this host can open its chat.
-  it("answers with the device the other computer became once its user accepts", async () => {
+  async function asHost(liveGraceMs?: number, identity = newIdentity()) {
     await app.close();
-    await start(() => true);
+    await start(() => true, liveGraceMs);
+    return join_("This Mac", identity);
+  }
+  const invite = (me: Client, url: string) => api(me, "POST", routes.invite, { url });
+
+  // The point of Join: each computer's user finds the other in their own chat list, not in someone else's window.
+  it("puts each computer in the other's own chats once its user accepts", async () => {
+    const me = await asHost();
     const other = await otherLanDrop(true);
     try {
-      const res = await invite(other.url);
+      const res = await invite(me, other.url);
       expect(res.status).toBe(200);
       const { deviceId } = (await res.json()) as { deviceId: string };
-      const me = await join_("This Mac");
-      expect(me.welcome.online.find((d) => d.id === deviceId)?.name).toBe("Other Mac");
-      // They're sent back to the address the request came from, never one the request names.
-      expect(other.invites).toEqual([{ name: hostname(), url: base }]);
+      expect(deviceId).toBe(other.window.welcome.self.id);
+      await me.waitFor("device:updated", (e) => e.device.id === deviceId && e.device.computer === true);
+      const there = await other.window.waitFor("device:updated", (e) => e.device.id === me.welcome.self.id);
+      expect(there.device).toMatchObject({ name: "This Mac", computer: true });
+      // They're answered at the address the request came from, never one the request names.
+      expect(other.invites).toEqual([{ name: "This Mac", url: base }]);
     } finally {
       await other.close();
     }
   });
 
+  it("keeps the conversation in both computers' history, under the same messages", async () => {
+    const me = await asHost();
+    const other = await otherLanDrop(true);
+    try {
+      await invite(me, other.url);
+      const chatId = privateChatId(me.welcome.self.id, other.window.welcome.self.id);
+      const sent = (await (await api(me, "POST", routes.messages, { chatId, text: "hi from this Mac" })).json()) as Message;
+      const { message } = await other.window.waitFor("message:created", (e) => e.message.id === sent.id);
+      expect(message).toMatchObject({ chatId, senderId: me.welcome.self.id, text: "hi from this Mac" });
+
+      // A reply comes back the same way, quoting the message by the id both share.
+      await at(other.url, () => api(other.window, "POST", routes.messages, { chatId, text: "hi back", replyToId: sent.id }));
+      const reply = await me.waitFor("message:created", (e) => e.message.text === "hi back");
+      expect(reply.message).toMatchObject({ senderId: other.window.welcome.self.id, replyTo: { id: sent.id } });
+
+      // Saved in the other computer's own history, not only shown live.
+      const store = await ChatStore.open(other.dir, () => {});
+      try {
+        expect(store.history(other.window.welcome.self.id, 50).map((m) => m.text)).toEqual(["hi from this Mac", "hi back"]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("delivers what was sent while the other computer was away, in order, once it's back", async () => {
+    const me = await asHost();
+    let other = await otherLanDrop(true);
+    try {
+      await invite(me, other.url);
+      const otherId = other.window.welcome.self.id;
+      const chatId = privateChatId(me.welcome.self.id, otherId);
+      const { dir, port, identity } = other;
+      await other.stop();
+      await api(me, "POST", routes.messages, { chatId, text: "while you were away" });
+      other = await otherLanDrop(true, { dir, port, identity });
+      await api(me, "POST", routes.messages, { chatId, text: "and now" });
+      await other.window.waitFor("message:created", (e) => e.message.text === "and now");
+      const store = await ChatStore.open(dir, () => {});
+      try {
+        expect(store.history(otherId, 50).map((m) => m.text)).toEqual(["while you were away", "and now"]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("copies a file to the other computer, keeping it only when its checksum matches", async () => {
+    const me = await asHost();
+    const other = await otherLanDrop(true);
+    try {
+      await invite(me, other.url);
+      const chatId = privateChatId(me.welcome.self.id, other.window.welcome.self.id);
+      const data = randomBytes(300_000);
+      const message = await attach(me, data, "photo.jpg", "image/jpeg", chatId);
+      await upload(me, message.id, data);
+      await api(me, "POST", routes.attachmentChecksum(message.id), { sha256: sha256(data) });
+      const ready = await other.window.waitFor("message:updated", (e) => e.message.id === message.id && e.message.attachment?.status === "ready");
+      expect(ready.message.attachment?.sha256).toBe(sha256(data));
+      const copy = await at(other.url, () => download(other.window, message.id));
+      expect(Buffer.from(await copy.arrayBuffer()).equals(data)).toBe(true);
+    } finally {
+      await other.close();
+    }
+  });
+
+  // Streaming between computers: nothing is copied, any part opens at once, and it leaves both chats with its sender.
+  it("streams a file through both computers from the sender's device, offline while it is, and again once shared again", async () => {
+    const myIdentity = newIdentity();
+    const me = await asHost(50, myIdentity);
+    const other = await otherLanDrop(true);
+    try {
+      await invite(me, other.url);
+      const chatId = privateChatId(me.welcome.self.id, other.window.welcome.self.id);
+      serveLive(me);
+      const size = 5 * 1024 * 1024 + 3;
+      const message = await goLive(me, size, chatId);
+      const shown = await other.window.waitFor("message:created", (e) => e.message.id === message.id);
+      expect(shown.message.attachment?.status).toBe("live");
+
+      // Fetched from the other computer directly: this computer's tab keeps answering its own host meanwhile.
+      const res = await fetch(other.url + routes.attachmentPreview(message.id) + `?token=${other.window.token}`, {
+        headers: { range: "bytes=4000000-4000099" },
+      });
+      expect(res.status).toBe(206);
+      expect(Buffer.from(await res.arrayBuffer()).equals(liveBytes(4000000, 4000099))).toBe(true);
+      expect(await readdir(join(other.dir, "files"))).toEqual([]);
+
+      me.socket.close();
+      const gone = await other.window.waitFor("message:updated", (e) => e.message.id === message.id);
+      expect(gone.message.attachment?.status).toBe("offline");
+
+      // Shared again from a new page: the other computer has it once more.
+      const reloaded = await join_("This Mac", myIdentity);
+      serveLive(reloaded);
+      expect((await api(reloaded, "POST", routes.rehost(message.id))).status).toBe(204);
+      const back = await other.window.waitFor("message:updated", (e) => e.message.id === message.id && e.message.attachment?.status === "live");
+      expect(back.message.attachment?.status).toBe("live");
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("removes a message on both computers when its sender removes it", async () => {
+    const me = await asHost();
+    const other = await otherLanDrop(true);
+    try {
+      await invite(me, other.url);
+      const chatId = privateChatId(me.welcome.self.id, other.window.welcome.self.id);
+      const sent = (await (await api(me, "POST", routes.messages, { chatId, text: "oops" })).json()) as Message;
+      await other.window.waitFor("message:created", (e) => e.message.id === sent.id);
+      await api(me, "DELETE", routes.message(sent.id));
+      await other.window.waitFor("message:deleted", (e) => e.messageId === sent.id);
+    } finally {
+      await other.close();
+    }
+  });
+
+  // Only the conversation between the two computers' users is shared: phones here never see or reach the other computer.
+  it("keeps the other computer out of reach of the phones on this one", async () => {
+    const me = await asHost();
+    const other = await otherLanDrop(true);
+    try {
+      await invite(me, other.url);
+      const otherId = other.window.welcome.self.id;
+      await app.close();
+      await start(() => false);
+      const phone = await join_("iPhone");
+      expect(phone.welcome.directory.some((d) => d.id === otherId)).toBe(false);
+      expect((await api(phone, "POST", routes.messages, { chatId: privateChatId(phone.welcome.self.id, otherId), text: "hi" })).status).toBe(403);
+      expect((await api(phone, "POST", routes.groups, { name: "Sneaky", members: [otherId] })).status).toBe(400);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("refuses news from a computer that wasn't joined", async () => {
+    const res = await fetch(base + routes.peerEvents, {
+      method: "POST",
+      headers: { authorization: `Peer ${randomBytes(32).toString("base64url")}`, "content-type": "application/json" },
+      body: JSON.stringify({ type: "delete", messageId: "00000000-0000-4000-8000-000000000000" }),
+    });
+    expect(res.status).toBe(401);
+  });
+
   it("says so when the other computer's user declines", async () => {
-    await app.close();
-    await start(() => true);
+    const me = await asHost();
     const other = await otherLanDrop(false);
     try {
-      const res = await invite(other.url);
-      expect(res.status).toBe(403);
+      expect((await invite(me, other.url)).status).toBe(403);
     } finally {
       await other.close();
     }
@@ -1918,9 +2168,10 @@ describe("joining another LANDrop", () => {
   it("can't be started by a guest, so a phone can't pull computers in", async () => {
     await app.close();
     await start(() => false);
+    const phone = await join_("iPhone");
     const other = await otherLanDrop(true);
     try {
-      expect((await invite(other.url)).status).toBe(403);
+      expect((await invite(phone, other.url)).status).toBe(403);
       expect(other.invites).toEqual([]);
     } finally {
       await other.close();
@@ -1928,11 +2179,10 @@ describe("joining another LANDrop", () => {
   });
 
   it("is refused by a LANDrop with nobody to ask, such as the terminal server", async () => {
-    await app.close();
-    await start(() => true);
+    const me = await asHost();
     const other = await otherLanDrop(undefined);
     try {
-      expect((await invite(other.url)).status).toBe(502);
+      expect((await invite(me, other.url)).status).toBe(502);
     } finally {
       await other.close();
     }

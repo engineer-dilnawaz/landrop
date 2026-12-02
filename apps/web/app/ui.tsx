@@ -1,19 +1,32 @@
 "use client";
 
 import { AvatarArt, defaultAvatar } from "./avatars";
-import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, Clock, Copy, Danger, Devices, DocumentDownload, DocumentText, EmojiHappy, Export, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, MessageAdd1, Messages1, More, Notification, Pause, People, Play, Refresh, Scan, SearchNormal1, Send2, Setting2, Sun1, Trash, Wifi } from "iconsax-react";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, Clock, Copy, Danger, Devices, DocumentDownload, DocumentText, EmojiHappy, Export, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, Scan, SearchNormal1, Send2, Setting2, Sun1, Trash, Wifi } from "iconsax-react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MAX_DEVICE_NAME_LENGTH, isAvailable, type Message } from "@landrop/protocol";
 import type { Progress } from "./landrop";
 
-/** Closes a dialog with Escape. */
+/** Open dialogs, oldest first: Escape closes only the newest, the one on top. */
+const escapeStack: { current: () => void }[] = [];
+let escapeListening = false;
+
+/** Closes a dialog with Escape, unless another opened over it since. */
 export function useEscape(onClose: () => void) {
+  const latest = useRef(onClose);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    latest.current = onClose;
+  });
+  useEffect(() => {
+    escapeStack.push(latest);
+    if (!escapeListening) {
+      escapeListening = true;
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") escapeStack.at(-1)?.current();
+      });
+    }
+    return () => void escapeStack.splice(escapeStack.indexOf(latest), 1);
+  }, []);
 }
 
 /**
@@ -339,6 +352,17 @@ export const RestartIcon = icon(Refresh, 24);
 export const SmileyIcon = icon(EmojiHappy, 24);
 export const PlayIcon = icon(Play, 22, "Bold");
 export const PauseIcon = icon(Pause, 22, "Bold");
+export const Back10Icon = icon(Backward10Seconds, 24);
+export const Ahead10Icon = icon(Forward10Seconds, 24);
+export const SoundIcon = icon(VolumeHigh, 24);
+export const MutedIcon = icon(VolumeSlash, 24);
+export const FullScreenIcon = icon(Maximize4, 22);
+/** Four corners pointing in: leave full screen. Iconsax has no such icon. */
+export const ShrinkIcon = ({ size = 22 }: IconProps) => (
+  <svg {...iconProps} width={size} height={size} strokeWidth={1.6}>
+    <path d="M9 3v4a2 2 0 0 1-2 2H3M15 3v4a2 2 0 0 0 2 2h4M9 21v-4a2 2 0 0 0-2-2H3M15 21v-4a2 2 0 0 1 2-2h4" />
+  </svg>
+);
 export const PeopleIcon = icon(People, 24);
 export const WifiIcon = icon(Wifi, 24);
 export const BackIcon = icon(ArrowLeft, 24);
@@ -356,6 +380,10 @@ export const NewChatIcon = icon(MessageAdd1, 24);
 export const SearchIcon = icon(SearchNormal1, 20);
 export const ChevronIcon = icon(ArrowDown2, 20);
 export const LockIcon = icon(Lock1, 16);
+export const ComputerIcon = icon(Monitor, 14);
+export const PhoneIcon = icon(Mobile, 14);
+/** A file streamed from its sender's device rather than uploaded. */
+export const StreamIcon = icon(Radar2, 16);
 export const InfoIcon = icon(InfoCircle, 20);
 export const ClockIcon = icon(Clock, 14);
 export const AlertIcon = icon(Danger, 14);

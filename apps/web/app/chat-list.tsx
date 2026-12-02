@@ -9,8 +9,10 @@ import {
   CloseIcon,
   DropdownMenu,
   ICON_BUTTON,
+  ComputerIcon,
   NewChatIcon,
   PeopleIcon,
+  PhoneIcon,
   PinIcon,
   QrIcon,
   SearchIcon,
@@ -35,6 +37,8 @@ export interface ChatSummary {
   unread: number;
   /** Pinned to the top of the list on this device. */
   pinned?: boolean;
+  /** For a private chat: another computer's LANDrop joined with Devices → Join, or a phone or browser on this one. */
+  device?: "computer" | "phone";
 }
 
 /** WhatsApp's filter chips. */
@@ -87,6 +91,7 @@ export function ChatList({
           <span className="md:hidden">LANDrop</span>
           <span className="hidden md:inline">Chats</span>
         </h1>
+        {/* The QR code's one place on phones; computers have it on the left strip. */}
         <button onClick={onInvite} className={`${ICON_BUTTON} md:hidden`} aria-label="Add a device: show QR code" title="Add a device">
           <QrIcon />
         </button>
@@ -98,7 +103,6 @@ export function ChatList({
           items={[
             { label: "New chat", onSelect: onNewChat },
             { label: "New group", onSelect: onNewGroup },
-            { label: "Add a device", onSelect: onInvite },
             { label: "Settings", onSelect: onSettings },
           ]}
         />
@@ -191,7 +195,14 @@ export function ChatList({
               <ChatAvatar chat={chat} />
               <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                 <div className="flex items-baseline justify-between gap-2">
-                  <p className="truncate text-[15.5px] font-medium">{chat.title}</p>
+                  <p className="flex min-w-0 items-center gap-1.5 text-[15.5px] font-medium">
+                    {chat.device && (
+                      <span className="shrink-0 text-muted" title={chat.device === "computer" ? "Another computer's LANDrop" : "On this computer's LANDrop"}>
+                        {chat.device === "computer" ? <ComputerIcon /> : <PhoneIcon />}
+                      </span>
+                    )}
+                    <span className="truncate">{chat.title}</span>
+                  </p>
                   {chat.lastAt !== undefined && (
                     <span className={`shrink-0 text-[12px] tabular-nums ${chat.unread ? "font-medium text-accent" : "text-muted"}`}>
                       {formatListTime(chat.lastAt)}

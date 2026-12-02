@@ -2,12 +2,13 @@ import type { Message } from "@landrop/protocol";
 
 /** What a new-message notification says. `preview: false` hides the message itself, for shared screens. */
 export function describeMessage(
-  { message, groupName }: { message: Message; groupName?: string },
+  { message, groupName, again }: { message: Message; groupName?: string; again?: true },
   preview: boolean,
 ): { title: string; body: string } {
   const title = groupName ? `${message.senderName} in ${groupName}` : message.senderName;
-  if (!preview) return { title, body: "New message" };
   const { attachment, text } = message;
+  if (again && attachment) return { title, body: preview ? `Shared “${attachment.name}” again` : "Shared a file again" };
+  if (!preview) return { title, body: "New message" };
   if (!attachment) return { title, body: text ?? "New message" };
   if (attachment.folder) return { title, body: `Shared a folder: ${attachment.name}` };
   if (attachment.mimeType.startsWith("image/")) return { title, body: "Sent a photo" };

@@ -68,6 +68,11 @@ export interface KnownDevice extends Device {
   lastSeen: number;
   /** When its profile photo was last set, if it has one: fetch it from routes.deviceAvatar. */
   avatarAt?: number;
+  /**
+   * Another computer's LANDrop, joined with Devices → Join: only this computer's own user chats with it,
+   * and only this computer's own devices are told about it.
+   */
+  computer?: true;
 }
 
 /** Profile photos are small squares made in the browser; anything bigger is refused. */
@@ -155,8 +160,21 @@ export type RenameNetworkDeviceRequest = z.input<typeof RenameNetworkDeviceReque
 /** Asks another computer's LANDrop to join this one. */
 export const InviteRequestSchema = z.object({ url: z.string().max(200) });
 export type InviteRequest = z.input<typeof InviteRequestSchema>;
-/** What one LANDrop sends another when inviting it: its port (the address is where the request comes from) and its computer's name. */
-export const IncomingInviteSchema = z.object({ port: z.number().int().min(1).max(65535), name: z.string().trim().min(1).max(60) });
+/**
+ * What one LANDrop sends another when inviting it: its port (the address is where the request comes from), its
+ * user's name and device, and the key both will present on every message between them from now on.
+ */
+export const IncomingInviteSchema = z.object({
+  port: z.number().int().min(1).max(65535),
+  name: z.string().trim().min(1).max(60),
+  deviceId: z.string().regex(/^[0-9a-f]{32}$/),
+  key: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
+/** The invited computer's answer: on yes, its user's device and name, which the inviter chats with. */
+export const InviteAnswerSchema = z.union([
+  z.object({ accepted: z.literal(true), deviceId: z.string().regex(/^[0-9a-f]{32}$/), name: z.string().trim().min(1).max(60) }),
+  z.object({ accepted: z.literal(false) }),
+]);
 
 export const MAX_LOUNGE_NAME_LENGTH = 40;
 
@@ -243,9 +261,10 @@ export interface MessageInfo {
 
 /**
  * "live": never uploaded; the host fetches each requested byte range from the sender's open tab,
- * so it is only available while that tab is connected and is removed when the sender leaves.
+ * so it is only available while that tab is connected.
+ * "offline": a live file whose sender left. It stays in the chat, unreadable, until they share it again.
  */
-export type AttachmentStatus = "uploading" | "ready" | "failed" | "live";
+export type AttachmentStatus = "uploading" | "ready" | "failed" | "live" | "offline";
 
 /**
  * Readable now: stored on the host, or live from a sender who is still connected. A folder is
@@ -340,6 +359,46 @@ export const CreateMessageRequestSchema = z.union([
 ]);
 export type CreateMessageRequest = z.input<typeof CreateMessageRequestSchema>;
 
+/**
+ * What one joined computer's LANDrop sends the other about the chat between their users, in the order it
+ * happened. The sender is whoever's key the request carries, never a field in it. A stored file's bytes
+ * are fetched afterwards from routes.peerFile and only kept if they match `sha256`; a streamed one is
+ * fetched from there, a range at a time, each time someone opens it.
+ */
+export const PeerEventSchema = z.union([
+  z.object({
+    type: z.literal("message"),
+    message: z.object({
+      id: z.string().uuid(),
+      chatId: z.string().max(200),
+      createdAt: z.number().int().nonnegative(),
+      text: z.string().min(1).max(MAX_TEXT_LENGTH).optional(),
+      attachment: z
+        .object({
+          name: z.string().min(1).max(MAX_FILE_NAME_LENGTH),
+          size: z.number().int().nonnegative().max(MAX_FOLDER_UPLOAD_BYTES),
+          mimeType: z.string().max(255),
+          /** Stored on the sender's computer: fetch it once and keep it if it matches. */
+          sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+          /** Streamed from the sender's device through its computer whenever it's opened; never stored here. */
+          live: z.literal(true).optional(),
+          folder: z.object({ files: z.array(FolderFileSchema).min(1) }).optional(),
+        })
+        .refine((a) => !!a.sha256 !== !!a.live, "A file is either stored or streamed")
+        .optional(),
+      replyTo: z
+        .object({ id: z.string().uuid(), senderId: z.string().max(64).optional(), senderName: z.string().max(200), preview: z.string().max(200) })
+        .optional(),
+    }),
+  }),
+  z.object({ type: z.literal("delete"), messageId: z.string().uuid() }),
+  /** A file streamed from the sender's device left with it, or came back when they shared it again. */
+  z.object({ type: z.literal("offline"), messageId: z.string().uuid() }),
+  z.object({ type: z.literal("rehosted"), messageId: z.string().uuid() }),
+  z.object({ type: z.literal("read"), chatId: z.string().max(200), upTo: z.number().int().nonnegative() }),
+]);
+export type PeerEvent = z.infer<typeof PeerEventSchema>;
+
 /** Sends a copy of a message you can see to another chat. */
 export const ForwardMessageRequestSchema = z.object({ messageId: z.string().uuid(), chatId: ChatIdSchema });
 
@@ -419,13 +478,7 @@ export type ServerEvent =
   | { type: "chat:cleared"; chatId: string; before: number }
   | { type: "message:created"; message: Message }
   | { type: "message:updated"; message: Message }
-  | {
-      type: "message:deleted";
-      messageId: string;
-      chatId: string;
-      /** Set when a live file left with its sender rather than being removed by someone. */
-      reason?: "sender-offline";
-    }
+  | { type: "message:deleted"; messageId: string; chatId: string }
   /** To the tab holding a live file: PUT bytes [start, end] (inclusive) of it to routes.streamData(requestId). */
   | { type: "stream:request"; requestId: string; messageId: string; start: number; end: number }
   | { type: "attachment:progress"; messageId: string; bytesReceived: number; bytesPerSecond: number }
@@ -434,6 +487,7 @@ export type ServerEvent =
 // ---------- HTTP routes ----------
 
 export const routes = {
+  /** GET → { ok, protocolVersion, host, version? }: `version` is the LANDrop app's, when the host app runs it. */
   health: `${API_PREFIX}/health`,
   /** GET → { urls: string[] }: addresses other devices on the network can open to join. */
   join: `${API_PREFIX}/join`,
@@ -445,11 +499,15 @@ export const routes = {
   network: `${API_PREFIX}/network`,
   /**
    * POST { url } (host only) → { deviceId }: asks the LANDrop at `url` to join this one. Answers once
-   * its user accepts and that computer has connected; 403 if they decline, 504 if nobody answers.
+   * its user accepts, with the device to chat with there; 403 if they decline, 504 if nobody answers.
    */
   invite: `${API_PREFIX}/invite`,
-  /** POST { port, name } → { accepted }: another LANDrop asks this computer's user to join it. */
+  /** POST IncomingInvite → InviteAnswer: another LANDrop asks this computer's user to join it. */
   inviteIncoming: `${API_PREFIX}/invite/incoming`,
+  /** POST PeerEvent, with "authorization: Peer <key>" → 204: news from a joined computer about the chat with it. */
+  peerEvents: `${API_PREFIX}/peer/events`,
+  /** GET, with "authorization: Peer <key>" (and optionally Range) → the bytes of a file sent to that computer, stored or streamed. */
+  peerFile: (id: string) => `${API_PREFIX}/peer/files/${id}`,
   /** POST RenameNetworkDeviceRequest (host only) → 200: names a device the last scan found. */
   networkName: `${API_PREFIX}/network/name`,
   ws: `${API_PREFIX}/ws`,
@@ -484,4 +542,6 @@ export const routes = {
   attachment: (id: string) => `${API_PREFIX}/messages/${id}/attachment`,
   attachmentPreview: (id: string) => `${API_PREFIX}/messages/${id}/attachment/preview`,
   streamData: (requestId: string) => `${API_PREFIX}/streams/${requestId}`,
+  /** POST from the sender's tab, which holds the file again → 204: an offline streamed file is live again. */
+  rehost: (id: string) => `${API_PREFIX}/messages/${id}/rehost`,
 } as const;

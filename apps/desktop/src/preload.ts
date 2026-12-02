@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld("landrop", {
     get: (): Promise<unknown> => ipcRenderer.invoke("update:get"),
     install: (): Promise<void> => ipcRenderer.invoke("update:install"),
     download: (): Promise<void> => ipcRenderer.invoke("update:download"),
+    /** Asks GitHub for a newer version, quietly: `latest` is set when there is one, `offline` when it couldn't ask. */
+    check: (): Promise<{ latest?: string; offline?: true } | undefined> => ipcRenderer.invoke("update:check"),
+    /** Whether new versions download on their own; pass a value to change it. */
+    auto: (on?: boolean): Promise<boolean | undefined> => ipcRenderer.invoke("update:auto", on),
     onState: (listener: (state: unknown) => void): (() => void) => {
       const handler = (_event: unknown, state: unknown) => listener(state);
       ipcRenderer.on("update:state", handler);

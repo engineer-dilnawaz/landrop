@@ -5,7 +5,7 @@ import { ChatAvatar } from "./chat-list";
 import { useEffect, useState, type ReactNode } from "react";
 import { shareableLinks } from "./join-dialog";
 import { MAX_DEVICE_NAME_LENGTH, joinLinkFrom, routes } from "@landrop/protocol";
-import { BackIcon, ChevronIcon, CopyIcon, copyText, DevicesIcon, EditIcon, FILLED_BUTTON, ICON_BUTTON, QrIcon, Segmented, Sheet, Spinner, TEXT_BUTTON, TickIcon, WifiIcon } from "./ui";
+import { BackIcon, ChevronIcon, CopyIcon, copyText, DevicesIcon, EditIcon, FILLED_BUTTON, ICON_BUTTON, Segmented, Sheet, Spinner, TEXT_BUTTON, TickIcon, WifiIcon } from "./ui";
 
 export interface PickableDevice {
   /** The private chat with this device. */
@@ -77,9 +77,6 @@ export function DevicePicker({
           <p className="truncate text-[13px] text-muted">Pick one to start a private chat</p>
         </div>
         <CopyLinkButton networkAddresses={networkAddresses} />
-        <button onClick={onInvite} className={ICON_BUTTON} aria-label="Add a device: show QR code" title="Add a device">
-          <QrIcon />
-        </button>
       </header>
       {/* Hidden for now: only devices on LANDrop are listed. Restore this to bring back "Not on LANDrop".
       <div className="shrink-0 px-3 pb-1">
@@ -132,7 +129,7 @@ export function DevicePicker({
             <LanDropSection devices={otherLanDrops} onJoin={onJoinLanDrop} />
             {onLanDrop.length === 0 && otherLanDrops.length === 0 && (
               <p className="px-5 py-6 text-center text-[14px] text-muted">
-                No other devices yet. Tap the QR icon above to let a phone or computer on this Wi-Fi join.
+                No other devices yet. Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
               </p>
             )}
           </>

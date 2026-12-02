@@ -9,6 +9,83 @@ export interface Feature {
 /** What each release added, newest first. Add an entry here when a release ships something people will notice. */
 export const RELEASES: { version: string; features: Feature[] }[] = [
   {
+    version: "0.2.13",
+    features: [
+      {
+        title: "Computers in your own chat list",
+        description:
+          "Chats with a computer you joined now sit in your own chat list, kept in your own history on both computers. A laptop icon marks other computers, and a phone icon marks devices on your LANDrop. Messages sent while the other computer is asleep arrive when it wakes.",
+        tryIt: "Open Devices, press Join on another computer, and once they accept, message them from Chats.",
+      },
+      {
+        title: "Stream to other computers",
+        description: "Choose to stream files to a computer you joined instead of copying them. They open at once and leave the chat when you go offline.",
+        tryIt: "Open Settings → Chats and turn on Stream files to other computers.",
+      },
+      {
+        title: "Search a chat",
+        description: "Find any message or file name in a chat. See how many match, and jump between them with the arrows.",
+        tryIt: "Open a chat and press the search icon at the top.",
+      },
+      {
+        title: "Media and files",
+        description: "See every photo, video and file shared in a chat in one place.",
+        tryIt: "Open a chat and tap its name at the top.",
+      },
+      {
+        title: "Open PDFs, text and code",
+        description: "PDFs, text files, Markdown and code open right in LANDrop, with no download needed.",
+        tryIt: "Tap a PDF or a .txt, .md or code file in a chat.",
+      },
+      {
+        title: "Streamed files are marked",
+        description: "A streamed file now shows a small icon instead of sparkles. Tap it to see what streamed means.",
+        tryIt: "Send a file over 500 MB, then tap the icon on it.",
+      },
+      {
+        title: "Streamed files stay in the chat",
+        description:
+          "When whoever streamed a file goes offline, it stays in the chat marked offline instead of vanishing. Back online, they can share it again, and everyone in the chat hears it's back.",
+        tryIt: "Stream a file, close LANDrop on that device, open it again and press Share again on the file.",
+      },
+      {
+        title: "Notifications open the message",
+        description: "Clicking a LANDrop notification now opens that chat right at the message, not just the window.",
+        tryIt: "With LANDrop in the background, have someone send you a message, then click the notification.",
+      },
+      {
+        title: "One place for the QR code",
+        description: "The QR code that lets devices join now has one home: the left strip on a computer, the top of Chats on a phone.",
+        tryIt: "Press the QR icon on the left, or at the top of Chats on your phone.",
+      },
+      {
+        title: "See photos and videos as they send",
+        description: "A photo or video you send shows in the chat straight away, with a ring beside it counting up to 100% while it uploads.",
+        tryIt: "Send a big video and watch the ring beside it.",
+      },
+      {
+        title: "A video player that matches LANDrop",
+        description: "Videos play with LANDrop's own controls: a seek bar in your accent colour that shows what has loaded, 10-second skips, sound and full screen.",
+        tryIt: "Open a video, then try Space to pause, J and L to skip, M to mute and F for full screen.",
+      },
+      {
+        title: "Stream just this file",
+        description: "Before you send, choose for each file whether it uploads or streams from your device, whatever Settings says. Files too big to upload always stream.",
+        tryIt: "Attach a file and press the stream icon beside its name before sending.",
+      },
+      {
+        title: "About LANDrop in Settings",
+        description: "See which version and build you're running, open its release notes any time, and on the computer running LANDrop, download and install a new version right there.",
+        tryIt: "Open Settings → About LANDrop.",
+      },
+      {
+        title: "Updates on their own",
+        description: "New versions download in the background on Mac and Windows. A banner offers Restart; if you'd rather not, LANDrop updates the next time it opens.",
+        tryIt: "Open Settings → About LANDrop and check Update automatically is on.",
+      },
+    ],
+  },
+  {
     version: "0.2.12",
     features: [
       {
@@ -132,6 +209,11 @@ function newer(a: string, b: string): boolean {
     if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
   }
   return false;
+}
+
+/** The notes for this version: its own entry, or the newest one before it when it added nothing people would notice. */
+export function releaseFor(version: string) {
+  return RELEASES.find((r) => !newer(r.version, version));
 }
 
 /** Everything added after `previous` up to `current`, newest release first. */

@@ -23,20 +23,24 @@ const RESPONSE_TIMEOUT_MS = 15_000;
  * at the viewer's pace: a browser allows a page only ~6 connections to one server, and a paused
  * video holding the sender's uploads open would soon leave it unable to answer anyone.
  * A tab that disconnects has `graceMs` to come back (a Wi-Fi blip, not a reload) before its
- * live files are removed from the chat.
+ * live files go offline. If that same tab connects again later, it still holds them: they come back.
  */
 export class LiveFiles {
   private readonly owners = new Map<string, TabKey>();
   private readonly pending = new Map<string, PendingRequest>();
   private readonly departures = new Map<TabKey, NodeJS.Timeout>();
+  /** Files that went offline with a tab, which that tab can serve again if it comes back. */
+  private readonly gone = new Map<TabKey, Set<string>>();
 
   constructor(
     private readonly sendToTab: (tab: TabKey, event: ServerEvent) => boolean,
-    private readonly removeLive: (messageId: string) => void,
+    private readonly wentOffline: (messageId: string) => void,
+    private readonly cameBack: (messageId: string) => void,
     private readonly graceMs: number,
   ) {}
 
   own(messageId: string, tab: TabKey): void {
+    for (const ids of this.gone.values()) ids.delete(messageId);
     this.owners.set(messageId, tab);
   }
 
@@ -84,6 +88,12 @@ export class LiveFiles {
   tabConnected(tab: TabKey): void {
     clearTimeout(this.departures.get(tab));
     this.departures.delete(tab);
+    const back = this.gone.get(tab);
+    this.gone.delete(tab);
+    for (const messageId of back ?? []) {
+      this.owners.set(messageId, tab);
+      this.cameBack(messageId);
+    }
   }
 
   tabDisconnected(tab: TabKey): void {
@@ -99,11 +109,14 @@ export class LiveFiles {
       tab,
       setTimeout(() => {
         this.departures.delete(tab);
+        const gone = new Set<string>();
         for (const [messageId, owner] of this.owners) {
           if (owner !== tab) continue;
           this.owners.delete(messageId);
-          this.removeLive(messageId);
+          gone.add(messageId);
+          this.wentOffline(messageId);
         }
+        this.gone.set(tab, gone);
       }, this.graceMs),
     );
   }

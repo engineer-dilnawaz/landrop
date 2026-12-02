@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FILLED_BUTTON, InstallIcon, RestartIcon, Sheet, TEXT_BUTTON } from "./ui";
+import { createPortal } from "react-dom";
+import { CloseIcon, FILLED_BUTTON, ICON_BUTTON, InstallIcon, Logo, RestartIcon, useEscape } from "./ui";
 import { releasesSince } from "./whats-new";
 
 /** Where an update is, as the host app reports it. */
-type UpdateState =
+export type UpdateState =
   | { phase: "idle" }
   | { phase: "available"; version: string }
   | { phase: "downloading"; version: string; received: number; total: number }
@@ -25,6 +26,8 @@ declare global {
         install(): Promise<void>;
         download(): Promise<void>;
         onState(listener: (state: UpdateState) => void): () => void;
+        check(): Promise<{ latest?: string; offline?: true } | undefined>;
+        auto(on?: boolean): Promise<boolean | undefined>;
       };
       app?: {
         info(): Promise<{ version: string; previous?: string; system?: string } | undefined>;
@@ -84,7 +87,7 @@ export function UpdateBar() {
                 ? state.total
                   ? `${percent}% · ${megabytes(state.received)} of ${megabytes(state.total)}`
                   : megabytes(state.received)
-                : "Restart to finish updating"}
+                : "Restart now, or it updates the next time LANDrop opens"}
           </p>
         </div>
         {available && (
@@ -133,35 +136,104 @@ export function WhatsNew() {
     setShown(undefined);
     void window.landrop?.app?.seen();
   };
-  return (
-    <Sheet labelledBy="whats-new-title" onClose={close} className="md:!max-w-xl">
-      <h2 id="whats-new-title" className="px-6 pb-1 pt-1 text-[22px] font-semibold tracking-tight">
-        What&rsquo;s new in LANDrop
-      </h2>
-      <p className="px-6 pb-4 text-[14px] text-muted">LANDrop just updated. Here&rsquo;s what&rsquo;s different, and how to try it.</p>
-      <div className="flex flex-col gap-6 px-6 pb-2">
-        {shown.map((release) => (
-          <section key={release.version} aria-label={`Version ${release.version}`}>
-            <h3 className="mb-3 text-[13px] font-semibold uppercase tracking-wide text-muted">Version {release.version}</h3>
-            <ul className="flex flex-col gap-3">
-              {release.features.map((feature) => (
-                <li key={feature.title} className="rounded-2xl bg-field p-4">
-                  <p className="text-[15px] font-medium">{feature.title}</p>
-                  <p className="mt-1 text-[14px] text-muted">{feature.description}</p>
-                  <p className="mt-2 text-[13px] text-chip-on-ink">
-                    <span className="font-semibold">Try it:</span> {feature.tryIt}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
+  return <ReleaseNotes releases={shown} onClose={close} />;
+}
+
+/**
+ * What changed, full screen and easy to take in at a glance: every new thing as a numbered card in a
+ * grid, with what it does and how to try it. A page of its own, never text over a blurred app.
+ * `current` opens it from Settings for the version already running, rather than right after an update.
+ */
+export function ReleaseNotes({ releases, current, onClose }: { releases: ReturnType<typeof releasesSince>; current?: boolean; onClose: () => void }) {
+  useEscape(onClose);
+  const count = releases.reduce((n, r) => n + r.features.length, 0);
+  const newest = releases[0].version;
+  /** Numbering runs on across versions: how many features come before each release's first. */
+  const before = releases.map((_, i) => releases.slice(0, i).reduce((n, r) => n + r.features.length, 0));
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-labelledby="whats-new-title" className="fixed inset-0 z-50 flex flex-col bg-panel text-foreground">
+      <header className="flex shrink-0 items-center gap-3 bg-bar px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-8 md:py-3">
+        <span className="text-accent">
+          <Logo size={28} />
+        </span>
+        <p className="flex-1 text-[15px] font-medium">LANDrop {newest}</p>
+        <button onClick={onClose} className={ICON_BUTTON} aria-label="Close" title="Close">
+          <CloseIcon />
+        </button>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-6xl px-5 pb-10 pt-8 md:px-8 md:pt-12">
+          <span className="inline-flex rounded-full bg-chip-on px-3 py-1 text-[13px] font-medium text-chip-on-ink">{current ? "This version" : "Just updated"}</span>
+          <h1 id="whats-new-title" className="mt-3 text-[30px] font-semibold leading-tight tracking-tight md:text-[40px]">
+            What&rsquo;s new in LANDrop{current && ` ${newest}`}
+          </h1>
+          <p className="mt-2 max-w-2xl text-[16px] leading-relaxed text-muted">
+            {count === 1 ? "One new thing" : `${count} new things`} {current ? "in this version" : "since the version you had"}. Here&rsquo;s what each one does, and how to try it.
+          </p>
+
+          {/* Everything at a glance: each title jumps to its card. */}
+          {count > 3 && (
+            <nav aria-label="At a glance" className="mt-6 rounded-2xl bg-field p-3">
+              <ol className="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
+                {releases.flatMap((release, r) =>
+                  release.features.map((feature, i) => {
+                    const number = before[r] + i + 1;
+                    return (
+                      <li key={feature.title}>
+                        <button
+                          onClick={() => {
+                            const card = document.getElementById(`whats-new-${number}`);
+                            card?.scrollIntoView({ block: "center", behavior: "smooth" });
+                            card?.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 700, delay: 250 });
+                          }}
+                          className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left text-[14.5px] hover:bg-hover"
+                        >
+                          <span aria-hidden className="w-5 shrink-0 text-right text-[13px] font-semibold tabular-nums text-chip-on-ink">
+                            {number}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{feature.title}</span>
+                        </button>
+                      </li>
+                    );
+                  }),
+                )}
+              </ol>
+            </nav>
+          )}
+
+          {releases.map((release, r) => (
+            <section key={release.version} aria-label={`Version ${release.version}`} className="mt-8">
+              {releases.length > 1 && <h2 className="mb-3 text-[13px] font-semibold uppercase tracking-wide text-muted">Version {release.version}</h2>}
+              <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {release.features.map((feature, i) => {
+                  const number = before[r] + i + 1;
+                  return (
+                    <li key={feature.title} id={`whats-new-${number}`} className="flex flex-col rounded-2xl bg-field p-5">
+                      <span aria-hidden className="flex size-8 items-center justify-center rounded-full bg-accent-fill text-[14px] font-semibold text-white">
+                        {number}
+                      </span>
+                      <h3 className="mt-3 text-[17px] font-semibold leading-snug">{feature.title}</h3>
+                      <p className="mt-1.5 flex-1 text-[14.5px] leading-relaxed text-muted">{feature.description}</p>
+                      <p className="mt-4 rounded-xl bg-chip-on px-3 py-2.5 text-[13.5px] leading-snug text-chip-on-ink">
+                        <span className="font-semibold">Try it: </span>
+                        {feature.tryIt}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          ))}
+        </div>
       </div>
-      <div className="flex justify-end px-5 pt-3">
-        <button onClick={close} className={TEXT_BUTTON} autoFocus>
+
+      <footer className="flex shrink-0 justify-end bg-bar px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 md:px-8">
+        <button onClick={onClose} className={FILLED_BUTTON} autoFocus>
           Got it
         </button>
-      </div>
-    </Sheet>
+      </footer>
+    </div>,
+    document.body,
   );
 }

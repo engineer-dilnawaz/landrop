@@ -16,16 +16,19 @@ interface NavProps {
 }
 
 /** The narrow icon strip on the far left of WhatsApp Web. Computers only. */
-export function Rail({ panel, unread, selfName, selfId, onPanel, onInvite }: NavProps) {
+export function Rail({ panel, unread, selfName, selfId, onPanel, onInvite, onHome }: NavProps & {
+  /** The mark: closes the open chat, like Close chat in its menu. */
+  onHome: () => void;
+}) {
   return (
     <nav
       aria-label="LANDrop"
       className="hidden w-[72px] shrink-0 flex-col items-center gap-2 bg-bar py-4 md:flex"
     >
-      {/* The mark, so the app is recognisable at a glance. */}
-      <span aria-hidden className="mb-3 flex size-11 items-center justify-center text-accent">
+      {/* The mark, so the app is recognisable at a glance. Pressing it closes the open chat. */}
+      <button onClick={onHome} aria-label="Close the chat" title="LANDrop" className="mb-3 flex size-11 items-center justify-center text-accent">
         <Logo size={34} />
-      </span>
+      </button>
       <RailButton label="Chats" active={panel === "chats"} onClick={() => onPanel("chats")} badge={unread}>
         <ChatsIcon bold={panel === "chats"} />
       </RailButton>

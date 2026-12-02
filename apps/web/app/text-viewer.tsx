@@ -4,6 +4,7 @@ import DOMPurify from "dompurify";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { HighlightRequest } from "./highlight.worker";
+import { StreamInfo } from "./stream-info";
 import { BackIcon, CopyIcon, SaveIcon, TickIcon, copyText, formatBytes, useEscape } from "./ui";
 
 /** Shown at most; the rest of a bigger file is a download away. One request, so it opens at once. */
@@ -110,7 +111,7 @@ export function cleanMarkdown(html: string, path: string, fileUrl?: (path: strin
  * A text or code file from a shared folder, shown full screen with line numbers and colours. Markdown
  * shows formatted, like a README on GitHub, with its source a tap away. Nothing in a file can run.
  */
-export function TextViewer({ name, path, title, size, src, download, fileUrl, onClose }: {
+export function TextViewer({ name, path, title, size, src, download, fileUrl, live, onClose, backLabel = "Back to the folder" }: {
   name: string;
   /** Its path in the folder, which a README's pictures are relative to. */
   path: string;
@@ -121,7 +122,10 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, on
   download: string;
   /** Another file in the folder: for a README's pictures. */
   fileUrl: (path: string, preview?: boolean) => string;
+  /** Set when the file is streamed from its sender rather than uploaded. */
+  live?: { own: boolean; senderName: string };
   onClose: () => void;
+  backLabel?: string;
 }) {
   const [loaded, setLoaded] = useState<Loaded>();
   const markdown = isMarkdown(name);
@@ -165,7 +169,7 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, on
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={name} className="fixed inset-0 z-50 flex flex-col bg-panel text-foreground">
       <header className="flex items-center gap-1 bg-bar px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-6 md:pb-3 md:pt-3">
-        <button onClick={onClose} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label="Back to the folder" title="Back">
+        <button onClick={onClose} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label={backLabel} title="Back">
           <BackIcon />
         </button>
         <div className="min-w-0 flex-1 px-1">
@@ -204,6 +208,7 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, on
             {copied ? <TickIcon /> : <CopyIcon size={20} />}
           </button>
         )}
+        {live && <StreamInfo name={name} own={live.own} senderName={live.senderName} look="bar" />}
         <a
           href={download}
           download={name}

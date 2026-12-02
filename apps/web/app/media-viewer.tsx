@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { VideoPlayer } from "./video-player";
+import { StreamInfo } from "./stream-info";
 import { BackIcon, CloseIcon, PlayIcon, SaveIcon, useEscape } from "./ui";
 
 const MAX_ZOOM = 4;
@@ -25,6 +27,8 @@ export interface MediaItem {
   download: string;
   /** The header line: who sent it and when, or where it is in a folder. */
   title: string;
+  /** Streamed from its sender's device rather than uploaded: the header marks it. */
+  live?: { own: boolean; senderName: string };
 }
 
 /**
@@ -50,6 +54,14 @@ export function MediaViewer({
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const drag = useRef<{ x: number; y: number; zoom: Zoom; distance?: number; moved: boolean }>(undefined);
   const lastTap = useRef(0);
+  const root = useRef<HTMLDivElement>(null);
+  /**
+   * A video filling the window, with nothing else of the viewer showing. The screen itself goes full
+   * screen too where that's allowed; where it isn't (some embedded browsers), the window is still all video.
+   */
+  const [fullScreen, setFullScreen] = useState(false);
+  /** Plays or pauses the video on screen: a tap anywhere on it does, like a phone's video player. */
+  const playPauseRef = useRef<() => void>(undefined);
   useEscape(onClose);
 
   const current = items[index];
@@ -57,7 +69,24 @@ export function MediaViewer({
     if (next < 0 || next >= items.length) return;
     setIndex(next);
     setZoom(NO_ZOOM);
+    leaveFullScreen();
   };
+
+  function leaveFullScreen() {
+    setFullScreen(false);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+  }
+  const toggleFullScreen = () => {
+    if (fullScreen) return leaveFullScreen();
+    setFullScreen(true);
+    void root.current?.requestFullscreen?.().catch(() => {});
+  };
+  // Leaving the screen's full screen (Escape, or the system's own button) leaves the viewer's too.
+  useEffect(() => {
+    const onChange = () => !document.fullscreenElement && setFullScreen(false);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -107,9 +136,8 @@ export function MediaViewer({
 
   const handlers = {
     onPointerDown: (e: React.PointerEvent) => {
-      // Buttons keep their clicks, and the video's own controls along the bottom stay with the video.
-      if ((e.target as Element).closest("button")) return;
-      if (e.target instanceof HTMLVideoElement && e.clientY > e.target.getBoundingClientRect().bottom - 56) return;
+      // Buttons keep their clicks, and the video's controls stay with the video.
+      if ((e.target as Element).closest("button, [data-video-controls]")) return;
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       e.currentTarget.setPointerCapture(e.pointerId);
       setDragging(true);
@@ -149,6 +177,7 @@ export function MediaViewer({
         else if (dx >= SWIPE_PX) go(index - 1);
       }
       setDx(0);
+      if (!d.moved && isVideo) return playPauseRef.current?.();
       if (!d.moved && e.pointerType !== "mouse") {
         // Double-tap on touch screens; mice use the dblclick event below.
         const now = Date.now();
@@ -175,8 +204,10 @@ export function MediaViewer({
   const a = current;
   const { download } = current;
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label={a.name} className="fixed inset-0 z-50 flex flex-col bg-[#0b141a] text-[#e9edef]">
-      <div className="flex items-center gap-2 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-4">
+    <div ref={root} role="dialog" aria-modal="true" aria-label={a.name} className={`fixed inset-0 z-50 flex flex-col text-[#e9edef] ${fullScreen ? "bg-black" : "bg-[#0b141a]"}`}>
+      {/* On top of the viewer's own Escape: in full screen, Escape only leaves full screen. */}
+      {fullScreen && <OnEscape run={leaveFullScreen} />}
+      <div className={`flex items-center gap-2 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-4 ${fullScreen ? "hidden" : ""}`}>
         <button onClick={onClose} className={`${BUTTON} md:hidden`} aria-label="Back">
           <BackIcon />
         </button>
@@ -187,6 +218,7 @@ export function MediaViewer({
             {a.name}
           </p>
         </div>
+        {current.live && <StreamInfo key={current.id} name={a.name} own={current.live.own} senderName={current.live.senderName} look="header" />}
         <a href={download} download={a.name} className={BUTTON} aria-label={`Save ${a.name}`} title="Save">
           <SaveIcon size={22} />
         </a>
@@ -201,7 +233,7 @@ export function MediaViewer({
           style={{ transform: `translateX(calc(${-index * 100}% + ${dx}px))` }}
         >
           {items.map((m, i) => (
-            <div key={m.id} className="flex h-full w-full shrink-0 items-center justify-center p-2 md:p-6">
+            <div key={m.id} className={`flex h-full w-full shrink-0 items-center justify-center ${fullScreen ? "" : "p-2 md:p-6"}`}>
               {/* Only the photos either side of this one are loaded, so long chats stay quick. */}
               {Math.abs(i - index) <= 1 && (
                 <Slide
@@ -210,26 +242,29 @@ export function MediaViewer({
                   active={i === index}
                   zoom={i === index ? zoom : NO_ZOOM}
                   dragging={dragging}
+                  fullScreen={fullScreen}
+                  onFullScreen={toggleFullScreen}
+                  playPauseRef={playPauseRef}
                 />
               )}
             </div>
           ))}
         </div>
-        {index > 0 && (
+        {index > 0 && !fullScreen && (
           <button onClick={() => go(index - 1)} className={`${SIDE_BUTTON} left-4`} aria-label="Previous">
             <span className="rotate-180">
               <Arrow />
             </span>
           </button>
         )}
-        {index < items.length - 1 && (
+        {index < items.length - 1 && !fullScreen && (
           <button onClick={() => go(index + 1)} className={`${SIDE_BUTTON} right-4`} aria-label="Next">
             <Arrow />
           </button>
         )}
       </div>
 
-      {items.length > 1 && (
+      {items.length > 1 && !fullScreen && (
         <div
           ref={strip}
           className="flex gap-1.5 overflow-x-auto px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] [scrollbar-width:none] md:justify-center"
@@ -262,18 +297,42 @@ export function MediaViewer({
           ))}
         </div>
       )}
-      {items.length <= 1 && <div className="pb-[max(0.75rem,env(safe-area-inset-bottom))]" />}
+      {items.length <= 1 && !fullScreen && <div className="pb-[max(0.75rem,env(safe-area-inset-bottom))]" />}
     </div>,
     document.body,
   );
 }
 
-function Slide({ item, src, active, zoom, dragging }: { item: MediaItem; src: string; active: boolean; zoom: Zoom; dragging: boolean }) {
+/** Runs `run` on Escape while it's shown, before anything shown earlier. */
+function OnEscape({ run }: { run: () => void }) {
+  useEscape(run);
+  return null;
+}
+
+function Slide({
+  item,
+  src,
+  active,
+  zoom,
+  dragging,
+  fullScreen,
+  onFullScreen,
+  playPauseRef,
+}: {
+  item: MediaItem;
+  src: string;
+  active: boolean;
+  zoom: Zoom;
+  dragging: boolean;
+  fullScreen: boolean;
+  onFullScreen: () => void;
+  playPauseRef: React.RefObject<(() => void) | undefined>;
+}) {
   const a = item;
   if (a.kind === "video") {
     // Plays only while it's the one on screen; swiping away pauses it.
     return active ? (
-      <video src={src} controls autoPlay playsInline className="max-h-full max-w-full" />
+      <VideoPlayer src={src} name={a.name} fullScreen={fullScreen} onFullScreen={onFullScreen} playPauseRef={playPauseRef} />
     ) : (
       <video src={`${src}#t=0.1`} preload="metadata" muted playsInline className="max-h-full max-w-full" />
     );

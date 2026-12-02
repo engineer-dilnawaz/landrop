@@ -20,7 +20,9 @@ import { useInstallApp } from "./install-app";
 import { CropSheet } from "./crop-sheet";
 import { deviceDetails, deviceLines } from "./device-details";
 import { AVATARS, AvatarArt, avatarPicture,  type AvatarId } from "./avatars";
-import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, formatBytes, ICON_BUTTON, ImageIcon, InstallIcon, NewChatIcon, PeopleIcon, Segmented, Sheet, SunIcon, TickIcon, UserIcon } from "./ui";
+import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, formatBytes, ICON_BUTTON, ImageIcon, InfoIcon, InstallIcon, Logo, NewChatIcon, PeopleIcon, RestartIcon, Segmented, Sheet, Spinner, SunIcon, TEXT_BUTTON, TickIcon, UserIcon } from "./ui";
+import { ReleaseNotes, type UpdateState } from "./host-update";
+import { releaseFor } from "./whats-new";
 
 export type Theme = "system" | "light" | "dark";
 
@@ -102,7 +104,7 @@ const THEMES = [
 const useTheme = () => useSyncExternalStore(subscribe, readTheme, (): Theme => "system");
 
 /** WhatsApp-style settings, shown in the list column. Sections get added here as features land. */
-export type SettingsPage = "profile" | "appearance" | "chats" | "notifications" | "feedback";
+export type SettingsPage = "profile" | "appearance" | "chats" | "notifications" | "feedback" | "about";
 
 const PAGES: { id: SettingsPage; label: string; hint: string; icon: ReactNode }[] = [
   { id: "profile", label: "Profile", hint: "Your name and avatar", icon: <PeopleIcon /> },
@@ -110,6 +112,7 @@ const PAGES: { id: SettingsPage; label: string; hint: string; icon: ReactNode }[
   { id: "chats", label: "Chats", hint: "Colour, text size and wallpaper", icon: <ChatsIcon /> },
   { id: "notifications", label: "Notifications", hint: "Alerts for new messages", icon: <BellIcon /> },
   { id: "feedback", label: "Send feedback", hint: "Report a problem or suggest an idea", icon: <NewChatIcon /> },
+  { id: "about", label: "About LANDrop", hint: "Version, what's new and updates", icon: <InfoIcon size={24} /> },
 ];
 
 /** Pop-up alerts come from the host app, so only its own window has that page. */
@@ -187,6 +190,7 @@ export function SettingsDetail({
   onRename,
   onPhoto,
   onFeedback,
+  onHostVersion,
   onBack,
 }: {
   page: SettingsPage;
@@ -198,6 +202,8 @@ export function SettingsDetail({
   onPhoto: (photo: Blob | undefined) => void;
   /** Sends feedback to the developer through the host; rejects with a message to show. */
   onFeedback: (feedback: FeedbackRequest) => Promise<void>;
+  /** The LANDrop version the host computer runs, for devices that aren't the host app. */
+  onHostVersion: () => Promise<string | undefined>;
   /** Phones only: back to the list. */
   onBack: () => void;
 }) {
@@ -217,6 +223,7 @@ export function SettingsDetail({
           {page === "chats" && <ChatLooks />}
           {page === "notifications" && <HostNotifications />}
           {page === "feedback" && <FeedbackPage onSend={onFeedback} />}
+          {page === "about" && <AboutPage onHostVersion={onHostVersion} />}
         </div>
       </div>
     </div>
@@ -804,6 +811,39 @@ function SendingSetting() {
   );
 }
 
+const STREAM_TO_COMPUTERS_KEY = "landrop.streamToComputers";
+
+/**
+ * Off (the default), files sent to a joined computer are copied to it, so they stay in its history.
+ * On, they stream from this device whenever that computer opens them. Kept per device.
+ */
+export function streamToComputers(): boolean {
+  try {
+    return localStorage.getItem(STREAM_TO_COMPUTERS_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+function ComputerSendingSetting() {
+  const [on, setOn] = useState(streamToComputers);
+  return (
+    <SwitchRow
+      label="Stream files to other computers"
+      hint={
+        on
+          ? "Files you send to a computer you joined stay on this device and stream when they open them. They leave that chat when this device goes offline."
+          : `Files are copied to the other computer and stay in its chat. Files over ${formatBytes(MAX_ATTACHMENT_BYTES)} still stream.`
+      }
+      checked={on}
+      onChange={(next) => {
+        save(STREAM_TO_COMPUTERS_KEY, next ? "on" : "off");
+        setOn(next);
+      }}
+    />
+  );
+}
+
 function ChatLooks() {
   const [accent, setAccent] = useLook("accent");
   const [text, setText] = useLook("text");
@@ -814,6 +854,7 @@ function ChatLooks() {
         Chats
       </h3>
       <SendingSetting />
+      <ComputerSendingSetting />
 
       {/* The real bubble and wallpaper styles, so the preview is exactly what chats will look like. */}
       <div aria-hidden className="wallpaper mt-3 flex flex-col gap-1 overflow-hidden rounded-xl px-4 py-4">
@@ -901,5 +942,152 @@ function ChatLooks() {
       </div>
       <p className="mt-3 text-[13px] text-muted">Only changes how LANDrop looks on this device.</p>
     </section>
+  );
+}
+
+/** What the update check in About found: a newer version's number, or why there's none to offer. */
+type Check = "checking" | "current" | "offline" | "browser" | { latest: string };
+
+/**
+ * The version running, its release notes, and on the host computer a way to get the next one: it checks
+ * when opened, and downloads and restarts right here. Phones and other browsers update with the host.
+ */
+function AboutPage({ onHostVersion }: { onHostVersion: () => Promise<string | undefined> }) {
+  const host = typeof window !== "undefined" ? window.landrop : undefined;
+  const update = host?.update;
+  const [version, setVersion] = useState<string>();
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [check, setCheck] = useState<Check>(update ? "checking" : "browser");
+  const [state, setState] = useState<UpdateState>({ phase: "idle" });
+  const [auto, setAuto] = useState<boolean>();
+
+  /** Asks the host app; the answer arrives later, so the page never waits on it. */
+  const askForUpdate = () =>
+    void update
+      ?.check()
+      .catch(() => ({ offline: true as const }))
+      .then((found) => setCheck(found?.offline ? "offline" : found?.latest ? { latest: found.latest } : "current"));
+  const checkNow = () => {
+    setCheck("checking");
+    askForUpdate();
+  };
+  useEffect(() => {
+    void (host?.app ? host.app.info().then((info) => info?.version) : onHostVersion())
+      .catch(() => undefined)
+      .then(setVersion);
+    if (!update) return;
+    // Downloading and ready come from the app, so a download started elsewhere shows here too.
+    const stop = update.onState(setState);
+    void update.get().then((now) => now && setState(now));
+    void update.auto().then(setAuto);
+    askForUpdate();
+    return stop;
+    // Once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const release = version ? releaseFor(version) : undefined;
+  const percent = state.phase === "downloading" && state.total ? Math.min(100, Math.round((state.received / state.total) * 100)) : 0;
+
+  return (
+    <div className="px-5 pb-8 pt-2 md:px-8">
+      <div className="flex items-center gap-4 rounded-2xl bg-field p-5">
+        <span className="text-accent">
+          <Logo size={48} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[19px] font-semibold">LANDrop</p>
+          <p className="text-[14px] tabular-nums text-muted">{version ? `Version ${version} · Build ${version.split(".").pop()}` : "Version unknown"}</p>
+        </div>
+      </div>
+
+      <button
+        onClick={() => setNotesOpen(true)}
+        disabled={!release}
+        className="mt-3 flex w-full items-center gap-4 rounded-2xl bg-field px-5 py-4 text-left hover:bg-hover disabled:opacity-40"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block text-[16px]">What&rsquo;s new in this version</span>
+          <span className="block text-[13px] text-muted">
+            {release ? `${release.features.length} ${release.features.length === 1 ? "thing" : "things"} added in ${release.version}` : "No notes for this version"}
+          </span>
+        </span>
+        <span className="-rotate-90 text-muted">
+          <ChevronIcon />
+        </span>
+      </button>
+      {notesOpen && release && <ReleaseNotes releases={[release]} current onClose={() => setNotesOpen(false)} />}
+
+      <h3 className="mb-2 mt-7 text-[13px] font-semibold uppercase tracking-wide text-muted">Updates</h3>
+      <div className="rounded-2xl bg-field p-5" role="status">
+        {!update ? (
+          <p className="text-[14.5px] leading-relaxed text-muted">LANDrop updates on the computer running it. This device gets the new version on its own once that computer updates.</p>
+        ) : state.phase === "downloading" ? (
+          <>
+            <p className="text-[15px] font-medium">Downloading LANDrop {state.version}</p>
+            <p className="mt-0.5 text-[13px] tabular-nums text-muted">{state.total ? `${percent}% · ${formatBytes(state.received)} of ${formatBytes(state.total)}` : formatBytes(state.received)}</p>
+            <div role="progressbar" aria-label="Download progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="mt-3 h-2 overflow-hidden rounded-full bg-accent-fill/25">
+              <div className="h-full rounded-full bg-accent-fill transition-[width] duration-300 ease-linear" style={{ width: `${Math.max(percent, 3)}%` }} />
+            </div>
+          </>
+        ) : state.phase === "ready" ? (
+          <UpdateRow title={`LANDrop ${state.version} is ready`} hint="Restart now, or it updates the next time LANDrop opens. Your chats stay as they are.">
+            <button onClick={() => void update.install()} className={`${FILLED_BUTTON} flex items-center gap-1.5`}>
+              <RestartIcon size={16} />
+              Restart
+            </button>
+          </UpdateRow>
+        ) : state.phase === "failed" || typeof check === "object" ? (
+          <UpdateRow
+            title={`LANDrop ${state.phase === "failed" ? state.version : (check as { latest: string }).latest} is available`}
+            hint={state.phase === "failed" ? `The download stopped: ${state.message}. Try again.` : "Download it here, then restart into it."}
+          >
+            <button onClick={() => void update.download()} className={`${FILLED_BUTTON} flex items-center gap-1.5`}>
+              <InstallIcon size={16} />
+              {state.phase === "failed" ? "Try again" : "Download and install"}
+            </button>
+          </UpdateRow>
+        ) : check === "checking" ? (
+          <p className="flex items-center gap-2.5 text-[14.5px] text-muted">
+            <Spinner size={16} /> Checking for updates…
+          </p>
+        ) : (
+          <UpdateRow
+            title={check === "offline" ? "Couldn’t check for updates" : "LANDrop is up to date"}
+            hint={check === "offline" ? "Check this computer is online, then try again." : `${version ?? "This"} is the newest version.`}
+          >
+            <button onClick={checkNow} className={TEXT_BUTTON}>
+              Check again
+            </button>
+          </UpdateRow>
+        )}
+      </div>
+      {update && auto !== undefined && (
+        <div className="px-1">
+          <SwitchRow
+            label="Update automatically"
+            hint="New versions download in the background. Restart when it suits you, or it updates the next time LANDrop opens."
+            checked={auto}
+            onChange={(on) => {
+              setAuto(on);
+              // Turning it on takes a waiting update straight away; the state listener shows it downloading.
+              void update.auto(on).then((now) => now !== undefined && setAuto(now));
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UpdateRow({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="min-w-0 flex-1 basis-48">
+        <p className="text-[15px] font-medium">{title}</p>
+        <p className="mt-0.5 text-[13px] leading-snug text-muted">{hint}</p>
+      </div>
+      {children}
+    </div>
   );
 }
