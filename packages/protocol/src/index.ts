@@ -152,6 +152,12 @@ export type MergeDevicesRequest = z.input<typeof MergeDevicesRequestSchema>;
 export const RenameNetworkDeviceRequestSchema = z.object({ address: z.string().max(45), name: z.string().trim().max(MAX_DEVICE_NAME_LENGTH) });
 export type RenameNetworkDeviceRequest = z.input<typeof RenameNetworkDeviceRequestSchema>;
 
+/** Asks another computer's LANDrop to join this one. */
+export const InviteRequestSchema = z.object({ url: z.string().max(200) });
+export type InviteRequest = z.input<typeof InviteRequestSchema>;
+/** What one LANDrop sends another when inviting it: its port (the address is where the request comes from) and its computer's name. */
+export const IncomingInviteSchema = z.object({ port: z.number().int().min(1).max(65535), name: z.string().trim().min(1).max(60) });
+
 export const MAX_LOUNGE_NAME_LENGTH = 40;
 
 /** What the members of a chat share: its one pinned message and, for the LANDrop group, its name. */
@@ -437,6 +443,13 @@ export const routes = {
   feedback: `${API_PREFIX}/feedback`,
   /** GET → { devices: NetworkDevice[] }: what else is on the host's network, minus devices using LANDrop. Takes a few seconds. */
   network: `${API_PREFIX}/network`,
+  /**
+   * POST { url } (host only) → { deviceId }: asks the LANDrop at `url` to join this one. Answers once
+   * its user accepts and that computer has connected; 403 if they decline, 504 if nobody answers.
+   */
+  invite: `${API_PREFIX}/invite`,
+  /** POST { port, name } → { accepted }: another LANDrop asks this computer's user to join it. */
+  inviteIncoming: `${API_PREFIX}/invite/incoming`,
   /** POST RenameNetworkDeviceRequest (host only) → 200: names a device the last scan found. */
   networkName: `${API_PREFIX}/network/name`,
   ws: `${API_PREFIX}/ws`,

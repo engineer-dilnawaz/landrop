@@ -5,7 +5,7 @@ import { ChatAvatar } from "./chat-list";
 import { useEffect, useState, type ReactNode } from "react";
 import { shareableLinks } from "./join-dialog";
 import { MAX_DEVICE_NAME_LENGTH, joinLinkFrom, routes } from "@landrop/protocol";
-import { CopyIcon, copyText, DevicesIcon, EditIcon, FILLED_BUTTON, ICON_BUTTON, QrIcon, Segmented, Sheet, Spinner, TEXT_BUTTON, TickIcon, WifiIcon } from "./ui";
+import { BackIcon, ChevronIcon, CopyIcon, copyText, DevicesIcon, EditIcon, FILLED_BUTTON, ICON_BUTTON, QrIcon, Segmented, Sheet, Spinner, TEXT_BUTTON, TickIcon, WifiIcon } from "./ui";
 
 export interface PickableDevice {
   /** The private chat with this device. */
@@ -27,6 +27,8 @@ export function DevicePicker({
   network,
   onPick,
   onInvite,
+  onJoinWithLink,
+  onJoinLanDrop,
   onRescan,
   localNetworkBlocked,
   onMerge,
@@ -38,6 +40,10 @@ export function DevicePicker({
   network: NetworkDevice[] | undefined;
   onPick: (chatId: string) => void;
   onInvite: () => void;
+  /** Opens the join-with-a-link form beside the list. */
+  onJoinWithLink: () => void;
+  /** Only on the host's own window: asks another LANDrop to join this one, so it shows in the chats. */
+  onJoinLanDrop?: (url: string) => Promise<void>;
   onRescan: () => void;
   /** Only on the host's own window: it alone can change the setting. */
   localNetworkBlocked?: boolean;
@@ -75,6 +81,7 @@ export function DevicePicker({
           <QrIcon />
         </button>
       </header>
+      {/* Hidden for now: only devices on LANDrop are listed. Restore this to bring back "Not on LANDrop".
       <div className="shrink-0 px-3 pb-1">
         <Segmented
           label="devices-title"
@@ -86,11 +93,13 @@ export function DevicePicker({
           onChange={setTab}
         />
       </div>
+      */}
 
       <div className="flex-1 overflow-y-auto">
         {localNetworkBlocked && <LocalNetworkNote />}
         {tab === "landrop" ? (
           <>
+            <JoinWithLink onOpen={onJoinWithLink} />
             <DeviceSection
               title="On LANDrop"
               devices={onLanDrop}
@@ -120,8 +129,7 @@ export function DevicePicker({
                 </button>
               </div>
             )}
-            <LanDropSection devices={otherLanDrops} />
-            <JoinWithLink />
+            <LanDropSection devices={otherLanDrops} onJoin={onJoinLanDrop} />
             {onLanDrop.length === 0 && otherLanDrops.length === 0 && (
               <p className="px-5 py-6 text-center text-[14px] text-muted">
                 No other devices yet. Tap the QR icon above to let a phone or computer on this Wi-Fi join.
@@ -136,14 +144,41 @@ export function DevicePicker({
   );
 }
 
-function SectionTitle({ children, count, action }: { children: ReactNode; count?: number; action?: ReactNode }) {
+function SectionTitle({
+  children,
+  count,
+  action,
+  open,
+  onToggle,
+}: {
+  children: ReactNode;
+  count?: number;
+  action?: ReactNode;
+  /** With `onToggle`, the title folds its section away and back. */
+  open?: boolean;
+  onToggle?: () => void;
+}) {
+  const label = (
+    <>
+      {children}
+      {count !== undefined && <span className="rounded-md bg-field px-1.5 tabular-nums">{count}</span>}
+    </>
+  );
   return (
     <div className="flex items-center gap-2 px-5 pb-1.5 pt-5">
       <h2 className="flex flex-1 items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
-        {children}
-        {count !== undefined && <span className="rounded-md bg-field px-1.5 tabular-nums">{count}</span>}
+        {onToggle ? (
+          <button onClick={onToggle} aria-expanded={open} className="-mx-1 flex items-center gap-2 rounded-md px-1 uppercase hover:text-foreground">
+            {label}
+            <span aria-hidden className={`transition-transform ${open ? "" : "-rotate-90"}`}>
+              <ChevronIcon size={14} />
+            </span>
+          </button>
+        ) : (
+          label
+        )}
       </h2>
-      {action}
+      {open !== false && action}
     </div>
   );
 }
@@ -162,13 +197,14 @@ function DeviceSection({
   /** While picking devices to merge: the ones ticked so far. */
   selected?: string[];
 }) {
+  const [open, setOpen] = useState(true);
   if (!devices.length) return null;
   return (
     <section aria-label={title}>
-      <SectionTitle count={devices.length} action={action}>
+      <SectionTitle count={devices.length} action={action} open={open} onToggle={() => setOpen(!open)}>
         {title}
       </SectionTitle>
-      <ul className="px-2">
+      <ul className="px-2" hidden={!open}>
         {devices.map((d) => (
           <li key={d.chatId}>
             <button
@@ -201,15 +237,20 @@ function DeviceSection({
 }
 
 /**
- * Other computers on the Wi-Fi running their own LANDrop. Joining opens theirs, as scanning their
- * QR code would; the Mac and Windows app opens it in a window of its own.
+ * Other computers on the Wi-Fi running their own LANDrop. From the host's own window, Join asks that
+ * computer to join this LANDrop, so it appears in the chats; elsewhere it opens theirs, as their QR code would.
  */
-function LanDropSection({ devices }: { devices: NetworkDevice[] }) {
+function LanDropSection({ devices, onJoin }: { devices: NetworkDevice[]; onJoin?: (url: string) => Promise<void> }) {
+  /** The address waiting for its user to accept. */
+  const [asking, setAsking] = useState<string>();
+  const [open, setOpen] = useState(true);
   if (!devices.length) return null;
   return (
     <section aria-label="Other LANDrop computers">
-      <SectionTitle count={devices.length}>Other LANDrop computers</SectionTitle>
-      <ul className="px-2">
+      <SectionTitle count={devices.length} open={open} onToggle={() => setOpen(!open)}>
+        Other LANDrop computers
+      </SectionTitle>
+      <ul className="px-2" hidden={!open}>
         {devices.map((d) => (
           <li key={d.address} className="flex h-[68px] items-center gap-3.5 rounded-2xl px-3">
             <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
@@ -217,14 +258,19 @@ function LanDropSection({ devices }: { devices: NetworkDevice[] }) {
             </span>
             <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
               <p className="truncate text-[15.5px] font-medium">{d.landrop!.name}</p>
-              <p className="truncate text-[13.5px] text-muted">{d.address}</p>
+              <p className="truncate text-[13.5px] text-muted">{asking === d.address ? "Waiting for them to accept…" : d.address}</p>
             </div>
             <button
-              onClick={() => window.open(d.landrop!.url, "_blank")}
-              aria-label={`Join ${d.landrop!.name}'s LANDrop`}
+              onClick={() => {
+                if (!onJoin) return void window.open(d.landrop!.url, "_blank");
+                setAsking(d.address);
+                void onJoin(d.landrop!.url).finally(() => setAsking(undefined));
+              }}
+              disabled={asking !== undefined}
+              aria-label={onJoin ? `Ask ${d.landrop!.name} to join` : `Join ${d.landrop!.name}'s LANDrop`}
               className="shrink-0 rounded-lg bg-chip-on px-3.5 py-1.5 text-[13.5px] font-medium text-chip-on-ink transition-[filter] hover:brightness-95 active:scale-95"
             >
-              Join
+              {asking === d.address ? "Waiting…" : "Join"}
             </button>
           </li>
         ))}
@@ -296,13 +342,12 @@ function CopyLinkButton({ networkAddresses }: { networkAddresses: () => Promise<
  * The fallback when another computer's LANDrop isn't found on its own: paste the link it shows under
  * its QR code (or type its address), and it opens like Join does.
  */
-function JoinWithLink() {
-  const [open, setOpen] = useState(false);
+function JoinWithLink({ onOpen }: { onOpen: () => void }) {
   return (
     <>
       <button
-        onClick={() => setOpen(true)}
-        className="mx-2 mt-3 flex h-[60px] w-[calc(100%-1rem)] items-center gap-3.5 rounded-2xl px-3 text-left transition-colors hover:bg-hover active:bg-field"
+        onClick={onOpen}
+        className="mx-2 mt-1 flex h-[60px] w-[calc(100%-1rem)] items-center gap-3.5 rounded-2xl px-3 text-left transition-colors hover:bg-hover active:bg-field"
       >
         <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-chip-on text-chip-on-ink">
           <DevicesIcon />
@@ -312,12 +357,12 @@ function JoinWithLink() {
           <span className="block truncate text-[13.5px] text-muted">Another computer’s LANDrop, from its link or address</span>
         </span>
       </button>
-      {open && <JoinLinkSheet onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function JoinLinkSheet({ onClose }: { onClose: () => void }) {
+/** Joining another computer's LANDrop by its link or address, in the pane beside the Devices list. */
+export function JoinLinkPane({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string>();
   const [checking, setChecking] = useState(false);
@@ -342,35 +387,47 @@ function JoinLinkSheet({ onClose }: { onClose: () => void }) {
     }
   }
   return (
-    <Sheet labelledBy="join-link-title" onClose={onClose}>
+    <div className="flex min-h-0 flex-1 flex-col bg-panel md:bg-bar">
+      <header className="flex h-16 shrink-0 items-center gap-1 px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:px-8 md:pt-0">
+        <button onClick={onClose} className={`${ICON_BUTTON} text-foreground md:hidden`} aria-label="Back to devices">
+          <BackIcon />
+        </button>
+        <h2 id="join-link-title" className="pl-2 text-[22px] font-bold md:pl-0">
+          Join with a link
+        </h2>
+      </header>
       <form
-        className="px-6 pb-2 pt-3"
+        className="page-in mx-auto w-full max-w-xl px-5 py-5 md:px-8"
+        aria-labelledby="join-link-title"
         onSubmit={(e) => {
           e.preventDefault();
           void join();
         }}
       >
-        <h2 id="join-link-title" className="text-[20px] font-medium tracking-tight">
-          Join with a link
-        </h2>
-        <p className="mt-1 text-[14px] text-muted">
+        <p className="text-[14px] text-muted">
           On the other computer, open LANDrop’s QR code and copy the link under it, or read out the address.
         </p>
-        <input
-          autoFocus
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            setProblem(undefined);
-          }}
-          inputMode="url"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          aria-label="Link or address"
-          placeholder="http://192.168.0.42:4545"
-          className="mt-4 h-11 w-full rounded-xl bg-field px-4 text-[16px] outline-none transition-colors placeholder:text-muted focus:bg-hover select-text [-webkit-user-select:text]"
-        />
+        {/* "http://" is written for them: LANDrop only serves plain HTTP, so a pasted one (or "https://") is dropped. */}
+        <label className="mt-4 flex h-11 w-full items-center rounded-xl bg-field px-4 text-[16px] transition-colors focus-within:bg-hover">
+          <span aria-hidden className="shrink-0 text-muted">
+            http://
+          </span>
+          <input
+            autoFocus
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value.replace(/^\s*[a-z]+:\/\//i, ""));
+              setProblem(undefined);
+            }}
+            inputMode="url"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-label="Address, after http://"
+            placeholder="192.168.0.42:4545"
+            className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted select-text [-webkit-user-select:text]"
+          />
+        </label>
         {problem && (
           <p role="alert" className="mt-2 text-[13.5px] text-danger">
             {problem}
@@ -385,7 +442,7 @@ function JoinLinkSheet({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </form>
-    </Sheet>
+    </div>
   );
 }
 

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -1858,5 +1858,122 @@ describe("kinds of device", () => {
     expect(platformOf("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/130")).toBe("desktop");
     expect(platformOf(undefined)).toBe("other");
     expect(platformOf("curl/8.0")).toBe("other");
+  });
+});
+
+describe("joining another LANDrop", () => {
+  /** Another computer's LANDrop: its user's answer is `answer`, and on yes it connects to the inviter as `name`. */
+  async function otherLanDrop(answer: boolean | undefined) {
+    const otherDir = await mkdtemp(join(tmpdir(), "landrop-test-"));
+    const invites: { name: string; url: string }[] = [];
+    const other = await buildApp({
+      dataDir: otherDir,
+      isHost: () => false,
+      onInvite:
+        answer === undefined
+          ? undefined
+          : async (from) => {
+              invites.push(from);
+              if (answer) await join_("Other Mac");
+              return answer;
+            },
+    });
+    await other.listen({ host: "127.0.0.1", port: 0 });
+    const url = `http://127.0.0.1:${(other.server.address() as { port: number }).port}`;
+    return { url, invites, close: async () => (await other.close(), await rm(otherDir, { recursive: true, force: true })) };
+  }
+  const invite = (url: string) =>
+    fetch(base + routes.invite, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url }) });
+
+  // The point of Join: the other computer ends up as a device here, so this host can open its chat.
+  it("answers with the device the other computer became once its user accepts", async () => {
+    await app.close();
+    await start(() => true);
+    const other = await otherLanDrop(true);
+    try {
+      const res = await invite(other.url);
+      expect(res.status).toBe(200);
+      const { deviceId } = (await res.json()) as { deviceId: string };
+      const me = await join_("This Mac");
+      expect(me.welcome.online.find((d) => d.id === deviceId)?.name).toBe("Other Mac");
+      // They're sent back to the address the request came from, never one the request names.
+      expect(other.invites).toEqual([{ name: hostname(), url: base }]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("says so when the other computer's user declines", async () => {
+    await app.close();
+    await start(() => true);
+    const other = await otherLanDrop(false);
+    try {
+      const res = await invite(other.url);
+      expect(res.status).toBe(403);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("can't be started by a guest, so a phone can't pull computers in", async () => {
+    await app.close();
+    await start(() => false);
+    const other = await otherLanDrop(true);
+    try {
+      expect((await invite(other.url)).status).toBe(403);
+      expect(other.invites).toEqual([]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("is refused by a LANDrop with nobody to ask, such as the terminal server", async () => {
+    await app.close();
+    await start(() => true);
+    const other = await otherLanDrop(undefined);
+    try {
+      expect((await invite(other.url)).status).toBe(502);
+    } finally {
+      await other.close();
+    }
+  });
+});
+
+describe("when the history folder gets in the way", () => {
+  // The crash this guards against: a write after the folder became unusable threw out of a socket handler.
+  it("keeps working after its folder is deleted, starting it afresh and telling the host app", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "landrop-gone-"));
+    const problems: string[] = [];
+    try {
+      const store = await ChatStore.open(dir, () => {}, (p) => problems.push(p.kind));
+      store.authenticateDevice("a".repeat(32), "secret", "Phone");
+      await rm(dir, { recursive: true, force: true });
+
+      expect(store.authenticateDevice("b".repeat(32), "secret", "Laptop")).toBe(true);
+      expect(store.directory().map((d) => d.name)).toEqual(["Laptop"]);
+      expect(existsSync(join(dir, "landrop.db"))).toBe(true);
+      expect(problems).toEqual(["lost"]);
+      store.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers with an error the user can act on while the folder can't be written, and recovers once it can", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "landrop-locked-"));
+    const problems: string[] = [];
+    try {
+      const store = await ChatStore.open(dir, () => {}, (p) => problems.push(p.kind));
+      await chmod(dir, 0o555);
+      expect(() => store.authenticateDevice("a".repeat(32), "secret", "Phone")).toThrow(/can't save on this computer/);
+      expect(problems).toEqual(["unreachable"]);
+
+      await chmod(dir, 0o755);
+      expect(store.authenticateDevice("a".repeat(32), "secret", "Phone")).toBe(true);
+      store.close();
+    } finally {
+      await chmod(dir, 0o755).catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

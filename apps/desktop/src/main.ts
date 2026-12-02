@@ -1,13 +1,14 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir, release, tmpdir } from "node:os";
 import { join } from "node:path";
-import { joinUrls } from "@landrop/lan-server/app";
+import { joinUrls, type StorageProblem } from "@landrop/lan-server/app";
 import { startHost } from "@landrop/lan-server/host";
 import { isAllowedOrigin } from "@landrop/lan-server/origin";
 import { DEFAULT_LAN_PORT, routes } from "@landrop/protocol";
-import { BrowserWindow, Menu, Notification, Tray, app, nativeImage, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell, ShareMenu, type MenuItemConstructorOptions } from "electron";
+import { BrowserWindow, WebContentsView, Menu, Notification, Tray, app, nativeImage, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell, ShareMenu, type MenuItemConstructorOptions } from "electron";
 import QRCode from "qrcode";
 import { describeMessage, isNewer, releaseFrom, type Release } from "./notices";
 import { sendFeedback, sendUsagePing, type UsagePing } from "./usage";
@@ -36,6 +37,8 @@ const FEEDBACK_API = process.env.LANDROP_FEEDBACK_URL ?? `${WEBSITE}/api/feedbac
 // Overridable so the update flow can be tried against a local stand-in for GitHub.
 // Overridable so the ping can be tried against a local stand-in; a development build never pings otherwise.
 const USAGE_URL = process.env.LANDROP_USAGE_URL ?? `${WEBSITE}/api/ping`;
+// Overridable so crash reports can be tried against a local stand-in; a development build never sends them otherwise.
+const CRASH_URL = process.env.LANDROP_CRASH_URL ?? `${WEBSITE}/api/crash`;
 const RELEASES_URL = process.env.LANDROP_RELEASES_URL ?? `https://api.github.com/repos/${REPO}/releases/latest`;
 
 /** How often a running LANDrop looks for a newer release. */
@@ -75,6 +78,8 @@ let downloadAbort: AbortController | undefined;
 let tray: Tray | undefined;
 let qrWindow: BrowserWindow | undefined;
 let chatWindow: BrowserWindow | undefined;
+/** Another computer's LANDrop, shown inside the chat window under a bar that leads back. */
+let guest: { page: WebContentsView; bar: WebContentsView } | undefined;
 let awakeBlocker: number | undefined;
 
 // Settings and the chat window's storage live in "Application Support/LANDrop", not under the package's name.
@@ -85,6 +90,26 @@ app.setPath("userData", join(app.getPath("appData"), app.isPackaged ? "LANDrop" 
 
 // Windows shows toasts under this name; without it they appear as "electron.app.LANDrop".
 if (process.platform === "win32") app.setAppUserModelId("app.landrop.desktop");
+
+// Every crash is reported (while usage sharing is on), so it can be fixed without anyone writing in.
+process.on("uncaughtException", (err) => {
+  console.error(err);
+  void reportCrash("main", err);
+  void explainProblem("main", err, {
+    message: "LANDrop hit a problem",
+    detail: `${err.message}\n\nLANDrop keeps running. If something stops working, quit LANDrop and open it again.`,
+  });
+});
+process.on("unhandledRejection", (reason) => {
+  console.error(reason);
+  void reportCrash("main", reason);
+});
+app.on("render-process-gone", (_event, _contents, details) => {
+  if (details.reason !== "clean-exit") void reportCrash("renderer", new Error(`A window's page stopped: ${details.reason} (exit code ${details.exitCode})`), details.reason);
+});
+app.on("child-process-gone", (_event, details) => {
+  if (details.reason !== "clean-exit") void reportCrash("process", new Error(`${details.name ?? details.type} stopped: ${details.reason} (exit code ${details.exitCode})`), details.reason);
+});
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -110,6 +135,28 @@ async function start() {
       port: PORT,
       webDir: existsSync(join(WEB_DIR, "index.html")) ? WEB_DIR : undefined,
       onMessage: notifyMessage,
+      onStorageProblem: (problem) => {
+        const error = new Error(`History file ${problem.kind}: ${problem.error}`);
+        void reportCrash("storage", error, problem.kind);
+        void explainProblem("storage", error, storageProblemText(problem));
+      },
+      // Another Mac or PC pressed Join on this one: with the user's yes, open its LANDrop so this computer appears in its chats.
+      onInvite: async ({ name, url }) => {
+        void app.dock?.show();
+        app.focus({ steal: true });
+        const { response } = await dialog.showMessageBox({
+          type: "question",
+          message: `${name} wants to connect`,
+          detail: `Accept to join their LANDrop (${new URL(url).host}). You'll appear in their chats and can message each other.`,
+          buttons: ["Accept", "Decline"],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        if (BrowserWindow.getAllWindows().length === 0) app.dock?.hide();
+        if (response !== 0) return false;
+        openOtherLanDrop(url);
+        return true;
+      },
       onFeedback: async (feedback) => {
         if (!app.isPackaged && !process.env.LANDROP_FEEDBACK_URL) return false;
         return sendFeedback(FEEDBACK_API, {
@@ -174,6 +221,9 @@ async function start() {
     settings.lastRunVersion = app.getVersion();
     saveSettings();
   }
+  ipcMain.handle("guest:leave", (event) => {
+    if (event.sender === guest?.bar.webContents) closeGuest();
+  });
   ipcMain.handle("qr:save", async (event) => {
     if (!qrWindow || event.sender !== qrWindow.webContents || !joinUrls(PORT)[0]) return;
     const { filePath } = await dialog.showSaveDialog(qrWindow, {
@@ -418,6 +468,106 @@ function mockUpdate(step: 0 | 1) {
 }
 
 /** Sends today's anonymous usage ping, unless it's turned off or this is a development build. */
+/** Crashes already sent this run: a crash that repeats in a loop is reported once. */
+const reportedCrashes = new Set<string>();
+
+/** Sends what failed and on which computer to the developer's website, unless usage sharing is off or this is a development build. */
+type CrashKind = "main" | "renderer" | "process" | "storage";
+
+/**
+ * Sends what failed and on which computer to the developer's website; resolves whether it was accepted. On its own
+ * it reports each crash once a run, and only while usage sharing is on. `asked` is the user pressing Report: that
+ * always sends, however often. A development build sends nothing unless LANDROP_CRASH_URL is set.
+ */
+async function reportCrash(kind: CrashKind, error: unknown, reason?: string, asked = false): Promise<boolean> {
+  if (!app.isPackaged && !process.env.LANDROP_CRASH_URL) return false;
+  if (!asked && !settings.usage) return false;
+  const err = error instanceof Error ? error : new Error(String(error));
+  // Paths under the home folder would carry the user's account name.
+  const scrub = (text: string) => text.split(homedir()).join("~");
+  const key = `${kind}:${err.message}:${err.stack?.split("\n")[1] ?? ""}`;
+  if (!asked && reportedCrashes.has(key)) return false;
+  reportedCrashes.add(key);
+  if (!settings.installId) {
+    settings.installId = randomUUID();
+    saveSettings();
+  }
+  return sendFeedback(CRASH_URL, {
+    kind,
+    asked,
+    message: scrub(err.message || err.name),
+    stack: err.stack && scrub(err.stack),
+    reason,
+    version: app.getVersion(),
+    os: process.platform,
+    system: app.isReady() ? systemLine() : undefined,
+    model: machineModel(),
+    uptime: process.uptime(),
+    install: settings.installId,
+  });
+}
+
+/** Problems whose popup was shown lately, by kind: one that repeats doesn't bury the user in popups. */
+const problemShownAt = new Map<string, number>();
+const PROBLEM_QUIET_MS = 5 * 60 * 1000;
+
+/**
+ * Tells the user what went wrong and what to do, with a button to report it, for when it keeps happening.
+ * The same kind of problem shows again only after a quiet spell.
+ */
+async function explainProblem(kind: CrashKind, error: unknown, text: { message: string; detail: string }) {
+  const key = `${kind}:${text.message}`;
+  if (Date.now() - (problemShownAt.get(key) ?? 0) < PROBLEM_QUIET_MS) return;
+  problemShownAt.set(key, Date.now());
+  if (!app.isReady()) return dialog.showErrorBox(text.message, text.detail);
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    message: text.message,
+    detail: text.detail,
+    buttons: ["OK", "Report This Problem"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response !== 1) return;
+  const sent = await reportCrash(kind, error, undefined, true);
+  await dialog.showMessageBox({
+    type: sent ? "info" : "warning",
+    message: sent ? "Thanks, it's been reported" : "Couldn't send the report",
+    detail: sent ? "The details went to LANDrop's developer, so it can be fixed." : "Check this computer's internet connection, then try Report again next time it happens.",
+  });
+}
+
+/** What the user is told when LANDrop's history folder gets in the way. */
+function storageProblemText(problem: StorageProblem): { message: string; detail: string } {
+  const folder = problem.folder.split(homedir()).join("~");
+  if (problem.kind === "full") {
+    return {
+      message: "This " + COMPUTER + "'s disk is full",
+      detail: `LANDrop couldn't save the latest message or file because there's no free space left. Everything saved before is safe.\n\nWhat to do: free up some space, for example by emptying the Trash or removing large downloads, then send again.`,
+    };
+  }
+  if (problem.kind === "lost") {
+    return {
+      message: "LANDrop's history folder was removed",
+      detail: `The folder that keeps this network's chats and files (${folder}) was deleted or moved while LANDrop was running, so LANDrop started a new one. New chats are saved as usual.\n\nWhat to do: if you moved it yourself, quit LANDrop, put the folder back, then open LANDrop again.`,
+    };
+  }
+  return {
+    message: "LANDrop can't save right now",
+    detail: `Something on this ${COMPUTER} is keeping LANDrop out of its history folder (${folder}). This can happen for a moment after waking from sleep, or when a cleanup, sync or security app is working on that folder.\n\nWhat to do: try again in a moment. If it keeps happening, quit LANDrop and open it again, and make sure no app is cleaning or syncing the .landrop folder in your home folder.`,
+  };
+}
+
+/** The computer's model, for example "MacBookPro18,3"; unknown elsewhere. */
+function machineModel(): string | undefined {
+  if (!MAC) return undefined;
+  try {
+    return execFileSync("sysctl", ["-n", "hw.model"], { encoding: "utf8", timeout: 2000 }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** This computer as shown to the person sending feedback, for example "macOS 15.2 (Apple silicon)". */
 function systemLine(): string {
   const name = MAC ? "macOS" : process.platform === "win32" ? "Windows" : "Linux";
@@ -598,11 +748,11 @@ async function showQr() {
 }
 
 /**
- * Another computer's LANDrop on this Wi-Fi (Devices → Join) opens in a window of its own; links to
+ * Another computer's LANDrop on this Wi-Fi (Devices → Join) opens inside the chat window; links to
  * other sites open in the browser, not inside LANDrop.
  */
-function openLinks(window: BrowserWindow) {
-  window.webContents.setWindowOpenHandler(({ url }) => {
+function openLinks(contents: Electron.WebContents) {
+  contents.setWindowOpenHandler(({ url }) => {
     if (isLanDropAddress(url)) openOtherLanDrop(url);
     else if (/^https?:/.test(url) || url.startsWith(LOCAL_NETWORK_SETTINGS)) void shell.openExternal(url);
     return { action: "deny" };
@@ -610,13 +760,13 @@ function openLinks(window: BrowserWindow) {
   // Nor may a page take the window itself anywhere but its own LANDrop: a public site would look like
   // LANDrop, and another computer's page must never inherit this window's preload.
   const stayHome = (event: { preventDefault(): void }, url: string) => {
-    if (sameOrigin(url, window.webContents.getURL())) return;
+    if (sameOrigin(url, contents.getURL())) return;
     event.preventDefault();
     if (isLanDropAddress(url)) openOtherLanDrop(url);
     else if (/^https?:/.test(url)) void shell.openExternal(url);
   };
-  window.webContents.on("will-navigate", (event) => stayHome(event, event.url));
-  window.webContents.on("will-redirect", (event) => stayHome(event, event.url));
+  contents.on("will-navigate", (event) => stayHome(event, event.url));
+  contents.on("will-redirect", (event) => stayHome(event, event.url));
 }
 
 /** System Settings → Privacy & Security → Local Network, which the Devices tab links to when access is off. */
@@ -640,12 +790,62 @@ function isLanDropAddress(url: string): boolean {
   }
 }
 
-/** Someone else's LANDrop is a guest page, as on a phone: no preload, so it can't reach this app. */
+/** Height of the bar above another computer's LANDrop. */
+const GUEST_BAR = 36;
+
+/**
+ * Someone else's LANDrop is a guest page, as on a phone: no preload, so it can't reach this app. It
+ * covers the chat window, one at a time, under a bar back to this computer's own LANDrop.
+ */
 function openOtherLanDrop(url: string) {
-  const window = new BrowserWindow({ width: 1100, height: 760, title: "LANDrop" });
-  trackWindow(window);
-  openLinks(window);
-  void window.loadURL(url);
+  openChat();
+  const window = chatWindow!;
+  if (!guest) {
+    const page = new WebContentsView();
+    // The bar is LANDrop's own page, so it gets the preload for its one button.
+    const bar = new WebContentsView({ webPreferences: { preload: join(__dirname, "preload.cjs") } });
+    openLinks(page.webContents);
+    window.contentView.addChildView(page);
+    window.contentView.addChildView(bar);
+    guest = { page, bar };
+    layoutGuest();
+  }
+  const host = new URL(url).host;
+  void guest.bar.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(guestBarPage(host))}`);
+  void guest.page.webContents.loadURL(url);
+}
+
+function layoutGuest() {
+  if (!guest || !chatWindow) return;
+  const { width, height } = chatWindow.getContentBounds();
+  guest.bar.setBounds({ x: 0, y: 0, width, height: GUEST_BAR });
+  guest.page.setBounds({ x: 0, y: GUEST_BAR, width, height: Math.max(0, height - GUEST_BAR) });
+}
+
+/** Back to this computer's own LANDrop. */
+function closeGuest() {
+  if (!guest) return;
+  for (const view of [guest.page, guest.bar]) {
+    chatWindow?.contentView.removeChildView(view);
+    view.webContents.close();
+  }
+  guest = undefined;
+}
+
+/** The bar over another computer's LANDrop. The host is an IPv4 address and port, so it needs no escaping. */
+function guestBarPage(host: string): string {
+  return `<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; height: ${GUEST_BAR}px; display: flex; align-items: center; gap: 10px; padding: 0 12px; font: 13px -apple-system, system-ui, sans-serif; background: color-mix(in srgb, CanvasText 6%, Canvas); color: CanvasText; user-select: none; }
+  button { font: inherit; padding: 4px 10px; border: 0; border-radius: 6px; background: color-mix(in srgb, CanvasText 10%, transparent); color: CanvasText; }
+  button:active { opacity: .7; }
+  span { opacity: .7; }
+</style></head><body>
+  <button onclick="window.landrop.leaveOther()">← This ${COMPUTER}'s LANDrop</button>
+  <span>Viewing LANDrop on ${host}</span>
+</body></html>`;
 }
 
 function openChat() {
@@ -655,9 +855,13 @@ function openChat() {
     return;
   }
   chatWindow = new BrowserWindow({ width: 1100, height: 760, title: "LANDrop", webPreferences: { preload: join(__dirname, "preload.cjs") } });
-  chatWindow.on("closed", () => (chatWindow = undefined));
+  chatWindow.on("closed", () => {
+    closeGuest();
+    chatWindow = undefined;
+  });
+  chatWindow.on("resize", layoutGuest);
   trackWindow(chatWindow);
-  openLinks(chatWindow);
+  openLinks(chatWindow.webContents);
   void chatWindow.loadURL(`http://localhost:${PORT}/`);
   app.focus({ steal: true });
 }

@@ -25,6 +25,8 @@ import {
   UpdateChatMetaRequestSchema,
   MergeDevicesRequestSchema,
   RenameNetworkDeviceRequestSchema,
+  InviteRequestSchema,
+  IncomingInviteSchema,
   FeedbackRequestSchema,
   type Feedback,
   UpdateGroupRequestSchema,
@@ -37,7 +39,8 @@ import {
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
-import { ChatStore, HttpError, platformOf, type GuestPlatform } from "./chat.js";
+import { ChatStore, HttpError, platformOf, type GuestPlatform, type StorageProblem } from "./chat.js";
+export type { StorageProblem } from "./chat.js";
 import { LiveFiles, type TabKey } from "./live.js";
 import { hardwareAddressOf, inSubnet, neighboursReadable as hostNeighboursReadable, routerAddress, scanNetwork as scanHostNetwork, type ScannedDevice } from "./network.js";
 import { FolderIndex } from "./folder.js";
@@ -73,6 +76,13 @@ export interface AppOptions {
    * the feedback route answers that it is not available.
    */
   onFeedback?: (feedback: Feedback & { platform: string }) => Promise<boolean>;
+  /**
+   * Another LANDrop on the Wi-Fi asks this computer to join it (its Devices → Join). Resolves true once the
+   * user accepts and the app has opened `url`. Without it (tests, the terminal server) invites are refused.
+   */
+  onInvite?: (from: { name: string; url: string }) => Promise<boolean>;
+  /** The history file couldn't be saved to (disk full, access refused) or had vanished; the host app tells its user. */
+  onStorageProblem?: (problem: StorageProblem) => void;
 }
 
 interface Session {
@@ -110,6 +120,8 @@ export async function buildApp({
   machineOf = async (address) => (isHost(address) ? "host" : hardwareAddressOf(address)),
   onMessage,
   onFeedback,
+  onInvite,
+  onStorageProblem,
 }: AppOptions) {
   const app = Fastify({
     // Shutdown must not wait on a client that never finishes reading a response (e.g. a sleeping phone).
@@ -151,7 +163,7 @@ export async function buildApp({
     );
   });
 
-  const store = await ChatStore.open(dataDir, broadcast);
+  const store = await ChatStore.open(dataDir, broadcast, onStorageProblem);
   const sendToTab = (tab: TabKey, event: ServerEvent) => {
     for (const [socket, session] of sessions) {
       if (session.tab !== tab || socket.readyState !== socket.OPEN) continue;
@@ -224,6 +236,67 @@ export async function buildApp({
 
   app.get(routes.health, async () => ({ ok: true, protocolVersion: PROTOCOL_VERSION, host: hostname() }));
 
+  // ---------- Joining another LANDrop ----------
+
+  /** How long the other computer's user has to answer, and then to connect. */
+  const INVITE_ANSWER_MS = 90_000;
+  const INVITE_CONNECT_MS = 30_000;
+  let inviteShowing = false;
+
+  // This computer's user pressed Join on another LANDrop: ask it to come here, and say which device it became.
+  app.post(routes.invite, async (request) => {
+    if (!isHost(request.socket.remoteAddress)) throw new HttpError(403, "Only this computer's own LANDrop can invite");
+    const { url } = parse(InviteRequestSchema, request.body);
+    let target: URL;
+    try {
+      target = new URL(url);
+    } catch {
+      throw new HttpError(400, "That isn't a LANDrop address");
+    }
+    if (target.protocol !== "http:" || !isAllowedOrigin(target.origin)) throw new HttpError(400, "That isn't a LANDrop address on this Wi-Fi");
+    const port = (app.server.address() as { port: number }).port;
+    let accepted: boolean;
+    try {
+      const res = await fetch(target.origin + routes.inviteIncoming, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ port, name: hostname() }),
+        signal: AbortSignal.timeout(INVITE_ANSWER_MS),
+      });
+      if (res.status === 409) throw new HttpError(409, "That computer is already answering another request. Try again in a moment.");
+      if (!res.ok) throw new HttpError(502, "That LANDrop can't accept requests. Updating it to the latest version fixes this.");
+      accepted = ((await res.json()) as { accepted?: unknown }).accepted === true;
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw new HttpError(504, "No answer from that computer. Check LANDrop is open there and try again.");
+    }
+    if (!accepted) throw new HttpError(403, "They declined.");
+    // They open this LANDrop in their app; it connects from their address.
+    const deadline = Date.now() + INVITE_CONNECT_MS;
+    while (Date.now() < deadline) {
+      const joined = [...sessions.values()].find((s) => s.address === target.hostname);
+      if (joined) return { deviceId: joined.device.id };
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    throw new HttpError(504, "They accepted, but their computer didn't connect. Try Join again.");
+  });
+
+  // Another LANDrop asks this computer's user to join it; only the desktop app can ask them.
+  app.post(routes.inviteIncoming, async (request, reply) => {
+    if (!onInvite) throw new HttpError(404, "This LANDrop can't accept requests");
+    const { port, name } = parse(IncomingInviteSchema, request.body);
+    // The address is where the request came from, never one it names, so nobody can send this computer elsewhere.
+    const url = `http://${normalizeAddress(request.socket.remoteAddress)}:${port}`;
+    if (isHost(request.socket.remoteAddress) || !isAllowedOrigin(url)) throw new HttpError(400, "Not a computer on this Wi-Fi");
+    if (inviteShowing) return reply.code(409).send({ message: "Already answering a request" });
+    inviteShowing = true;
+    try {
+      return { accepted: await onInvite({ name, url }) };
+    } finally {
+      inviteShowing = false;
+    }
+  });
+
   // Read on each request: the host may have changed networks since it started.
   app.get(routes.join, async () => ({ urls: joinUrls((app.server.address() as { port: number }).port) }));
   // Only this computer's own app may ask; guests' browsers get nothing.
@@ -292,7 +365,7 @@ export async function buildApp({
 
     const reply = (event: ServerEvent) => socket.send(JSON.stringify(event));
 
-    socket.on("message", (raw) => {
+    const onMessage = (raw: { toString(): string }) => {
       let json: unknown;
       try {
         json = JSON.parse(raw.toString());
@@ -365,6 +438,16 @@ export async function buildApp({
         for (const s of sessions.values()) if (s.device.id === session.device.id) s.device.name = message.name;
         broadcast({ type: "presence:update", online: online() });
       }
+    };
+    // A failing database call must cost this socket, not the whole app: thrown here, it would be uncaught.
+    socket.on("message", (raw) => {
+      try {
+        onMessage(raw);
+      } catch (err) {
+        app.log.error(err, "handling a socket message failed");
+        reply({ type: "error", message: err instanceof HttpError ? err.message : "LANDrop couldn't do that. Try again." });
+        socket.close(1011, "Server error");
+      }
     });
 
     socket.on("close", () => {
@@ -374,7 +457,11 @@ export async function buildApp({
       sessionByToken.delete(session.token);
       const { id } = session.device;
       if (!shuttingDown && ![...sessions.values()].some((s) => s.device.id === id)) {
-        store.touch(id);
+        try {
+          store.touch(id);
+        } catch (err) {
+          app.log.error(err, "recording when a device left failed");
+        }
         store.failUploadsFrom(id).catch((err) => app.log.error(err, "failing uploads failed"));
       }
       if (!shuttingDown) live.tabDisconnected(session.tab);

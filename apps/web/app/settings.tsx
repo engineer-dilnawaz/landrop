@@ -6,6 +6,7 @@ import {
   FEEDBACK_FREQUENCIES,
   FEEDBACK_KINDS,
   FEEDBACK_TAGS,
+  MAX_ATTACHMENT_BYTES,
   MAX_DEVICE_NAME_LENGTH,
   MAX_FEEDBACK_LENGTH,
   type FeedbackArea,
@@ -19,7 +20,7 @@ import { useInstallApp } from "./install-app";
 import { CropSheet } from "./crop-sheet";
 import { deviceDetails, deviceLines } from "./device-details";
 import { AVATARS, AvatarArt, avatarPicture,  type AvatarId } from "./avatars";
-import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, ICON_BUTTON, ImageIcon, InstallIcon, NewChatIcon, PeopleIcon, Segmented, Sheet, SunIcon, TickIcon, UserIcon } from "./ui";
+import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, formatBytes, ICON_BUTTON, ImageIcon, InstallIcon, NewChatIcon, PeopleIcon, Segmented, Sheet, SunIcon, TickIcon, UserIcon } from "./ui";
 
 export type Theme = "system" | "light" | "dark";
 
@@ -770,6 +771,39 @@ const WALLPAPERS: [LookValue<"wall">, string][] = [
 ];
 
 /** WhatsApp's chat settings: how bubbles and the chat background look, with a preview. */
+const UPLOAD_KEY = "landrop.uploadUnderCap";
+
+/**
+ * On (the default), files under the upload cap are copied to the host and stay after this device
+ * leaves; bigger ones stream live. Off, everything streams live from this device. Kept per device.
+ */
+export function uploadsUnderCap(): boolean {
+  try {
+    return localStorage.getItem(UPLOAD_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function SendingSetting() {
+  const [on, setOn] = useState(uploadsUnderCap);
+  return (
+    <SwitchRow
+      label={`Upload files under ${formatBytes(MAX_ATTACHMENT_BYTES)}`}
+      hint={
+        on
+          ? `They're copied to the host and stay after you leave. Bigger files stream live from this device.`
+          : "Everything streams live from this device: it opens at once, and leaves the chat when this device goes offline."
+      }
+      checked={on}
+      onChange={(next) => {
+        save(UPLOAD_KEY, next ? "on" : "off");
+        setOn(next);
+      }}
+    />
+  );
+}
+
 function ChatLooks() {
   const [accent, setAccent] = useLook("accent");
   const [text, setText] = useLook("text");
@@ -779,6 +813,7 @@ function ChatLooks() {
       <h3 id="chats-title" className="sr-only">
         Chats
       </h3>
+      <SendingSetting />
 
       {/* The real bubble and wallpaper styles, so the preview is exactly what chats will look like. */}
       <div aria-hidden className="wallpaper mt-3 flex flex-col gap-1 overflow-hidden rounded-xl px-4 py-4">

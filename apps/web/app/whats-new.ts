@@ -9,6 +9,26 @@ export interface Feature {
 /** What each release added, newest first. Add an entry here when a release ships something people will notice. */
 export const RELEASES: { version: string; features: Feature[] }[] = [
   {
+    version: "0.2.12",
+    features: [
+      {
+        title: "Join brings them to you",
+        description: "Joining another computer now asks it to join your LANDrop. Once they accept, they appear in your chats, and you never leave your own screen.",
+        tryIt: "Open Devices, find the computer under Other LANDrop computers and press Join.",
+      },
+      {
+        title: "Stream everything",
+        description: "Choose whether small files are copied to this computer or every file streams live from yours. Streamed files open at once and leave the chat when you go offline.",
+        tryIt: "Open Settings → Chats and turn off Upload files under the size limit.",
+      },
+      {
+        title: "Problems explained, not crashes",
+        description: "If the disk fills up or something blocks LANDrop's history folder, LANDrop keeps running and tells you what to do. If it keeps happening, report it in one click.",
+        tryIt: "Nothing to do. If a problem ever appears, press Report This Problem.",
+      },
+    ],
+  },
+  {
     version: "0.2.11",
     features: [
       {

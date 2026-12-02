@@ -24,13 +24,14 @@ import {
   type MessageInfo,
   type MergeDevicesRequest,
   type RenameNetworkDeviceRequest,
+  type InviteRequest,
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
 import { ChatList, type ChatKind, type ChatSummary } from "./chat-list";
 import { ChatView, type OpenChat } from "./chat-view";
 import { guessDeviceName } from "./device-name";
-import { DevicePicker, type PickableDevice } from "./device-picker";
+import { DevicePicker, JoinLinkPane, type PickableDevice } from "./device-picker";
 import { GroupInfoSheet, GroupMembersSheet, type Contact } from "./group-sheets";
 import { JoinDialog } from "./join-dialog";
 import {
@@ -53,7 +54,7 @@ import { DEFAULT_LOUNGE_NAME } from "./lounge";
 import { RenameChatSheet } from "./rename-chat";
 import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet } from "./selection";
-import { Settings, SettingsDetail, type SettingsPage } from "./settings";
+import { Settings, SettingsDetail, uploadsUnderCap, type SettingsPage } from "./settings";
 import { Sidebar } from "./sidebar";
 import {
   AvatarPhotos,
@@ -332,11 +333,16 @@ export default function LanDrop() {
   /** The settings page open on the right; none on a phone until one is tapped (computers show Profile). */
   const [settingsPage, setSettingsPage] = useState<SettingsPage>();
   /** Switching panel always lands on the settings list, never on a page left open earlier. */
+  /** The join-with-a-link form, shown in the pane beside the Devices list. */
+  const [joiningLink, setJoiningLink] = useState(false);
   const goTo = (next: Panel) => {
     setSettingsPage(undefined);
+    // Leaving the Devices tab closes the form, so it doesn't come back unasked.
+    setJoiningLink(false);
     setPanel(next);
   };
   const picking = panel === "devices";
+  const showJoinLink = picking && joiningLink;
   /** The picker's "Not on LANDrop" list; undefined while a scan runs. */
   const [networkDevices, setNetworkDevices] = useState<NetworkDevice[]>();
   /** The host's system won't let it see the Wi-Fi's devices (macOS Local Network access is off). */
@@ -651,7 +657,8 @@ export default function LanDrop() {
         // Over the cap, the file isn't uploaded: it stays on this device and is streamed to whoever opens it.
         // Folders have a higher cap, and their sender serves them while they upload, so they open at once.
         const folder = file instanceof FolderArchive ? file : undefined;
-        const live = file.size > (folder ? MAX_FOLDER_UPLOAD_BYTES : MAX_ATTACHMENT_BYTES);
+        // With uploads turned off in Settings, every file streams from here: it opens at once and leaves when this device does.
+        const live = !uploadsUnderCap() || file.size > (folder ? MAX_FOLDER_UPLOAD_BYTES : MAX_ATTACHMENT_BYTES);
         const request = { chatId, replyToId, attachment: { name: file.name, size: file.size, mimeType: file.type || "application/octet-stream", live } };
         // A folder's list of files can be huge, so it's written out without freezing the page.
         const announcement = folder
@@ -813,6 +820,26 @@ export default function LanDrop() {
         };
       })
     : [];
+  /** A computer that accepted Join from here: its chat opens, and so joins the list, once its device shows up. */
+  const [joinedDevice, setJoinedDevice] = useState<string>();
+  const joinedPerson = joinedDevice ? people.find((p) => p.deviceIds.includes(joinedDevice)) : undefined;
+  useEffect(() => {
+    if (!joinedPerson) return;
+    // The joined computer's device arrives over the socket; only then can its chat open.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setJoinedDevice(undefined);
+    goTo("chats");
+    openChat(joinedPerson.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per joined person
+  }, [joinedPerson?.id]);
+  async function joinLanDrop(url: string) {
+    try {
+      const { deviceId } = await api<{ deviceId: string }>(routes.invite, "POST", { url } satisfies InviteRequest);
+      setJoinedDevice(deviceId);
+    } catch (err) {
+      dispatch({ type: "notice", notice: `Couldn't join: ${(err as Error).message}` });
+    }
+  }
 
   // ---------- Open chat ----------
 
@@ -1041,7 +1068,7 @@ export default function LanDrop() {
           onPanel={goTo}
           onInvite={() => setInviting(true)}
         />
-        <Sidebar hidden={panel === "settings" ? !!settingsPage : !!activeChat}>
+        <Sidebar hidden={panel === "settings" ? !!settingsPage : showJoinLink || !!activeChat}>
           {panel === "devices" ? (
             <DevicePicker
               devices={pickableDevices}
@@ -1075,6 +1102,8 @@ export default function LanDrop() {
                 goTo("chats");
                 openChat(id);
               }}
+              onJoinLanDrop={state.isHost ? joinLanDrop : undefined}
+              onJoinWithLink={() => setJoiningLink(true)}
               onInvite={() => setInviting(true)}
               onRescan={() => {
                 setNetworkDevices(undefined);
@@ -1103,8 +1132,10 @@ export default function LanDrop() {
           )}
           <BottomTabs panel={panel} unread={totalUnread} onPanel={goTo} />
         </Sidebar>
-        <section className={`${panel === "settings" ? (settingsPage ? "flex" : "hidden md:flex") : activeChat ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col`}>
-          {panel === "settings" ? (
+        <section className={`${panel === "settings" ? (settingsPage ? "flex" : "hidden md:flex") : showJoinLink || activeChat ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col`}>
+          {showJoinLink ? (
+            <JoinLinkPane onClose={() => setJoiningLink(false)} />
+          ) : panel === "settings" ? (
             <SettingsDetail
               page={settingsPage ?? "profile"}
               selfName={selfName}

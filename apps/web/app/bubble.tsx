@@ -302,6 +302,11 @@ export function Bubble({
                   <PlayIcon size={30} />
                 </span>
               </span>
+              {a.status === "live" && (
+                <span className={`${BADGE} left-2 top-2`} title={own ? "Streamed from this device; keep LANDrop open" : "Streamed from the sender; gone when they go offline"}>
+                  {own ? "Live from this device" : "Live · while sender is online"}
+                </span>
+              )}
               {videoLength !== undefined && (
                 <span className={`${BADGE} bottom-1.5 left-2 flex items-center gap-1`}>
                   <VideoIcon />

@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -25,6 +25,122 @@ import {
   type ServerEvent,
   type UpdateChatMetaRequest,
 } from "@landrop/protocol";
+
+/** Brings a database up to the current schema: a new one, an older version's, or one recreated after its folder vanished. */
+function setUpSchema(db: DatabaseSync): void {
+  db.exec(SCHEMA);
+  const existing = new Set((db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name));
+  for (const column of ADDED_COLUMNS) {
+    if (!existing.has(column.split(" ")[0])) db.exec(`ALTER TABLE messages ADD COLUMN ${column}`);
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat_id, created_at)");
+  const deviceColumns = (db.prepare("PRAGMA table_info(devices)").all() as { name: string }[]).map((c) => c.name);
+  if (!deviceColumns.includes("machine")) db.exec("ALTER TABLE devices ADD COLUMN machine TEXT");
+  if (!deviceColumns.includes("avatar_at")) db.exec("ALTER TABLE devices ADD COLUMN avatar_at INTEGER");
+  if (!deviceColumns.includes("platform")) db.exec("ALTER TABLE devices ADD COLUMN platform TEXT");
+  if (!deviceColumns.includes("address")) db.exec("ALTER TABLE devices ADD COLUMN address TEXT");
+  if (!deviceColumns.includes("machine_merged")) db.exec("ALTER TABLE devices ADD COLUMN machine_merged INTEGER");
+  db.exec("CREATE TABLE IF NOT EXISTS network_names (key TEXT PRIMARY KEY, name TEXT NOT NULL)");
+}
+
+/** What went wrong with the database file, if it's something outside LANDrop that it can recover from. */
+function storageFailure(err: unknown): "full" | "unreachable" | undefined {
+  const code = (err as { code?: unknown; errcode?: unknown }).code === "ERR_SQLITE_ERROR" ? Number((err as { errcode: unknown }).errcode) & 0xff : undefined;
+  if (code === 13) return "full"; // SQLITE_FULL
+  // SQLITE_READONLY (the folder was deleted, moved or made read-only), SQLITE_IOERR, SQLITE_CANTOPEN (access refused, e.g. by macOS).
+  if (code === 8 || code === 10 || code === 14) return "unreachable";
+  return undefined;
+}
+
+/** Told to the host app, which explains it to its user. */
+export interface StorageProblem {
+  /** full: the disk has no room. unreachable: the file can't be opened (access refused). lost: the folder vanished and was started afresh. */
+  kind: "full" | "unreachable" | "lost";
+  folder: string;
+  error: string;
+}
+
+const describe = (err: unknown) => (err instanceof Error ? `${err.message} (${(err as { errcode?: unknown }).errcode ?? "no code"})` : String(err));
+
+const DISK_FULL = "This computer's disk is full. Free up some space, then try again.";
+
+/**
+ * The history database, kept usable when something outside LANDrop gets in its way: its folder deleted or
+ * moved, access refused for a moment (as after waking from sleep), or the disk filling up. A failed call
+ * recreates the folder, reopens the file and tries once more; if that fails too, the caller gets an error
+ * to show rather than the app crashing. A deleted folder comes back empty: its history is already gone.
+ */
+export class StoreDatabase {
+  private db: DatabaseSync;
+
+  constructor(
+    private readonly dataDir: string,
+    private readonly onProblem?: (problem: StorageProblem) => void,
+  ) {
+    this.db = this.connect();
+  }
+
+  private connect(): DatabaseSync {
+    for (const dir of ["files", "avatars"]) mkdirSync(join(this.dataDir, dir), { recursive: true });
+    const db = new DatabaseSync(join(this.dataDir, "landrop.db"));
+    try {
+      setUpSchema(db);
+    } catch (err) {
+      db.close();
+      throw err;
+    }
+    return db;
+  }
+
+  private attempt<T>(op: (db: DatabaseSync) => T): T {
+    try {
+      return op(this.db);
+    } catch (err) {
+      const failure = storageFailure(err);
+      if (failure === "full") return this.fail("full", err, DISK_FULL, 507);
+      if (!failure) throw err;
+      console.error("LANDrop's history file stopped working; reopening it:", err);
+      try {
+        this.db.close();
+      } catch {
+        // Already unusable.
+      }
+      const lost = !existsSync(join(this.dataDir, "landrop.db"));
+      try {
+        this.db = this.connect();
+        const result = op(this.db);
+        // Reopened as it was: nothing for anyone to do. A vanished file means its history went with it.
+        if (lost) this.onProblem?.({ kind: "lost", folder: this.dataDir, error: describe(err) });
+        return result;
+      } catch (again) {
+        console.error("Reopening LANDrop's history file failed:", again);
+        if (storageFailure(again) === "full") return this.fail("full", again, DISK_FULL, 507);
+        return this.fail("unreachable", again, "LANDrop can't save on this computer right now. Try again in a moment.", 503);
+      }
+    }
+  }
+
+  private fail(kind: StorageProblem["kind"], err: unknown, message: string, status: number): never {
+    this.onProblem?.({ kind, folder: this.dataDir, error: describe(err) });
+    throw new HttpError(status, message);
+  }
+
+  prepare(sql: string) {
+    return {
+      run: (...params: SQLInputValue[]) => this.attempt((db) => db.prepare(sql).run(...params)),
+      get: (...params: SQLInputValue[]) => this.attempt((db) => db.prepare(sql).get(...params)),
+      all: (...params: SQLInputValue[]) => this.attempt((db) => db.prepare(sql).all(...params)),
+    };
+  }
+
+  exec(sql: string): void {
+    this.attempt((db) => db.exec(sql));
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
 
 export class HttpError extends Error {
   constructor(
@@ -170,30 +286,15 @@ export class ChatStore {
   private lastTime = 0;
 
   private constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: StoreDatabase,
     private readonly filesDir: string,
     private readonly avatarsDir: string,
     private readonly broadcast: Broadcast,
   ) {}
 
-  static async open(dataDir: string, broadcast: Broadcast): Promise<ChatStore> {
+  static async open(dataDir: string, broadcast: Broadcast, onStorageProblem?: (problem: StorageProblem) => void): Promise<ChatStore> {
     const filesDir = join(dataDir, "files");
-    await mkdir(filesDir, { recursive: true });
-    const db = new DatabaseSync(join(dataDir, "landrop.db"));
-    db.exec(SCHEMA);
-    const existing = new Set((db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name));
-    for (const column of ADDED_COLUMNS) {
-      if (!existing.has(column.split(" ")[0])) db.exec(`ALTER TABLE messages ADD COLUMN ${column}`);
-    }
-    db.exec("CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat_id, created_at)");
-    const deviceColumns = (db.prepare("PRAGMA table_info(devices)").all() as { name: string }[]).map((c) => c.name);
-    if (!deviceColumns.includes("machine")) db.exec("ALTER TABLE devices ADD COLUMN machine TEXT");
-    if (!deviceColumns.includes("avatar_at")) db.exec("ALTER TABLE devices ADD COLUMN avatar_at INTEGER");
-    if (!deviceColumns.includes("platform")) db.exec("ALTER TABLE devices ADD COLUMN platform TEXT");
-    if (!deviceColumns.includes("address")) db.exec("ALTER TABLE devices ADD COLUMN address TEXT");
-    if (!deviceColumns.includes("machine_merged")) db.exec("ALTER TABLE devices ADD COLUMN machine_merged INTEGER");
-    db.exec("CREATE TABLE IF NOT EXISTS network_names (key TEXT PRIMARY KEY, name TEXT NOT NULL)");
-    await mkdir(join(dataDir, "avatars"), { recursive: true });
+    const db = new StoreDatabase(dataDir, onStorageProblem);
     const store = new ChatStore(db, filesDir, join(dataDir, "avatars"), broadcast);
     await store.failInterruptedUploads();
     // Live files exist only in their senders' tabs, which a restart has disconnected.

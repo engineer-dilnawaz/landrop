@@ -4,6 +4,8 @@ import { contextBridge, ipcRenderer } from "electron";
 contextBridge.exposeInMainWorld("landrop", {
   saveQr: (): Promise<void> => ipcRenderer.invoke("qr:save"),
   shareQr: (): Promise<void> => ipcRenderer.invoke("qr:share"),
+  /** The bar over another computer's LANDrop goes back to this one's. */
+  leaveOther: (): Promise<void> => ipcRenderer.invoke("guest:leave"),
   update: {
     get: (): Promise<unknown> => ipcRenderer.invoke("update:get"),
     install: (): Promise<void> => ipcRenderer.invoke("update:install"),

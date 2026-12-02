@@ -265,6 +265,22 @@
       }).join("");
     }
 
+    /* ---------- crashes ---------- */
+    var CRASH_KINDS = { main: "App crash", renderer: "Window crash", process: "Helper crash", storage: "Saving failed" };
+    function crashList(items) {
+      if (!items.length) return '<div class="empty"><strong>No crashes reported</strong>Crashes from the desktop app show up here, newest first.</div>';
+      return items.map(function (c) {
+        var where = [c.system, c.model].filter(Boolean).join(", ");
+        var foot = (where ? "<span>" + esc(where) + "</span>" : "") + (c.version ? "<span>LANDrop " + esc(c.version) + "</span>" : "") +
+          (c.install ? '<span title="Install id">Install ' + esc(c.install.slice(0, 8)) + "</span>" : "") +
+          (c.uptime !== undefined ? "<span>After " + esc(Math.round(c.uptime / 60)) + " min running</span>" : "") + (c.reason ? "<span>" + esc(c.reason) + "</span>" : "") + (c.asked ? '<span class="hot">Reported by the user</span>' : "");
+        return '<article class="fb"><div class="fb-top"><span class="kind problem">' + esc(CRASH_KINDS[c.kind] || c.kind) + '</span><span title="' + esc(new Date(c.at).toLocaleString()) + '">' + ago(c.at) + "</span></div>" +
+          '<p class="fb-msg">' + esc(c.message) + "</p>" +
+          (c.stack ? '<details><summary>Stack trace</summary><pre style="white-space:pre-wrap;font:12px ui-monospace,monospace;margin:8px 0 0">' + esc(c.stack) + "</pre></details>" : "") +
+          '<div class="fb-foot">' + foot + "</div></article>";
+      }).join("");
+    }
+
     /* ---------- page ---------- */
     function render(d) {
       if (!d.configured) { out.innerHTML = '<div class="empty"><strong>The store is not connected yet</strong>Add the Upstash Redis integration to the Vercel project.</div>'; reveal(); return; }
@@ -315,7 +331,10 @@
 
         '<section><h2>What people are saying</h2><p class="lede">Feedback sent from the app and the website. ' + fb.length + " so far, newest first.</p>" +
           '<div class="tools"><div class="seg" role="group" aria-label="Filter feedback">' + [["all", "All"], ["problem", "Problems"], ["idea", "Ideas"], ["other", "Other"]].map(function (k) { return '<button type="button" data-kind="' + k[0] + '" aria-pressed="' + (state.kind === k[0]) + '">' + k[1] + (k[0] === "all" ? " " + fb.length : " " + fb.filter(function (f) { return f.kind === k[0]; }).length) + "</button>"; }).join("") + '</div><input type="search" id="q" placeholder="Search feedback" aria-label="Search feedback" value="' + esc(state.q) + '"></div>' +
-          '<div class="inbox" id="inbox">' + feedbackList(fb) + "</div></section>";
+          '<div class="inbox" id="inbox">' + feedbackList(fb) + "</div></section>" +
+
+        '<section><h2>Crashes</h2><p class="lede">Reported by the desktop app on its own. ' + (d.crashes || []).length + " so far, newest first.</p>" +
+          '<div class="inbox">' + crashList(d.crashes || []) + "</div></section>";
 
       var series = s;
       wireChart(series, state.metric);
