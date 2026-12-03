@@ -55,10 +55,13 @@ function subscribe(listener: () => void) {
  */
 export function Sidebar({
   hidden,
+  hiddenEverywhere = false,
   children,
 }: {
   /** Phone only: hidden while a chat is open. */
   hidden: boolean;
+  /** Hidden on computers too: the QR screen takes the whole width. */
+  hiddenEverywhere?: boolean;
   children: ReactNode;
 }) {
   const { width } = useSyncExternalStore(subscribe, readLayout, () => DEFAULT_LAYOUT);
@@ -73,7 +76,7 @@ export function Sidebar({
     <aside
       ref={asideRef}
       style={{ "--list-w": `${width}px` } as CSSProperties}
-      className={`${hidden ? "hidden md:flex" : "flex"} relative min-h-0 w-full flex-col bg-panel md:w-(--list-w) md:shrink-0 `}
+      className={`${hiddenEverywhere ? "hidden" : hidden ? "hidden md:flex" : "flex"} relative min-h-0 w-full flex-col bg-panel md:w-(--list-w) md:shrink-0 `}
     >
       {children}
       <div

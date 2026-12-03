@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { MAX_ATTACHMENT_BYTES, type Message } from "@landrop/protocol";
+import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message } from "@landrop/protocol";
 import { Bubble, TIME_GAP_MS } from "./bubble";
 import { ChatAvatar, type ChatKind } from "./chat-list";
 import { canOpenFile } from "./file-viewer";
@@ -393,7 +393,7 @@ export function ChatView({
               const own = m.senderId === selfId;
               const { download, preview } = urls(m.id);
               return (
-                <div key={m.id} className={`${startsRun ? "mt-3" : "mt-0.5"} ${i >= messages.length - 6 ? "message-in" : ""}`}>
+                <div key={m.id} className={`${startsRun ? "mt-4" : "mt-1.5"} ${i >= messages.length - 6 ? "message-in" : ""}`}>
                   {newDay && (
                     <p className="mx-auto mb-3 mt-1 w-fit rounded-full bg-panel/85 px-3 py-1 text-center text-[11px] font-medium tracking-wider text-muted uppercase backdrop-blur">
                       {formatDay(m.createdAt)}
@@ -474,23 +474,6 @@ export function ChatView({
 
       <footer className="z-10 bg-bar px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] md:px-4">
         <div className="flex flex-col gap-1.5">
-          {replyTo && (
-            <div className="flex items-center gap-2 rounded-lg bg-panel/60 p-1.5 md:mx-24">
-              <div
-                className="relative min-w-0 flex-1 overflow-hidden rounded-md bg-field py-1.5 pl-4 pr-3 text-[13px] leading-[17px]"
-              >
-                {/* The sender's colour as a bar down the left. */}
-                <span aria-hidden className="absolute inset-y-0 left-0 w-1" style={{ background: colourFor(replyTo.senderId ?? replyTo.senderName) }} />
-                <p className="font-medium" style={{ color: colourFor(replyTo.senderId ?? replyTo.senderName) }}>
-                  Replying to {replyTo.senderId === selfId ? "yourself" : nameOf(replyTo.senderId, replyTo.senderName)}
-                </p>
-                <p className="truncate text-muted">{replyTo.text ?? `📄 ${replyTo.attachment?.name}`}</p>
-              </div>
-              <button className={ICON_BUTTON} aria-label="Cancel reply" onClick={composer.cancelReply}>
-                <CloseIcon size={20} />
-              </button>
-            </div>
-          )}
           {(files.length > 0 || composer.readingFolders.length > 0) && (
             <ul className="flex flex-wrap gap-1.5 md:mx-24">
               {composer.readingFolders.map((r) => (
@@ -564,7 +547,18 @@ export function ChatView({
           )}
           <div className="flex items-end gap-1.5">
                 <AttachMenu onFiles={composer.chooseFiles} onFolder={composer.pickFolder} onDropFolder={composer.dropFolder} />
-                <div className="flex min-h-[42px] min-w-0 flex-1 items-end rounded-lg bg-panel px-3 md:bg-field dark:bg-field">
+                {/* The reply sits inside the field, on top of what you type, so it lines up with it exactly. */}
+                <div className={`flex min-w-0 flex-1 flex-col bg-panel md:bg-field dark:bg-field ${replyTo ? "rounded-2xl" : "rounded-lg"}`}>
+                  {replyTo && (
+                    <ReplyCard
+                      key={replyTo.id}
+                      reply={replyTo}
+                      sender={replyTo.senderId === selfId ? "You" : nameOf(replyTo.senderId, replyTo.senderName)}
+                      thumbnail={replyTo.attachment && isAvailable(replyTo.attachment) && previewKind(replyTo.attachment) === "image" ? urls(replyTo.id).preview : undefined}
+                      onCancel={composer.cancelReply}
+                    />
+                  )}
+                <div className="flex min-h-[42px] items-end px-3">
                   <textarea
                     ref={fieldRef}
                     value={text}
@@ -582,6 +576,7 @@ export function ChatView({
                     className="max-h-36 min-h-[42px] min-w-0 max-w-full flex-1 resize-none bg-transparent py-[11px] text-[15px] leading-5 outline-none placeholder:text-muted select-text [-webkit-user-select:text] [field-sizing:content]"
                   />
                 </div>
+                </div>
                 <button
                   onClick={() => composer.send()}
                   disabled={!text.trim() && !files.length}
@@ -593,6 +588,42 @@ export function ChatView({
           </div>
         </div>
       </footer>
+    </div>
+  );
+}
+
+/**
+ * The message being replied to, on top of the message field: tinted with its sender's colour, a bar down
+ * the left, a thumbnail for a photo, and the cancel button inside. Names are mixed toward black (or white
+ * in dark mode) so every sender colour stays readable.
+ */
+function ReplyCard({ reply, sender, thumbnail, onCancel }: { reply: Message; sender: string; thumbnail?: string; onCancel: () => void }) {
+  const colour = colourFor(reply.senderId ?? reply.senderName);
+  const text = reply.text ?? reply.attachment?.name ?? "";
+  return (
+    <div className="message-in p-1.5 pb-0">
+      <div
+        className="relative flex min-h-14 items-center gap-3 overflow-hidden rounded-xl py-2 pl-4 pr-1.5 text-[13px] leading-[18px]"
+        style={{ background: `color-mix(in srgb, ${colour} 10%, transparent)`, ["--who" as string]: colour }}
+      >
+        <span aria-hidden className="absolute inset-y-2 left-1.5 w-1 rounded-full" style={{ background: colour }} />
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-semibold text-[color-mix(in_srgb,var(--who)_62%,black)] dark:text-[color-mix(in_srgb,var(--who)_55%,white)]">
+            {sender}
+          </p>
+          <p className="line-clamp-2 break-words text-foreground/72">
+            {!reply.text && reply.attachment && (thumbnail ? "📷 " : "📄 ")}
+            {text}
+          </p>
+        </div>
+        {thumbnail && (
+          // eslint-disable-next-line @next/next/no-img-element -- served by the LAN host
+          <img src={thumbnail} alt="" className="size-11 shrink-0 rounded-lg object-cover" />
+        )}
+        <button className="flex size-8 shrink-0 items-center justify-center self-start rounded-full text-muted transition-all hover:bg-black/5 hover:text-foreground active:scale-90 dark:hover:bg-white/10" aria-label="Cancel reply" onClick={onCancel}>
+          <CloseIcon size={18} />
+        </button>
+      </div>
     </div>
   );
 }

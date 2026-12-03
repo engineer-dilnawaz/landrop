@@ -9,6 +9,47 @@ export interface Feature {
 /** What each release added, newest first. Add an entry here when a release ships something people will notice. */
 export const RELEASES: { version: string; features: Feature[] }[] = [
   {
+    version: "0.2.14",
+    features: [
+      {
+        title: "Clipboard",
+        description:
+          "A new tab keeps what you copied on the computer, so you can find it again later. It stays on that computer; passwords are skipped. Share any entry and every device on the Wi-Fi can copy it.",
+        tryIt: "Copy some text on the computer, open the Clipboard tab and press Share on it.",
+      },
+      {
+        title: "Share automatically",
+        description: "Choose kinds of text to share as soon as they're copied: links, emails, phone numbers, colours, or text with words you pick. All off until you turn them on.",
+        tryIt: "Open the Clipboard tab, press the cog, and open Share automatically.",
+      },
+      {
+        title: "See who copied it",
+        description: "Your shared entries show which devices copied them and when, with a button to message them.",
+        tryIt: "Share an entry, copy it on your phone, then press the eye icon on it in Shared.",
+      },
+      {
+        title: "Your LANDrop at a glance",
+        description: "The welcome screen shows messages sent, files shared and devices online, counting up live.",
+        tryIt: "Press the LANDrop logo at the top left.",
+      },
+      {
+        title: "A new QR screen",
+        description: "The join QR code opens beside your chats, with a fresh design and a count of how many times it's been scanned.",
+        tryIt: "Press the QR icon on the left.",
+      },
+      {
+        title: "Know why you can't connect",
+        description: "When a phone can't reach LANDrop, a bar says why, like being on mobile data, and what to do.",
+        tryIt: "Turn off Wi-Fi on your phone with LANDrop open.",
+      },
+      {
+        title: "Swipe for message actions",
+        description: "Swipe a message left to reply, copy, forward and more, in a redesigned actions sheet.",
+        tryIt: "Swipe any message in a chat to the left.",
+      },
+    ],
+  },
+  {
     version: "0.2.13",
     features: [
       {

@@ -20,6 +20,7 @@ import {
   DoubleTickIcon,
   PlayIcon,
   ReplyIcon,
+  MenuIcon,
   SaveIcon,
   PinIcon,
   TickIcon,
@@ -132,7 +133,8 @@ export function Bubble({
   const streamButton = (onMedia: boolean) =>
     a && <StreamInfo name={a.name} own={own} senderName={senderName} look={onMedia ? "media" : "row"} allow={() => !gestureConsumedClick.current} />;
   const hasViewer = json !== undefined || snippet !== undefined;
-  const shortText = message.text && !expanded ? truncateLongText(message.text) : undefined;
+  const longText = message.text ? truncateLongText(message.text) : undefined;
+  const shortText = expanded ? undefined : longText;
   /** Like WhatsApp, a message of just one to three emoji shows them big; more emoji a step up from text. */
   const emojis = message.text ? emojiOnlyCount(message.text) : 0;
   const emojiSize = emojis === 0 ? "" : (["text-[48px] leading-[58px]", "text-[40px] leading-[50px]", "text-[34px] leading-[44px]"][emojis - 1] ?? "text-[24px] leading-8");
@@ -145,7 +147,7 @@ export function Bubble({
   const media = preview === "image" || preview === "video";
   const meta = <Meta at={message.createdAt} own={own} status={a?.status} receipt={receipt} pinned={pinned} />;
 
-  // Swipe right to reply; press and hold for the actions. Vertical drags stay with the page scroll.
+  // Swipe right to reply; swipe left, or press and hold, for the actions. Vertical drags stay with the page scroll.
   const handlers = {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
@@ -163,12 +165,12 @@ export function Bubble({
       const mx = e.clientX - g.x;
       const my = e.clientY - g.y;
       if (Math.abs(mx) > 8 || Math.abs(my) > 8) clearTimeout(g.timer);
-      if (!g.swiping && !g.longPressed && mx > 10 && Math.abs(mx) > Math.abs(my) * 1.5) {
+      if (!g.swiping && !g.longPressed && Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my) * 1.5) {
         g.swiping = true;
         e.currentTarget.setPointerCapture(e.pointerId);
       }
       if (g.swiping) {
-        g.dx = Math.max(0, Math.min(mx, SWIPE_MAX_PX));
+        g.dx = Math.max(-SWIPE_MAX_PX, Math.min(mx, SWIPE_MAX_PX));
         setDx(g.dx);
       }
     },
@@ -180,6 +182,9 @@ export function Bubble({
       if (g.swiping && g.dx >= SWIPE_TRIGGER_PX) {
         navigator.vibrate?.(10);
         onReply();
+      } else if (g.swiping && g.dx <= -SWIPE_TRIGGER_PX) {
+        navigator.vibrate?.(10);
+        onLongPress();
       }
       setDx(0);
       gesture.current = null;
@@ -204,9 +209,17 @@ export function Bubble({
       <span
         aria-hidden
         className="pointer-events-none absolute left-0 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-full bg-bar text-muted"
-        style={{ opacity: dx / SWIPE_TRIGGER_PX, transform: `translateY(-50%) scale(${dx >= SWIPE_TRIGGER_PX ? 1.15 : 1})` }}
+        style={{ opacity: Math.max(0, dx) / SWIPE_TRIGGER_PX, transform: `translateY(-50%) scale(${dx >= SWIPE_TRIGGER_PX ? 1.15 : 1})` }}
       >
         <ReplyIcon size={18} />
+      </span>
+      {/* Swiping left shows the actions, like press and hold. */}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute right-0 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-full bg-bar text-muted"
+        style={{ opacity: Math.max(0, -dx) / SWIPE_TRIGGER_PX, transform: `translateY(-50%) scale(${dx <= -SWIPE_TRIGGER_PX ? 1.15 : 1})` }}
+      >
+        <MenuIcon size={18} />
       </span>
       {avatar && <span className="shrink-0 self-start">{avatar}</span>}
       <div
@@ -251,11 +264,11 @@ export function Bubble({
           // WhatsApp-style time: floated into the last line when it fits, otherwise wrapped onto its own line.
           <p className={`whitespace-pre-wrap wrap-break-word ${media ? "px-1.5 pt-1" : ""} ${emojiSize}`}>
             {linkify(shortText ?? message.text, own, emojis === 0)}
-            {shortText !== undefined && (
+            {longText !== undefined && (
               <>
-                {"… "}
-                <button onClick={() => setExpanded(true)} className="font-medium text-[#027eb5] dark:text-[#53bdeb]">
-                  Read more
+                {expanded ? " " : "… "}
+                <button onClick={() => setExpanded(!expanded)} className="font-medium text-[#02679f] dark:text-[#9ddcf8]">
+                  {expanded ? "Read less" : "Read more"}
                 </button>
               </>
             )}
@@ -364,11 +377,11 @@ export function Bubble({
               {/* A PDF, text or code file opens in LANDrop's viewer when its card is pressed. */}
               <FileCardBody open={a.folder || !isAvailable(a) || !onOpenFile ? undefined : () => !gestureConsumedClick.current && onOpenFile()}>
               {a.folder ? (
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-[6px] bg-[#ffbc38] text-white">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-[#ffbc38] text-white">
                   <FolderIcon size={24} />
                 </span>
               ) : (
-                <span className="flex h-10 w-[34px] shrink-0 items-end justify-center rounded-[4px] bg-[#e5484d] pb-1 text-[9px] font-bold uppercase text-white">
+                <span className="flex h-10 w-[34px] shrink-0 items-end justify-center rounded-sm bg-[#e5484d] pb-1 text-[9px] font-bold uppercase text-white">
                   {extension(a.name)}
                 </span>
               )}
@@ -390,7 +403,7 @@ export function Bubble({
             {a.folder && isAvailable(a) && (
               <button
                 onClick={() => !gestureConsumedClick.current && onOpenFolder()}
-                className="-mx-1 rounded-md py-2 text-[14px] font-medium text-[#027eb5] hover:bg-black/5 dark:text-[#53bdeb] dark:hover:bg-black/20"
+                className="-mx-1 rounded-md py-2 text-[14px] font-medium text-[#02679f] hover:bg-black/5 dark:text-[#9ddcf8] dark:hover:bg-black/20"
               >
                 Open folder
               </button>
@@ -408,7 +421,7 @@ export function Bubble({
             {onShareAgain && (
               <button
                 onClick={() => !gestureConsumedClick.current && onShareAgain()}
-                className="-mx-1 rounded-md py-2 text-[14px] font-medium text-[#027eb5] hover:bg-black/5 dark:text-[#53bdeb] dark:hover:bg-black/20"
+                className="-mx-1 rounded-md py-2 text-[14px] font-medium text-[#02679f] hover:bg-black/5 dark:text-[#9ddcf8] dark:hover:bg-black/20"
               >
                 Share again
               </button>

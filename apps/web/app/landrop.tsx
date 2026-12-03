@@ -15,6 +15,8 @@ import {
   privateChatId,
   routes,
   type ClientMessage,
+  MAX_SHARED_CLIPS,
+  type SharedClip,
   type FolderListing,
   type Device,
   type ChatMeta,
@@ -33,7 +35,7 @@ import { ChatView, type OpenChat } from "./chat-view";
 import { guessDeviceName } from "./device-name";
 import { DevicePicker, JoinLinkPane, type PickableDevice } from "./device-picker";
 import { GroupInfoSheet, GroupMembersSheet, type Contact } from "./group-sheets";
-import { JoinDialog } from "./join-dialog";
+import { JoinPane } from "./join-dialog";
 import {
   FolderArchive,
   archiveFolder,
@@ -51,6 +53,7 @@ import { ChatFiles } from "./chat-files";
 import { MessageInfoSheet } from "./message-info";
 import { receiptOf, recipientsOf, type ReceiptContext, type Reads } from "./receipts";
 import { BottomTabs, Rail, type Panel } from "./nav";
+import { ClipboardPanel, useAutoShare } from "./clipboard";
 import { UpdateBar, WhatsNew } from "./host-update";
 import { DEFAULT_LOUNGE_NAME } from "./lounge";
 import { RenameChatSheet } from "./rename-chat";
@@ -58,11 +61,17 @@ import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet } from "./selection";
 import { Settings, SettingsDetail, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
 import { Sidebar } from "./sidebar";
+import { ConnectionBar } from "./connection-bar";
+import { WelcomeStats } from "./welcome-stats";
 import {
   AvatarPhotos,
   ChatActionsSheet,
   ChatSheet,
   CloseIcon,
+  CopiedToast,
+  COPIED_TOAST_MS,
+  useToast,
+  type CopiedNotice,
   LockIcon,
   Logo,
   MessageSheet,
@@ -82,6 +91,12 @@ const LAN_PORT = Number(process.env.NEXT_PUBLIC_LANDROP_PORT ?? DEFAULT_LAN_PORT
 const serverHost = () => (process.env.NODE_ENV === "development" ? `${location.hostname}:${LAN_PORT}` : location.host);
 const HASH_SLICE_BYTES = 8 * 1024 * 1024;
 const RECONNECT_MS = 2000;
+/** An attempt to reach an address that doesn't answer can hang for a minute; give up sooner and try again. */
+const CONNECT_TIMEOUT_MS = 5000;
+/** How long a ping may go unanswered before the connection counts as dead. */
+const PING_TIMEOUT_MS = 4000;
+/** While the app is on screen, check the connection this often (the host drops silent ones after ~30s). */
+const PING_EVERY_MS = 25_000;
 const IDENTITY_KEY = "landrop.identity";
 const READ_KEY = "landrop.read";
 
@@ -115,6 +130,10 @@ interface State {
   reads: Reads;
   /** What the members of each chat share: its pinned message, and the LANDrop group's name. */
   meta: Record<string, ChatMeta>;
+  /** How many times a page has been opened from the join QR code. */
+  qrScans: number;
+  /** Clipboard entries shared with every device, newest first. */
+  clips: SharedClip[];
   notice?: string;
   /** The message a notice is about, which its Show button opens. */
   noticeAt?: { chatId: string; messageId: string };
@@ -128,7 +147,7 @@ type Action =
   | { type: "loadRead"; stored: Record<string, number> | null }
   | { type: "read"; chatId: string };
 
-const initialState: State = { connection: "connecting", isHost: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {} };
+const initialState: State = { connection: "connecting", isHost: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {}, qrScans: 0, clips: [] };
 
 function upsert(messages: Message[], message: Message): Message[] {
   const index = messages.findIndex((m) => m.id === message.id);
@@ -202,7 +221,24 @@ function reducer(state: State, action: Action): State {
         groups: Object.fromEntries(e.groups.map((g) => [g.id, g])),
         reads: e.reads.reduce<Reads>((all, r) => ({ ...all, [r.chatId]: { ...all[r.chatId], [r.deviceId]: r.upTo } }), {}),
         meta: Object.fromEntries(e.chatMeta.map((m) => [m.chatId, m])),
+        // A host from before scans were counted sends none.
+        qrScans: e.qrScans ?? 0,
+        clips: e.clips ?? [],
       };
+    case "clip:shared":
+      return { ...state, clips: [e.clip, ...state.clips.filter((c) => c.id !== e.clip.id)].slice(0, MAX_SHARED_CLIPS) };
+    case "clip:unshared":
+      return { ...state, clips: state.clips.filter((c) => c.id !== e.id) };
+    case "clip:copied":
+      return {
+        ...state,
+        clips: state.clips.map((c) => (c.id === e.id ? { ...c, copies: [e.copy, ...(c.copies ?? []).filter((x) => x.deviceId !== e.copy.deviceId)] } : c)),
+      };
+    case "qr:scanned":
+      return { ...state, qrScans: e.scans };
+    case "pong":
+      // Handled with the connection check; nothing to show.
+      return state;
     case "chat:meta":
       return { ...state, meta: { ...state.meta, [e.meta.chatId]: e.meta } };
     case "device:updated":
@@ -357,6 +393,7 @@ export default function LanDrop() {
     setSettingsPage(undefined);
     // Leaving the Devices tab closes the form, so it doesn't come back unasked.
     setJoiningLink(false);
+    setInviting(false);
     setPanel(next);
   };
   const picking = panel === "devices";
@@ -369,6 +406,22 @@ export default function LanDrop() {
   const [networkScan, setNetworkScan] = useState(0);
   /** dragenter/dragleave fire for every child element; count them so the overlay doesn't flicker. */
   const dragDepth = useRef(0);
+  /**
+   * The "Copied" toast: what was copied for it, if it came from a clipboard entry, and `leaving` once it's on its way
+   * out. Kept until it's fully gone, so that entry's copy buttons stay off until then.
+   */
+  const [copied, setCopied] = useState<CopiedNotice & { source?: string; leaving?: true }>();
+  // Copying the same entry again while its toast shows changes nothing.
+  const showCopied = (text = "Copied", source?: string) =>
+    setCopied((c) => (source !== undefined && c?.source === source ? c : { text, source, n: (c?.n ?? 0) + 1 }));
+  useEffect(() => {
+    if (copied === undefined || copied.leaving) return;
+    const n = copied.n;
+    const timer = setTimeout(() => setCopied((c) => (c?.n === n ? { ...c, leaving: true } : c)), COPIED_TOAST_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  /** The bottom notice, as a toast: a different one fades this one first, and dismissing it drops it away. */
+  const noticeToast = useToast(state.notice === undefined ? undefined : { text: state.notice, at: state.noticeAt }, (n) => n.text);
   const [viewing, setViewing] = useState<string>();
   /** The PDF, text or code file open in the viewer. */
   const [reading, setReading] = useState<string>();
@@ -380,12 +433,16 @@ export default function LanDrop() {
   /** A message the address points at, to bring into view once the chat shows it. */
   const [focusId, setFocusId] = useState<string>();
   const socketRef = useRef<WebSocket | null>(null);
+  /** Checks the connection now and reconnects if it's gone: the "Try again" button. */
+  const reconnectRef = useRef<() => void>(() => {});
   const tokenRef = useRef<string | undefined>(undefined);
   const identityRef = useRef<Identity | null>(null);
   /** Uploads in progress by message id, so they can be stopped if the connection drops. */
   const uploadsRef = useRef(new Map<string, { stopped: boolean; xhr?: XMLHttpRequest }>());
   /** This page's id: live files are held in its memory, so they belong to it rather than to the device. */
   const tabIdRef = useRef<string>(undefined);
+  /** This page was opened from the join QR code and hasn't told the host yet; undefined until the address is read. */
+  const viaQrRef = useRef<boolean>(undefined);
   /** Files over the upload cap, by message id, served live to whoever watches or saves them. */
   const liveFilesRef = useRef(new Map<string, File>());
   const liveAnnouncementsRef = useRef(new Set<Promise<unknown>>());
@@ -448,15 +505,66 @@ export default function LanDrop() {
     identityRef.current = loaded.identity;
     askForName.current = loaded.isNew;
     tabIdRef.current = randomHex(16);
+    // Opened from the join QR code: say so in the first hello only, and drop the tag so a reload isn't another scan.
+    // Kept in a ref, so it survives this effect running twice in development.
+    if (viaQrRef.current === undefined) {
+      const url = new URL(location.href);
+      viaQrRef.current = url.searchParams.get("via") === "qr";
+      if (viaQrRef.current) {
+        url.searchParams.delete("via");
+        history.replaceState(history.state, "", url);
+      }
+    }
     let disposed = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let pingTimer: ReturnType<typeof setTimeout> | undefined;
+    let awaitingPong = false;
+
+    /** The connection is gone (closed, or silently dead): show it, and reconnect now or after a pause. */
+    const lost = (socket: WebSocket, now: boolean) => {
+      if (disposed || socketRef.current !== socket) return;
+      socketRef.current = null;
+      clearTimeout(connectTimer);
+      clearTimeout(pingTimer);
+      awaitingPong = false;
+      tokenRef.current = undefined;
+      for (const upload of uploadsRef.current.values()) {
+        upload.stopped = true;
+        upload.xhr?.abort();
+      }
+      dispatch({ type: "disconnected" });
+      // Closing a dead connection can take long to finish; nothing waits for it.
+      socket.onclose = null;
+      socket.close();
+      if (now) open();
+      else retry = setTimeout(open, RECONNECT_MS);
+    };
+
+    /**
+     * Makes sure the connection really works. A phone that slept, or switched Wi-Fi, can keep a connection
+     * that looks open but is dead; a ping with no answer proves it, and a fresh one replaces it.
+     */
+    const check = () => {
+      const socket = socketRef.current;
+      if (!socket || socket.readyState >= WebSocket.CLOSING) return open();
+      if (socket.readyState !== WebSocket.OPEN || awaitingPong) return;
+      awaitingPong = true;
+      socket.send(JSON.stringify({ type: "ping" } satisfies ClientMessage));
+      clearTimeout(pingTimer);
+      pingTimer = setTimeout(() => awaitingPong && lost(socket, true), PING_TIMEOUT_MS);
+    };
+    reconnectRef.current = check;
 
     const open = () => {
       clearTimeout(retry);
+      clearTimeout(connectTimer);
       const scheme = location.protocol === "https:" ? "wss" : "ws";
       const socket = new WebSocket(`${scheme}://${serverHost()}${routes.ws}`);
       socketRef.current = socket;
+      connectTimer = setTimeout(() => socket.readyState === WebSocket.CONNECTING && lost(socket, false), CONNECT_TIMEOUT_MS);
       socket.onopen = () => {
+        clearTimeout(connectTimer);
         const { deviceId, deviceSecret, name } = identityRef.current!;
         const hello: ClientMessage = {
           type: "hello",
@@ -465,11 +573,21 @@ export default function LanDrop() {
           deviceSecret,
           tabId: tabIdRef.current!,
           name,
+          ...(viaQrRef.current && { viaQr: true }),
         };
+        viaQrRef.current = false;
         socket.send(JSON.stringify(hello));
       };
       socket.onmessage = (raw) => {
         const event = JSON.parse(raw.data) as ServerEvent;
+        // Any answer while a ping is out proves the connection is alive. A host from before pings existed
+        // answers "Invalid message"; that reply is expected, so it isn't shown.
+        if (awaitingPong) {
+          awaitingPong = false;
+          clearTimeout(pingTimer);
+          if (event.type === "pong" || (event.type === "error" && event.message === "Invalid message")) return;
+        }
+        if (event.type === "pong") return;
         if (event.type === "session:welcome") {
           tokenRef.current = event.token;
           // A first visit opens on "Available devices", to show straight away who else is around.
@@ -499,25 +617,19 @@ export default function LanDrop() {
         const arrived = event.type === "session:welcome" || event.type === "message:created";
         if (open && arrived && document.visibilityState === "visible") dispatch({ type: "read", chatId: open });
       };
-      socket.onclose = () => {
-        if (disposed || socketRef.current !== socket) return;
-        tokenRef.current = undefined;
-        for (const upload of uploadsRef.current.values()) {
-          upload.stopped = true;
-          upload.xhr?.abort();
-        }
-        dispatch({ type: "disconnected" });
-        retry = setTimeout(open, RECONNECT_MS);
-      };
+      socket.onclose = () => lost(socket, false);
     };
 
-    // Phones suspend background pages; reconnect the moment the user comes back.
+    // Phones suspend background pages: check the connection the moment the user comes back, when the
+    // network returns, and every so often while the app is on screen.
     const onVisible = () => {
-      const s = socketRef.current;
       if (document.visibilityState !== "visible") return;
-      if (!s || s.readyState >= WebSocket.CLOSING) open();
+      check();
       if (chatIdRef.current) dispatch({ type: "read", chatId: chatIdRef.current });
     };
+    const onOnline = () => check();
+    const onPageShow = (e: PageTransitionEvent) => e.persisted && check();
+    const heartbeat = setInterval(() => document.visibilityState === "visible" && check(), PING_EVERY_MS);
     const onHash = () => {
       const id = chatIdFromHash();
       chatIdRef.current = id;
@@ -536,12 +648,19 @@ export default function LanDrop() {
     document.addEventListener("play", onUse, true);
     document.addEventListener("click", onUse, true);
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("pageshow", onPageShow);
     window.addEventListener("hashchange", onHash);
     onHash();
     open();
     return () => {
       disposed = true;
       clearTimeout(retry);
+      clearTimeout(connectTimer);
+      clearTimeout(pingTimer);
+      clearInterval(heartbeat);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisible);
       document.removeEventListener("play", onUse, true);
       document.removeEventListener("click", onUse, true);
@@ -594,6 +713,7 @@ export default function LanDrop() {
 
   /** `messageId`: brings that message into view, as a notification or a notice's Show button does. */
   function openChat(id: string | undefined, messageId?: string) {
+    setInviting(false);
     // Each chat keeps its own draft; replies and picked files belong to the chat they were made in.
     setReplyTo(undefined);
     setFiles([]);
@@ -636,6 +756,16 @@ export default function LanDrop() {
       void send();
     };
     input.click();
+  }
+
+  // On the host computer: copies that match a "share automatically" rule go out as soon as they're copied.
+  useAutoShare(state.connection === "online", state.clips, selfId, (text) => sendMessage({ type: "clip:share", text }));
+
+  /** Sends one message over the live connection; offline, says so rather than dropping it silently. */
+  function sendMessage(message: ClientMessage) {
+    const socket = socketRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) return dispatch({ type: "notice", notice: "Not connected to LANDrop. Try again in a moment." });
+    socket.send(JSON.stringify(message));
   }
 
   function rename(name: string) {
@@ -1052,7 +1182,7 @@ export default function LanDrop() {
 
   function copyPicked() {
     const lines = picked.filter((m) => m.text).map((m) => (picked.length > 1 ? `${m.senderId === selfId ? "You" : nameOf(m.senderId, m.senderName)}: ${m.text}` : m.text!));
-    if (lines.length && copyText(lines.join("\n"))) dispatch({ type: "notice", notice: lines.length === 1 ? "Copied" : `Copied ${lines.length} messages` });
+    if (lines.length && copyText(lines.join("\n"))) showCopied(lines.length === 1 ? "Copied" : `Copied ${lines.length} messages`);
     setSelection(undefined);
   }
 
@@ -1140,6 +1270,7 @@ export default function LanDrop() {
         className="relative flex h-[var(--vvh,100svh)] flex-col bg-app select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
       >
         <UpdateBar />
+        <ConnectionBar connection={state.connection} onRetry={() => reconnectRef.current()} />
         <WhatsNew />
         <div className="relative flex min-h-0 flex-1">
         {/* Phone: one screen at a time. Wider screens: icon rail, list and open chat side by side, like WhatsApp Web. */}
@@ -1149,10 +1280,15 @@ export default function LanDrop() {
           selfName={selfName}
           selfId={selfId}
           onPanel={goTo}
+          inviting={inviting}
           onInvite={() => setInviting(true)}
-          onHome={() => activeChat && openChat(undefined)}
+          onHome={() => {
+            // From anywhere: back to the welcome screen's stats, with Chats selected.
+            goTo("chats");
+            openChat(undefined);
+          }}
         />
-        <Sidebar hidden={panel === "settings" ? !!settingsPage : showJoinLink || !!activeChat}>
+        <Sidebar hidden={panel === "settings" ? !!settingsPage : showJoinLink || !!activeChat} hiddenEverywhere={inviting || panel === "clipboard"}>
           {panel === "devices" ? (
             <DevicePicker
               devices={pickableDevices}
@@ -1205,7 +1341,6 @@ export default function LanDrop() {
             <ChatList
               chats={chats}
               activeId={activeChat?.id}
-              connection={state.connection}
               onOpen={openChat}
               onHold={setChatMenu}
               onInvite={() => setInviting(true)}
@@ -1216,8 +1351,36 @@ export default function LanDrop() {
           )}
           <BottomTabs panel={panel} unread={totalUnread} onPanel={goTo} />
         </Sidebar>
-        <section className={`${panel === "settings" ? (settingsPage ? "flex" : "hidden md:flex") : showJoinLink || activeChat ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col`}>
-          {showJoinLink ? (
+        <section className={`${inviting || panel === "clipboard" ? "flex" : panel === "settings" ? (settingsPage ? "flex" : "hidden md:flex") : showJoinLink || activeChat ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col`}>
+          {inviting ? (
+            <JoinPane networkAddresses={fetchNetworkAddresses} scans={state.qrScans} onClose={() => setInviting(false)} />
+          ) : panel === "clipboard" ? (
+            // Full width like the QR screen; on phones it keeps the tab bar, since it's a tab.
+            <>
+              <ClipboardPanel
+                clips={state.clips}
+                selfId={selfId}
+                isHost={state.isHost}
+                nameOf={(id) => nameOf(id, "A device")}
+                onShare={(text) => sendMessage({ type: "clip:share", text })}
+                onUnshare={(id) => sendMessage({ type: "clip:unshare", id })}
+                copying={copied?.source}
+                onCopied={(text) => showCopied("Copied", text)}
+                onMessage={(deviceId) => {
+                  if (!selfId || deviceId === selfId) return;
+                  // Their phone or computer as a whole, as opening a sender from a message does.
+                  goTo("chats");
+                  openChat(people.find((p) => p.deviceIds.includes(deviceId))?.id ?? privateChatId(selfId, deviceId));
+                }}
+                onCopiedShared={(id) => {
+                  // Quietly: a missed "who copied" note isn't worth an error.
+                  const socket = socketRef.current;
+                  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "clip:copied", id } satisfies ClientMessage));
+                }}
+              />
+              <BottomTabs panel={panel} unread={totalUnread} onPanel={goTo} />
+            </>
+          ) : showJoinLink ? (
             <JoinLinkPane onClose={() => setJoiningLink(false)} />
           ) : panel === "settings" ? (
             <SettingsDetail
@@ -1332,6 +1495,11 @@ export default function LanDrop() {
               <p className="max-w-md text-[14px] leading-6 text-muted">
                 Send and receive messages and files of any size with every device on this Wi-Fi. Pick a chat to start.
               </p>
+              <WelcomeStats
+                messages={state.messages}
+                selfId={selfId}
+                online={people.filter((p) => p.online).map((p) => ({ id: p.id, name: p.name }))}
+              />
               <p className="absolute bottom-8 flex items-center gap-1.5 text-[13px] text-muted">
                 <LockIcon />
                 Everything stays on your network
@@ -1340,17 +1508,20 @@ export default function LanDrop() {
           )}
         </section>
 
-        {state.notice && (
+        <CopiedToast notice={copied?.leaving ? undefined : copied} onGone={() => setCopied(undefined)} />
+
+        {noticeToast && (
           <div
+            key={noticeToast.key}
             role="alert"
-            className="notice-in fixed bottom-24 left-1/2 z-30 flex w-[min(92vw,30rem)] -translate-x-1/2 items-start justify-between gap-3 rounded-lg bg-panel py-3 pl-5 pr-2 text-[14px] text-foreground md:bottom-6"
+            className={`${noticeToast.className} fixed bottom-24 left-1/2 z-30 flex w-[min(92vw,30rem)] items-start justify-between gap-3 rounded-lg bg-panel py-3 pl-5 pr-2 text-[14px] text-foreground md:bottom-6`}
           >
-            <span className="pt-0.5">{state.notice}</span>
-            {state.noticeAt && (
+            <span className="pt-0.5">{noticeToast.content.text}</span>
+            {noticeToast.content.at && (
               <button
                 className="shrink-0 rounded-full px-3 py-0.5 text-[14px] font-medium text-accent hover:bg-hover"
                 onClick={() => {
-                  openChat(state.noticeAt!.chatId, state.noticeAt!.messageId);
+                  openChat(noticeToast.content.at!.chatId, noticeToast.content.at!.messageId);
                   dispatch({ type: "notice" });
                 }}
               >
@@ -1443,7 +1614,6 @@ export default function LanDrop() {
             onCancel={() => setRenaming(undefined)}
           />
         )}
-        {inviting && <JoinDialog networkAddresses={fetchNetworkAddresses} onClose={() => setInviting(false)} />}
 
         {renamingLounge && (
           <RenameChatSheet

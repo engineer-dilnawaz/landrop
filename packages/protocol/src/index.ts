@@ -438,10 +438,40 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     /** New on every page load. Live files belong to the tab that holds them, not to the device. */
     tabId: z.string().regex(/^[0-9a-f]{32}$/),
     name: DeviceNameSchema,
+    /** Set on the first hello of a page opened from the join QR code, so the host can count scans. */
+    viaQr: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("profile:update"), name: DeviceNameSchema }),
+  /** Are you still there? Phones check after waking, since a connection can die silently while they sleep. */
+  z.object({ type: z.literal("ping") }),
+  /** Shares one clipboard entry with every device. Nothing reaches other devices unless its owner shares it like this. */
+  z.object({ type: z.literal("clip:share"), text: z.string().trim().min(1).max(MAX_TEXT_LENGTH) }),
+  /** Takes a shared clipboard entry back. Its sharer, or the host, can. */
+  z.object({ type: z.literal("clip:unshare"), id: z.string().uuid() }),
+  /** This device copied someone's shared clipboard entry; only its sharer hears who. */
+  z.object({ type: z.literal("clip:copied"), id: z.string().uuid() }),
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
+
+/** A clipboard entry its owner chose to share with every device on the Wi-Fi. */
+export interface SharedClip {
+  id: string;
+  text: string;
+  /** The device that shared it. */
+  deviceId: string;
+  at: number;
+  /** Who copied it, each device once with its latest copy, newest first. Only its sharer is told; empty for everyone else. */
+  copies?: ClipCopy[];
+}
+
+/** A device copied a shared clipboard entry. */
+export interface ClipCopy {
+  deviceId: string;
+  at: number;
+}
+
+/** Shared clipboard entries kept by the host; older ones drop off. */
+export const MAX_SHARED_CLIPS = 100;
 
 // ---------- WebSocket: server -> client ----------
 
@@ -462,8 +492,22 @@ export type ServerEvent =
       chatMeta: ChatMeta[];
       /** True only for the machine running the LAN server. */
       isHost: boolean;
+      /** How many times a page has been opened from the join QR code. */
+      qrScans: number;
+      /** Clipboard entries shared with every device, newest first. */
+      clips: SharedClip[];
     }
   | { type: "presence:update"; online: Device[] }
+  /** The answer to a ping: this connection is alive. */
+  | { type: "pong" }
+  /** To everyone: a device shared a clipboard entry. */
+  | { type: "clip:shared"; clip: SharedClip }
+  /** To everyone: a shared clipboard entry was taken back. */
+  | { type: "clip:unshared"; id: string }
+  /** To its sharer only: another device copied their shared clipboard entry. */
+  | { type: "clip:copied"; id: string; copy: ClipCopy }
+  /** To everyone: someone opened LANDrop from the join QR code. */
+  | { type: "qr:scanned"; scans: number }
   /** To everyone: a device changed its profile photo. */
   | { type: "device:updated"; device: KnownDevice }
   /** To a chat's members: its pinned message or name changed. */

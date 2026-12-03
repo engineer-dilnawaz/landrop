@@ -567,6 +567,7 @@ export async function buildApp({
         sessions.set(socket, session);
         sessionByToken.set(session.token, session);
         const { device, address } = session;
+        const qrScans = message.viaQr ? store.recordQrScan(device.id) : store.qrScans();
         // Worked out after joining, so a slow lookup never delays it; lists group browsers once it's known.
         machineOf(address)
           .then((key) => {
@@ -590,12 +591,36 @@ export async function buildApp({
           reads: store.readsFor(session.device.id),
           chatMeta: store.metaFor(session.device.id),
           isHost: isHost(request.socket.remoteAddress),
+          qrScans,
+          clips: store.clips(session.device.id),
         });
         if (isHost(request.socket.remoteAddress)) hostDeviceIds.add(session.device.id);
+        if (message.viaQr) broadcast({ type: "qr:scanned", scans: qrScans });
         return broadcast({ type: "presence:update", online: online() });
       }
 
       if (!session) return reply({ type: "error", message: "Send hello first" });
+
+      if (message.type === "ping") return reply({ type: "pong" });
+
+      if (message.type === "clip:share") {
+        const clip = store.shareClip(session.device.id, message.text);
+        return clip && broadcast({ type: "clip:shared", clip });
+      }
+
+      if (message.type === "clip:copied") {
+        const copied = store.copiedClip(message.id, session.device.id);
+        if (!copied) return;
+        const event = JSON.stringify({ type: "clip:copied", id: message.id, copy: copied.copy } satisfies ServerEvent);
+        for (const [socket, s] of sessions) if (s.device.id === copied.sharer && socket.readyState === socket.OPEN) socket.send(event);
+        return;
+      }
+
+      if (message.type === "clip:unshare") {
+        const result = store.unshareClip(message.id, session.device.id, session.host);
+        if (result === "denied") return reply({ type: "error", message: "Only whoever shared this can stop sharing it" });
+        return result === "removed" && broadcast({ type: "clip:unshared", id: message.id });
+      }
 
       if (message.type === "profile:update") {
         store.rename(session.device.id, message.name);

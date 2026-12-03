@@ -10,6 +10,7 @@ import { isAllowedOrigin } from "@landrop/lan-server/origin";
 import { DEFAULT_LAN_PORT, routes } from "@landrop/protocol";
 import { BrowserWindow, WebContentsView, Menu, Notification, Tray, app, nativeImage, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell, ShareMenu, type MenuItemConstructorOptions } from "electron";
 import QRCode from "qrcode";
+import { DEFAULT_CLIPBOARD_SETTINGS, cleanSettings, clipboardHistory, type ClipboardSettings } from "./clipboard-history";
 import { describeMessage, isNewer, releaseFrom, type Release } from "./notices";
 import { sendFeedback, sendUsagePing, type UsagePing } from "./usage";
 import { canReplaceInPlace, checksumOf, downloadInstaller, fileSha256, installOnMac, installOnWindows, runningBundle } from "./updater";
@@ -62,6 +63,8 @@ interface Settings {
   autoUpdate: boolean;
   /** An update downloaded but not yet restarted into: it installs the next time LANDrop opens. */
   pendingUpdate?: { version: string; file: string; sha256?: string };
+  /** Clipboard history: on or paused, how much to keep, and what to share as soon as it's copied (nothing unless chosen). */
+  clipboard: ClipboardSettings;
 }
 
 /** Where an update is: shown in the chat window's header and the menus. */
@@ -73,7 +76,7 @@ type UpdateState =
   | { phase: "failed"; version: string; message: string };
 
 const settingsFile = () => join(app.getPath("userData"), "settings.json");
-let settings: Settings = { askedAboutLogin: false, keepAwake: false, notifications: true, previews: true, usage: true, autoUpdate: true };
+let settings: Settings = { askedAboutLogin: false, keepAwake: false, notifications: true, previews: true, usage: true, autoUpdate: true, clipboard: DEFAULT_CLIPBOARD_SETTINGS };
 let availableUpdate: Release | undefined;
 let updateState: UpdateState = { phase: "idle" };
 /** The installer that finished downloading, ready to run when LANDrop restarts. */
@@ -257,6 +260,27 @@ async function start() {
     settings.lastRunVersion = app.getVersion();
     saveSettings();
   }
+  // The clipboard history is private to this computer: only its own chat window can read or change it.
+  settings.clipboard = cleanSettings(settings.clipboard, DEFAULT_CLIPBOARD_SETTINGS);
+  const copied = clipboardHistory(join(app.getPath("userData"), "clipboard.json"), settings.clipboard, (state) =>
+    chatWindow?.webContents.send("clipboard:state", state),
+  );
+  ipcMain.handle("clipboard:get", (event) => (fromChat(event) ? copied.state() : undefined));
+  ipcMain.handle("clipboard:configure", (event, change: unknown) => {
+    if (!fromChat(event)) return;
+    settings.clipboard = cleanSettings(change, settings.clipboard);
+    saveSettings();
+    copied.configure(settings.clipboard);
+  });
+  ipcMain.handle("clipboard:shared", (event, id: unknown) => {
+    if (fromChat(event) && typeof id === "string") copied.shared(id);
+  });
+  ipcMain.handle("clipboard:remove", (event, id: unknown) => {
+    if (fromChat(event) && typeof id === "string") copied.remove(id);
+  });
+  ipcMain.handle("clipboard:clear", (event) => {
+    if (fromChat(event)) copied.clear();
+  });
   ipcMain.handle("guest:leave", (event) => {
     if (event.sender === guest?.bar.webContents) closeGuest();
   });

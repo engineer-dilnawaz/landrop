@@ -24,6 +24,20 @@ contextBridge.exposeInMainWorld("landrop", {
     info: (): Promise<{ version: string; previous?: string; system?: string } | undefined> => ipcRenderer.invoke("app:info"),
     seen: (): Promise<void> => ipcRenderer.invoke("app:seen"),
   },
+  /** What was copied on this computer. Private to it; the main process answers only the chat window. */
+  clipboard: {
+    get: (): Promise<unknown> => ipcRenderer.invoke("clipboard:get"),
+    configure: (change: unknown): Promise<void> => ipcRenderer.invoke("clipboard:configure", change),
+    /** An entry matched a "share automatically" rule and the window shared it. */
+    shared: (id: string): Promise<void> => ipcRenderer.invoke("clipboard:shared", id),
+    remove: (id: string): Promise<void> => ipcRenderer.invoke("clipboard:remove", id),
+    clear: (): Promise<void> => ipcRenderer.invoke("clipboard:clear"),
+    onState: (listener: (state: unknown) => void): (() => void) => {
+      const handler = (_event: unknown, state: unknown) => listener(state);
+      ipcRenderer.on("clipboard:state", handler);
+      return () => void ipcRenderer.removeListener("clipboard:state", handler);
+    },
+  },
   // Only the host's own chat window gets these; guests' browsers have no `window.landrop`.
   notifications: {
     get: (): Promise<{ notifications: boolean; previews: boolean }> => ipcRenderer.invoke("notifications:get"),

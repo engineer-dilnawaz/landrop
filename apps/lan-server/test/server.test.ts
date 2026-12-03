@@ -145,6 +145,139 @@ async function attach(
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 const download = (client: Client, id: string) => fetch(base + routes.attachment(id) + `?token=${client.token}`);
 
+describe("connection check", () => {
+  it("answers a ping with a pong, so a phone waking from sleep can tell its connection is still alive", async () => {
+    const phone = await join_("Phone");
+    phone.socket.send(JSON.stringify({ type: "ping" }));
+    await phone.waitFor("pong");
+    phone.socket.close();
+  });
+});
+
+describe("shared clipboard", () => {
+  it("shows an entry to every device only once its owner shares it, and keeps it for devices that join later", async () => {
+    // Privacy promise: nothing from a clipboard reaches other devices unless someone shares that one entry.
+    const laptop = await join_("Laptop");
+    const phone = await join_("Phone");
+    expect(phone.welcome.clips).toEqual([]);
+    laptop.socket.send(JSON.stringify({ type: "clip:share", text: "wifi password: hunter2" }));
+    const { clip } = await phone.waitFor("clip:shared");
+    expect(clip).toMatchObject({ text: "wifi password: hunter2", deviceId: laptop.welcome.self.id });
+    const later = await join_("Tablet");
+    expect(later.welcome.clips.map((c) => c.id)).toEqual([clip.id]);
+    for (const c of [laptop, phone, later]) c.socket.close();
+  });
+
+  it("lets only the sharer, or the host, take an entry back", async () => {
+    // Someone else on the Wi-Fi must not be able to remove what you shared; the host owns the hub and can.
+    await app.close();
+    let fromHost = false;
+    app = await buildApp({ dataDir, isHost: () => fromHost });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+    const sharer = await join_("Sharer");
+    const other = await join_("Other");
+    fromHost = true;
+    const host = await join_("Host");
+    fromHost = false;
+
+    sharer.socket.send(JSON.stringify({ type: "clip:share", text: "first" }));
+    const first = (await other.waitFor("clip:shared")).clip;
+    other.socket.send(JSON.stringify({ type: "clip:unshare", id: first.id }));
+    await other.waitFor("error");
+    sharer.socket.send(JSON.stringify({ type: "clip:unshare", id: first.id }));
+    expect((await other.waitFor("clip:unshared")).id).toBe(first.id);
+
+    sharer.socket.send(JSON.stringify({ type: "clip:share", text: "second" }));
+    const second = (await host.waitFor("clip:shared", (e) => e.clip.text === "second")).clip;
+    host.socket.send(JSON.stringify({ type: "clip:unshare", id: second.id }));
+    expect((await sharer.waitFor("clip:unshared", (e) => e.id === second.id)).id).toBe(second.id);
+    for (const c of [sharer, other, host]) c.socket.close();
+  });
+
+  it("tells only the sharer which devices copied their entry", async () => {
+    // The sharer sees who took their text; nobody else learns who copied what.
+    const laptopIdentity = newIdentity();
+    const laptop = await join_("Laptop", laptopIdentity);
+    const phone = await join_("Phone");
+    const tablet = await join_("Tablet");
+    const tabletEvents: ServerEvent[] = [];
+    tablet.socket.on("message", (raw) => tabletEvents.push(JSON.parse(raw.toString()) as ServerEvent));
+    laptop.socket.send(JSON.stringify({ type: "clip:share", text: "meeting link" }));
+    const { clip } = await phone.waitFor("clip:shared");
+    phone.socket.send(JSON.stringify({ type: "clip:copied", id: clip.id }));
+    const told = await laptop.waitFor("clip:copied");
+    expect(told).toMatchObject({ id: clip.id, copy: { deviceId: phone.welcome.self.id } });
+    // Copying your own entry isn't news, and a device that joins later sees who copied only its own entries.
+    laptop.socket.send(JSON.stringify({ type: "clip:copied", id: clip.id }));
+    laptop.socket.send(JSON.stringify({ type: "ping" }));
+    await laptop.waitFor("pong");
+    const laptopAgain = await join_("Laptop", laptopIdentity);
+    expect(laptopAgain.welcome.clips.find((c) => c.id === clip.id)?.copies?.map((c) => c.deviceId)).toEqual([phone.welcome.self.id]);
+    const late = await join_("Late");
+    expect(late.welcome.clips.find((c) => c.id === clip.id)?.copies).toEqual([]);
+    expect(tabletEvents.filter((e) => e.type === "clip:copied")).toEqual([]);
+    for (const c of [laptop, phone, tablet, laptopAgain, late]) c.socket.close();
+  });
+
+  it("treats a double click on Share or Stop sharing as one press", async () => {
+    // Spam-clicking must not list the same entry twice for everyone, or show an error for a removal that already happened.
+    const laptop = await join_("Laptop");
+    const phone = await join_("Phone");
+    const events: ServerEvent[] = [];
+    const errors: ServerEvent[] = [];
+    phone.socket.on("message", (raw) => events.push(JSON.parse(raw.toString()) as ServerEvent));
+    laptop.socket.on("message", (raw) => errors.push(...[JSON.parse(raw.toString()) as ServerEvent].filter((e) => e.type === "error")));
+    laptop.socket.send(JSON.stringify({ type: "clip:share", text: "same text" }));
+    laptop.socket.send(JSON.stringify({ type: "clip:share", text: "same text" }));
+    const { clip } = await phone.waitFor("clip:shared");
+    laptop.socket.send(JSON.stringify({ type: "clip:unshare", id: clip.id }));
+    laptop.socket.send(JSON.stringify({ type: "clip:unshare", id: clip.id }));
+    await phone.waitFor("clip:unshared");
+    // A ping round trip: anything the repeats caused would have arrived before the pong.
+    laptop.socket.send(JSON.stringify({ type: "ping" }));
+    await laptop.waitFor("pong");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events.filter((e) => e.type === "clip:shared")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "clip:unshared")).toHaveLength(1);
+    expect(errors).toEqual([]);
+    for (const c of [laptop, phone]) c.socket.close();
+  });
+});
+
+describe("join QR code scans", () => {
+  /** A page opened from the QR code: its first hello carries viaQr. */
+  async function scan(name: string) {
+    const socket = new WebSocket(base.replace("http", "ws") + routes.ws);
+    await new Promise<void>((r) => socket.once("open", () => r()));
+    const welcome = new Promise<Extract<ServerEvent, { type: "session:welcome" }>>((resolve) =>
+      socket.on("message", (raw) => {
+        const event = JSON.parse(raw.toString()) as ServerEvent;
+        if (event.type === "session:welcome") resolve(event);
+      }),
+    );
+    const hello = { type: "hello", protocolVersion: PROTOCOL_VERSION, name, tabId: randomBytes(16).toString("hex"), viaQr: true, ...newIdentity() };
+    socket.send(JSON.stringify(hello));
+    return { socket, welcome: await welcome };
+  }
+
+  it("counts only pages opened from the code, and tells everyone the new total at once", async () => {
+    const mac = await join_("Mac");
+    const before = mac.welcome.qrScans;
+    // An ordinary join, like a reconnect or a typed address, is not a scan.
+    const typed = await join_("Typed");
+    expect(typed.welcome.qrScans).toBe(before);
+
+    const phone = await scan("Phone");
+    expect(phone.welcome.qrScans).toBe(before + 1);
+    // The computer showing the code sees the count go up without reloading.
+    await mac.waitFor("qr:scanned", (e) => e.scans === before + 1);
+    // And it survives: a device joining later is told the same total.
+    expect((await join_("Later")).welcome.qrScans).toBe(before + 1);
+    phone.socket.close();
+  });
+});
+
 describe("group chat", () => {
   it("shows every device who is online and drops them when they leave", async () => {
     const mac = await join_("Mac");

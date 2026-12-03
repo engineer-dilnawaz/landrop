@@ -49,7 +49,7 @@ export function SnippetViewer({ snippet, onClose }: { snippet: Snippet; onClose:
                 key={label}
                 aria-pressed={(label === "Code") === showCode}
                 onClick={() => setShowCode(label === "Code")}
-                className={`rounded-[10px] px-3 py-1.5 transition-colors ${(label === "Code") === showCode ? "bg-panel" : "text-muted"}`}
+                className={`rounded-lg px-3 py-1.5 transition-colors ${(label === "Code") === showCode ? "bg-panel" : "text-muted"}`}
               >
                 {label}
               </button>

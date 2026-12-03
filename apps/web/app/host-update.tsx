@@ -13,6 +13,31 @@ export type UpdateState =
   | { phase: "ready"; version: string }
   | { phase: "failed"; version: string; message: string };
 
+/** The host app's clipboard history: whether it's recording, and what it has, newest first. */
+export interface CopiedHistory {
+  on: boolean;
+  /** `autoShare`: matched a "share automatically" rule and still has to be shared. */
+  items: { id: string; text: string; at: number; autoShare?: true }[];
+  settings: ClipboardSettings;
+}
+
+/** What to share as soon as it's copied, in plain words; the host app turns each into a pattern. */
+export interface AutoShareRules {
+  links: boolean;
+  emails: boolean;
+  phones: boolean;
+  colors: boolean;
+  words: string[];
+}
+
+export interface ClipboardSettings {
+  on: boolean;
+  keepBy: "days" | "count";
+  keepDays: 7 | 15 | 30;
+  keepItems: 200 | 500 | 1000;
+  autoShare: AutoShareRules;
+}
+
 declare global {
   interface Window {
     /** Present only in the LANDrop app on the host computer, not in a browser. */
@@ -32,6 +57,15 @@ declare global {
       app?: {
         info(): Promise<{ version: string; previous?: string; system?: string } | undefined>;
         seen(): Promise<void>;
+      };
+      /** What was copied on this computer, kept by the host app and private to its own window. */
+      clipboard?: {
+        get(): Promise<CopiedHistory | undefined>;
+        configure(change: Partial<Omit<ClipboardSettings, "autoShare">> & { autoShare?: AutoShareRules }): Promise<void>;
+        shared(id: string): Promise<void>;
+        remove(id: string): Promise<void>;
+        clear(): Promise<void>;
+        onState(listener: (state: CopiedHistory) => void): () => void;
       };
     };
   }

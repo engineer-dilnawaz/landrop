@@ -16,7 +16,6 @@ import {
   PinIcon,
   QrIcon,
   SearchIcon,
-  Spinner,
   TickIcon,
   WifiIcon,
   colourFor,
@@ -52,7 +51,6 @@ const FILTERS = [
 export function ChatList({
   chats,
   activeId,
-  connection,
   onOpen,
   onHold,
   onInvite,
@@ -62,7 +60,6 @@ export function ChatList({
 }: {
   chats: ChatSummary[];
   activeId?: string;
-  connection: "connecting" | "online" | "offline";
   onOpen: (id: string) => void;
   /** Press and hold, or right-click: the chat's menu. */
   onHold: (chat: ChatSummary) => void;
@@ -107,30 +104,6 @@ export function ChatList({
           ]}
         />
       </header>
-
-      {connection !== "online" && (
-        <div
-          role="status"
-          className={`page-in mx-3 mb-3 flex items-center gap-3 rounded-xl p-3 ${
-            connection === "offline" ? "bg-amber-500/10" : "bg-field"
-          }`}
-        >
-          <span
-            className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${
-              connection === "offline" ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "bg-panel text-muted"
-            }`}
-          >
-            <WifiIcon size={18} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-[14px] font-medium leading-5">{connection === "offline" ? "Can't reach the LANDrop host" : "Connecting…"}</p>
-            <p className="flex items-center gap-1.5 text-[13px] leading-5 text-muted">
-              <Spinner size={12} />
-              {connection === "offline" ? "Trying again automatically" : "Finding the host on this Wi-Fi"}
-            </p>
-          </div>
-        </div>
-      )}
 
       {app.banner && <InstallBanner install={app.install} onDismiss={app.dismiss} />}
       {app.sheet}

@@ -9,6 +9,7 @@ import {
   GROUP_CHAT_ID,
   MAX_AVATAR_BYTES,
   MAX_GROUP_MEMBERS,
+  MAX_SHARED_CLIPS,
   chatMembers,
   isAvailable,
   isGroupId,
@@ -24,6 +25,8 @@ import {
   type Message,
   type MessageInfo,
   type PeerEvent,
+  type SharedClip,
+  type ClipCopy,
   type ServerEvent,
   type UpdateChatMetaRequest,
 } from "@landrop/protocol";
@@ -47,6 +50,12 @@ function setUpSchema(db: DatabaseSync): void {
   if (!deviceColumns.includes("peer_key")) db.exec("ALTER TABLE devices ADD COLUMN peer_key TEXT");
   if (!deviceColumns.includes("peer_self")) db.exec("ALTER TABLE devices ADD COLUMN peer_self TEXT");
   db.exec("CREATE TABLE IF NOT EXISTS network_names (key TEXT PRIMARY KEY, name TEXT NOT NULL)");
+  // One row per page opened from the join QR code, so the code can show how often it was scanned.
+  db.exec("CREATE TABLE IF NOT EXISTS qr_scans (at INTEGER NOT NULL, device_id TEXT NOT NULL)");
+  // Clipboard entries a device chose to share with everyone, one at a time. Private clipboard history never comes here.
+  db.exec("CREATE TABLE IF NOT EXISTS shared_clips (id TEXT PRIMARY KEY, text TEXT NOT NULL, device_id TEXT NOT NULL, at INTEGER NOT NULL)");
+  // Who copied each shared entry: one row per device, its latest copy.
+  db.exec("CREATE TABLE IF NOT EXISTS clip_copies (clip_id TEXT NOT NULL, device_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (clip_id, device_id))");
   // What a joined computer hasn't been told yet, in order; kept until it answers, so nothing is lost while it's asleep.
   db.exec("CREATE TABLE IF NOT EXISTS peer_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, peer_id TEXT NOT NULL, event TEXT NOT NULL)");
 }
@@ -480,6 +489,65 @@ export class ChatStore {
   setNetworkName(key: string, name: string): void {
     if (name) this.db.prepare("INSERT INTO network_names (key, name) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name").run(key, name);
     else this.db.prepare("DELETE FROM network_names WHERE key = ?").run(key);
+  }
+
+  /** How many times a page has been opened from the join QR code. */
+  qrScans(): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM qr_scans").get() as { n: number }).n;
+  }
+
+  /** Records one page opened from the join QR code; returns the new total. */
+  recordQrScan(deviceId: string): number {
+    this.db.prepare("INSERT INTO qr_scans (at, device_id) VALUES (?, ?)").run(Date.now(), deviceId);
+    return this.qrScans();
+  }
+
+  /** Clipboard entries shared with every device, newest first. */
+  /** Shared entries, newest first. Who copied each is only filled in for the ones `forDevice` shared. */
+  clips(forDevice: string): SharedClip[] {
+    const clips = this.db.prepare("SELECT id, text, device_id AS deviceId, at FROM shared_clips ORDER BY at DESC LIMIT ?").all(MAX_SHARED_CLIPS) as unknown as SharedClip[];
+    const copies = this.db
+      .prepare("SELECT c.clip_id AS clipId, c.device_id AS deviceId, c.at FROM clip_copies c JOIN shared_clips s ON s.id = c.clip_id WHERE s.device_id = ? ORDER BY c.at DESC")
+      .all(forDevice) as unknown as (ClipCopy & { clipId: string })[];
+    return clips.map((clip) => ({ ...clip, copies: copies.filter((c) => c.clipId === clip.id).map(({ deviceId, at }) => ({ deviceId, at })) }));
+  }
+
+  /**
+   * Shares one entry; the oldest beyond the limit drop off. Sharing the same text again from the same device (a double
+   * click, say) adds nothing: undefined, as it's already shared.
+   */
+  shareClip(deviceId: string, text: string): SharedClip | undefined {
+    if (this.db.prepare("SELECT 1 FROM shared_clips WHERE device_id = ? AND text = ?").get(deviceId, text)) return undefined;
+    const clip: SharedClip = { id: randomUUID(), text, deviceId, at: Date.now() };
+    this.db.prepare("INSERT INTO shared_clips (id, text, device_id, at) VALUES (?, ?, ?, ?)").run(clip.id, clip.text, clip.deviceId, clip.at);
+    this.db.prepare("DELETE FROM shared_clips WHERE id NOT IN (SELECT id FROM shared_clips ORDER BY at DESC LIMIT ?)").run(MAX_SHARED_CLIPS);
+    this.db.prepare("DELETE FROM clip_copies WHERE clip_id NOT IN (SELECT id FROM shared_clips)").run();
+    return { ...clip, copies: [] };
+  }
+
+  /**
+   * Takes a shared entry back: its sharer can, and so can the host. "gone" when it was already taken back (a double
+   * click, say), so there's nothing to do; "denied" when it's someone else's.
+   */
+  unshareClip(id: string, deviceId: string, isHost: boolean): "removed" | "gone" | "denied" {
+    const row = this.db.prepare("SELECT device_id FROM shared_clips WHERE id = ?").get(id) as { device_id: string } | undefined;
+    if (!row) return "gone";
+    if (!isHost && row.device_id !== deviceId) return "denied";
+    this.db.prepare("DELETE FROM shared_clips WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM clip_copies WHERE clip_id = ?").run(id);
+    return "removed";
+  }
+
+  /**
+   * Notes that a device copied a shared entry, so its sharer can see who. Undefined when there's nothing to tell:
+   * the entry is gone, or its sharer copied their own.
+   */
+  copiedClip(id: string, deviceId: string): { sharer: string; copy: ClipCopy } | undefined {
+    const row = this.db.prepare("SELECT device_id FROM shared_clips WHERE id = ?").get(id) as { device_id: string } | undefined;
+    if (!row || row.device_id === deviceId) return undefined;
+    const copy: ClipCopy = { deviceId, at: Date.now() };
+    this.db.prepare("INSERT INTO clip_copies (clip_id, device_id, at) VALUES (?, ?, ?) ON CONFLICT (clip_id, device_id) DO UPDATE SET at = excluded.at").run(id, deviceId, copy.at);
+    return { sharer: row.device_id, copy };
   }
 
   /** The host's word that these devices are one: they share a new machine that later lookups don't change. */

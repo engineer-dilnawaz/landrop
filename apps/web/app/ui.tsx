@@ -1,7 +1,7 @@
 "use client";
 
 import { AvatarArt, defaultAvatar } from "./avatars";
-import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, Clock, Copy, Danger, Devices, DocumentDownload, DocumentText, EmojiHappy, Export, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, Scan, SearchNormal1, Send2, Setting2, Sun1, Trash, Wifi } from "iconsax-react";
+import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickSquare, Trash, Wifi } from "iconsax-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MAX_DEVICE_NAME_LENGTH, isAvailable, type Message } from "@landrop/protocol";
@@ -50,8 +50,8 @@ export function Sheet({
   useEscape(onClose);
   return createPortal(
     // Phones keep the bottom sheet, sized to the part of the screen the keyboard leaves free so a field in it stays in view.
-    // From tablet width up it's a centred modal over a blurred backdrop.
-    <div className="sheet-backdrop fixed inset-x-0 top-[var(--vvt,0px)] z-50 flex h-[var(--vvh,100svh)] items-end justify-center bg-[#0b141a]/50 md:items-center md:bg-[#0b141a]/35 md:p-6 md:backdrop-blur-md dark:bg-black/60 dark:md:bg-black/45" onClick={onClose}>
+    // From tablet width up it's a centred modal. Both dim the app behind with a plain overlay, like a phone app; no blur.
+    <div className="sheet-backdrop fixed inset-x-0 top-[var(--vvt,0px)] z-50 flex h-[var(--vvh,100svh)] items-end justify-center bg-[#0b141a]/50 md:items-center md:p-6 dark:bg-black/60" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -136,7 +136,16 @@ export function RenameDialog({
   );
 }
 
-/** Message actions. */
+/** A big tile in the message sheet's top row, for the actions used most. */
+const QUICK_ACTION =
+  "pop-in flex flex-1 flex-col items-center gap-1.5 rounded-2xl bg-field px-1 py-3 text-[12.5px] font-medium transition-all hover:brightness-95 active:scale-[0.96] dark:hover:brightness-125";
+/** A row in one of the message sheet's grouped lists. */
+const GROUP_ROW = "flex w-full items-center gap-3.5 px-4 py-3 text-left text-[15px] transition-colors hover:bg-hover active:bg-hover";
+
+/**
+ * Message actions, laid out like the action menus in chat apps: the message itself on top so it's clear which
+ * one this is, the everyday actions as a row of tiles, the rest in a grouped list, and removing it on its own.
+ */
 export function MessageSheet({
   message,
   saveUrl,
@@ -168,67 +177,69 @@ export function MessageSheet({
   onClose: () => void;
 }) {
   const a = message.attachment;
-  const item = SHEET_ITEM;
-  return (
-    <Sheet label="Message actions" onClose={onClose}>
-        <button onClick={onReply} className={item} autoFocus>
-          <ReplyIcon size={20} />
-          Reply
-        </button>
-        {message.text && (
-          <button
-            onClick={() => {
+  const quick: { label: string; icon: ReactNode; onClick: () => void }[] = [
+    { label: "Reply", icon: <ReplyIcon size={22} />, onClick: onReply },
+    ...(message.text
+      ? [
+          {
+            label: "Copy",
+            icon: <CopyIcon size={22} />,
+            onClick: () => {
               copyText(message.text!);
               onClose();
-            }}
-            className={item}
-          >
-            <CopyIcon size={20} />
-            Copy
+            },
+          },
+        ]
+      : []),
+    ...(onForward ? [{ label: "Forward", icon: <ForwardIcon size={22} />, onClick: onForward }] : []),
+    { label: pinned ? "Unpin" : "Pin", icon: <PinIcon size={22} />, onClick: onPin },
+  ];
+  return (
+    <Sheet label="Message actions" onClose={onClose}>
+      <div className="flex flex-col gap-3 px-4 pt-2">
+        {/* Which message this is: its text or file, and when it was sent. */}
+        <div className="flex items-end gap-3 rounded-2xl bg-field px-4 py-3">
+          <p className="line-clamp-3 min-w-0 flex-1 whitespace-pre-wrap break-words text-[14px] leading-5">
+            {message.text ?? (a ? `📄 ${a.name}` : "")}
+          </p>
+          <time className="shrink-0 text-[12px] text-muted">{formatTime(message.createdAt)}</time>
+        </div>
+
+        <div className="flex gap-2">
+          {quick.map((q, i) => (
+            <button key={q.label} onClick={q.onClick} className={QUICK_ACTION} style={{ animationDelay: `${i * 40}ms` }} autoFocus={i === 0}>
+              <span className="text-chip-on-ink">{q.icon}</span>
+              {q.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="overflow-hidden rounded-2xl bg-field">
+          {a && isAvailable(a) && (
+            <a href={saveUrl} download={a.name} onClick={onClose} className={GROUP_ROW} title={a.sha256 ? `SHA-256 ${a.sha256}` : "Streamed live from the sender"}>
+              <SaveIcon size={20} />
+              Save
+            </a>
+          )}
+          <button onClick={onSelect} className={GROUP_ROW}>
+            <SelectIcon />
+            Select
           </button>
-        )}
-        {a && isAvailable(a) && (
-          <a
-            href={saveUrl}
-            download={a.name}
-            onClick={onClose}
-            className={item}
-            title={a.sha256 ? `SHA-256 ${a.sha256}` : "Streamed live from the sender"}
-          >
-            <SaveIcon size={20} />
-            Save
-          </a>
-        )}
-        {onForward && (
-          <button onClick={onForward} className={item}>
-            <ForwardIcon size={20} />
-            Forward
-          </button>
-        )}
-        <button onClick={onPin} className={item}>
-          <PinIcon size={20} />
-          {pinned ? "Unpin" : "Pin"}
-        </button>
-        <button onClick={onSelect} className={item}>
-          <TickIcon />
-          Select
-        </button>
-        {onInfo && (
-          <button onClick={onInfo} className={item}>
-            <InfoIcon />
-            Info
-          </button>
-        )}
+          {onInfo && (
+            <button onClick={onInfo} className={GROUP_ROW}>
+              <InfoIcon />
+              Info
+            </button>
+          )}
+        </div>
+
         {canRemove && (
-          <button onClick={onRemove} className={`${item} text-danger`}>
-            <TrashIcon />
+          <button onClick={onRemove} className={`${GROUP_ROW} rounded-2xl bg-field text-danger`}>
+            <TrashIcon size={20} />
             Remove for everyone
           </button>
         )}
-        <button onClick={onClose} className={`${item} text-muted`}>
-          <CloseIcon size={20} />
-          Cancel
-        </button>
+      </div>
     </Sheet>
   );
 }
@@ -376,7 +387,11 @@ export const FolderIcon = icon(Folder2, 24);
 export const ChatsIcon = icon(Messages1, 24);
 export const DevicesIcon = icon(Devices, 24);
 export const SettingsIcon = icon(Setting2, 24);
+export const ClipboardIcon = icon(ClipboardText, 24);
+export const ListViewIcon = icon(RowVertical, 18);
+export const GridViewIcon = icon(Element3, 18);
 export const NewChatIcon = icon(MessageAdd1, 24);
+export const EyeIcon = icon(Eye, 24);
 export const SearchIcon = icon(SearchNormal1, 20);
 export const ChevronIcon = icon(ArrowDown2, 20);
 export const LockIcon = icon(Lock1, 16);
@@ -385,6 +400,7 @@ export const PhoneIcon = icon(Mobile, 14);
 /** A file streamed from its sender's device rather than uploaded. */
 export const StreamIcon = icon(Radar2, 16);
 export const InfoIcon = icon(InfoCircle, 20);
+export const SelectIcon = icon(TickSquare, 20);
 export const ClockIcon = icon(Clock, 14);
 export const AlertIcon = icon(Danger, 14);
 /** Iconsax has no pin, so this one is drawn to match: the same thin rounded stroke. */
@@ -743,5 +759,79 @@ export function Segmented<T extends string>({
         </button>
       ))}
     </div>
+  );
+}
+
+/** How long the "Copied" toast stays from the copy until it drops away: long enough to rise, read it and see the tick draw. */
+export const COPIED_TOAST_MS = 1600;
+/** Match .toast-fade and .toast-out in globals.css. */
+const TOAST_FADE_MS = 200;
+const TOAST_OUT_MS = 320;
+
+/**
+ * One toast at a time, moving the same way everywhere: it rises from the bottom ("in"), drops back down when it goes
+ * ("out"), and a different one never cuts in: the one showing fades ("fade"), then the newest rises. The same toast
+ * again (same id) changes nothing, so spam-clicking doesn't restart it. Returns what to draw, or undefined once gone.
+ */
+export function useToast<T>(item: T | undefined, id: (item: T) => string | number, onGone?: () => void) {
+  const [shown, setShown] = useState(item);
+  const [phase, setPhase] = useState<"in" | "fade" | "out">("in");
+  // Following the item while rendering (as React suggests for state that tracks a prop), not in an effect.
+  if (item !== undefined && shown === undefined) setShown(item);
+  else if (shown !== undefined && phase === "in" && (item === undefined || id(item) !== id(shown))) setPhase(item === undefined ? "out" : "fade");
+  const latest = useRef(item);
+  const gone = useRef(onGone);
+  useEffect(() => {
+    latest.current = item;
+    gone.current = onGone;
+  });
+  // Timers, not the animation's end: a hidden or throttled tab may never finish the animation.
+  useEffect(() => {
+    if (phase === "in") return;
+    const timer = setTimeout(
+      () => {
+        // Whatever came while this one left rises next; toasts in between are skipped over.
+        setShown(latest.current);
+        setPhase("in");
+        if (latest.current === undefined) gone.current?.();
+      },
+      phase === "fade" ? TOAST_FADE_MS : TOAST_OUT_MS
+    );
+    return () => clearTimeout(timer);
+  }, [phase]);
+  // While it's in, the live item, so a change to the same toast shows at once.
+  const content = phase === "in" && item !== undefined ? item : shown;
+  return content === undefined ? undefined : { content, key: id(content), className: `toast-${phase}` };
+}
+
+export interface CopiedNotice {
+  text: string;
+  /** Counts up with each copy, so a new copy is told apart from the one showing. */
+  n: number;
+}
+
+/**
+ * A quick confirmation that something was copied: a dark pill on light themes, a light one on dark, so it stands
+ * apart from anything behind it. It rises from the bottom, its tick pops and draws, and it drops back down.
+ * `notice` undefined sends it away; `onGone` runs once it's fully off screen.
+ */
+export function CopiedToast({ notice, onGone }: { notice?: CopiedNotice; onGone: () => void }) {
+  const toast = useToast(notice, (n) => n.n, onGone);
+  if (!toast) return null;
+  // On the page itself, not inside a pane: a moving or animated parent would shift what "the middle" means.
+  return createPortal(
+    <div
+      key={toast.key}
+      role="status"
+      className={`${toast.className} fixed bottom-24 left-1/2 z-40 flex items-center gap-2.5 whitespace-nowrap rounded-full bg-foreground py-2.5 pl-2.5 pr-5 text-[14px] font-medium text-panel md:bottom-8`}
+    >
+      <svg viewBox="0 0 20 20" className="size-6 shrink-0 overflow-visible" aria-hidden>
+        <circle cx="10" cy="10" r="10" className="copied-ring fill-accent-fill" />
+        <circle cx="10" cy="10" r="10" className="copied-dot fill-accent-fill" />
+        <path d="m6 10.5 2.6 2.6L14 7.6" pathLength={1} className="copied-tick" fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      {toast.content.text}
+    </div>,
+    document.body
   );
 }

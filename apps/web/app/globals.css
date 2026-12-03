@@ -3,54 +3,61 @@
 /* Dark mode is a class on <html> (see layout.tsx), so Settings can override the device's choice. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* A neutral zinc palette in the ShadCN style: flat, with no borders or shadows; soft surfaces, one accent. System fonts only: the app must work with no internet connection. */
+/* Flat, with no borders or shadows; soft surfaces, one accent. System fonts only: the app must work with no internet connection.
+   Follows what chat apps like WhatsApp, Discord and Slack do: neutrals with a slight cool slate tint rather than flat grey,
+   text that is never pure black or white, each section (rail, list, chat) its own shade so no borders are needed,
+   and a chat background of its own that the bubbles sit on. */
 :root {
-  --app: #f4f4f5;
-  --panel: #ffffff;
-  --bar: #ffffff;
-  --hover: #f4f4f5;
-  --field: #f4f4f5;
-  --foreground: #09090b;
-  --muted: #686872;
-  --divider: #e4e4e7;
-  /* A step darker than white, so white bubbles and cards stand out without borders or shadows. */
-  --wall: #efeff1;
-  --doodle: #e4e4e7;
+  /* Light: the list is the brightest surface, the rail and headers a step down, and the chat a warm paper tone
+     instead of white, which takes the glare off the biggest area. */
+  --app: #e4e8ec;
+  --panel: #fbfcfc;
+  --bar: #f0f2f5;
+  --hover: #eceff2;
+  --field: #eceff2;
+  --foreground: #18222a;
+  --muted: #566570;
+  --divider: #e1e6ea;
+  --wall: #efeae2;
+  --doodle: #e3dccf;
   --bubble-in: #ffffff;
   --tick: #0ea5e9;
-  --danger: #dc2626;
-  --banner: #fef9c3;
+  /* Deep enough for 4.5:1 on every light surface, the grey groups included. */
+  --danger: #c81e1e;
+  --banner: #fbf3c6;
   --banner-ink: #713f12;
   /* Accent: emerald unless another chat colour is picked in Settings. */
   --accent: #059669;
   /* The accent behind white text (buttons, badges): darkened just enough for 4.5:1 contrast. */
   --accent-fill: #04855d;
-  --bubble-out: #d1fae5;
-  --bubble-out-ink: #09090b;
-  --chip-on: #d1fae5;
+  --bubble-out: #d9f7d2;
+  --bubble-out-ink: #18222a;
+  --chip-on: #d9f7d2;
   --chip-on-ink: #047857;
   color-scheme: light;
 }
 
 :root.dark {
   color-scheme: dark;
-  --app: #050506;
-  --panel: #09090b;
-  --bar: #0c0c0e;
-  --hover: #18181b;
-  --field: #18181b;
-  --foreground: #fafafa;
-  --muted: #a1a1aa;
-  --divider: #27272a;
-  --wall: #000000;
-  --doodle: #1f1f23;
-  --bubble-in: #18181b;
+  /* Dark: deep slate in clear layers. The list is darkest, the rail and headers lift above it, and the chat sits
+     below its bubbles so they stand out. */
+  --app: #0d1215;
+  --panel: #141b20;
+  --bar: #1d262c;
+  --hover: #27323a;
+  --field: #27323a;
+  --foreground: #e7ecef;
+  --muted: #93a1aa;
+  --divider: #26313a;
+  --wall: #0e1418;
+  --doodle: #172026;
+  --bubble-in: #202b31;
   --danger: #f87171;
   --banner: #422006;
   --banner-ink: #fde68a;
-  --bubble-out: #065f46;
+  --bubble-out: #0a5c48;
   --bubble-out-ink: #ecfdf5;
-  --chip-on: #064e3b;
+  --chip-on: #0d4a39;
   --chip-on-ink: #6ee7b7;
 }
 /* Chat colours chosen in Settings (green is the default above). */
@@ -370,12 +377,6 @@ body {
     transform: translateY(10px) scale(0.97);
   }
 }
-@keyframes notice-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 12px);
-  }
-}
 .page-in {
   animation: page-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -385,34 +386,86 @@ body {
 .message-in {
   animation: message-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.notice-in {
-  animation: notice-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* The welcome pane's live stats: a number bumps when it changes, a device fades out as it leaves, the live dot pings. */
+@keyframes stat-bump {
+  40% {
+    transform: scale(1.12);
+    color: var(--accent);
+  }
+}
+@keyframes presence-out {
+  to {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes live-ping {
+  75%,
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+.stat-bump {
+  display: inline-block;
+  animation: stat-bump 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.presence-out {
+  animation: presence-out 240ms ease-in both;
+}
+.live-ping {
+  animation: live-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+/* The join QR code: its dots ripple in from the centre, and a ring spreads from the card on each scan. */
+@keyframes qr-dot-in {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+@keyframes qr-ripple {
+  from {
+    opacity: 0.35;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+.qr-code svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.qr-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: qr-dot-in 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.qr-ripple {
+  animation: qr-ripple 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @media (prefers-reduced-motion: reduce) {
   .page-in,
   .pop-in,
   .message-in,
-  .notice-in {
+  .stat-bump,
+  .presence-out,
+  .live-ping,
+  .qr-dot,
+  .qr-ripple {
     animation: none;
   }
 }
 
 /*
- * Figma-style squircle corners. In the desktop app, Electron's own property draws Figma's corner
- * smoothing exactly, at 100% (the smoothest), on the normal radii. It backs off where an element is
- * too small for it, so circles and full pills stay as they are, as in Figma.
+ * Figma-style squircle corners on every rounded corner. Where the browser has CSS corner-shape (Chrome, Android, and
+ * the desktop app's Electron), it draws them: Figma's 100% smoothing spreads the curve ~2x the radius along each
+ * edge, so a squircle with 2x the radius matches it; circles (rounded-full with a size-*) stay round. Older Electron
+ * without corner-shape uses its own smoothing property. Safari keeps ordinary rounded corners.
  */
-@supports (-electron-corner-smoothing: 100%) {
-  * {
-    -electron-corner-smoothing: 100%;
-  }
-}
-/*
- * Other browsers with corner-shape (Chrome, Android): the nearest CSS shape. Figma's 100% spreads
- * the curve ~2x the radius along each edge, so a squircle with 2x the radius draws it; circles
- * (rounded-full with a size-*) stay round. Safari keeps ordinary rounded corners.
- */
-@supports (corner-shape: squircle) and (not (-electron-corner-smoothing: 100%)) {
+@supports (corner-shape: squircle) {
   :root {
     --radius-xs: 0.25rem;
     --radius-sm: 0.5rem;
@@ -428,6 +481,11 @@ body {
   }
   .rounded-full[class*="size-"] {
     corner-shape: round;
+  }
+}
+@supports (-electron-corner-smoothing: 100%) and (not (corner-shape: squircle)) {
+  * {
+    -electron-corner-smoothing: 100%;
   }
 }
 
@@ -662,4 +720,255 @@ body {
 }
 @media (prefers-reduced-motion: reduce) {
   .update-bob, .update-ripple, .update-fill { animation: none; }
+}
+
+/* Empty clipboard: the board floats, its lines write in over and over, shared waves pulse, paused bars breathe. */
+@keyframes empty-float {
+  50% {
+    transform: translateY(-4px);
+  }
+}
+.empty-float {
+  animation: empty-float 3.2s ease-in-out infinite;
+}
+@keyframes empty-line {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  35%,
+  80% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: 1;
+  }
+}
+.empty-line {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: empty-line 3.2s ease-in-out infinite;
+}
+@keyframes empty-wave {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.empty-wave {
+  animation: empty-wave 1.6s ease-in-out infinite;
+}
+@keyframes empty-pause {
+  50% {
+    opacity: 0.45;
+  }
+}
+.empty-pause {
+  animation: empty-pause 2s ease-in-out infinite;
+}
+/* The other empty lists: the glass looks around, people bob, the lock clicks, the sun glows. */
+.empty-float,
+.empty-search,
+.empty-bob,
+.empty-shackle,
+.empty-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes empty-search {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  25% {
+    transform: translate(4px, -3px);
+  }
+  50% {
+    transform: translate(0, -5px);
+  }
+  75% {
+    transform: translate(-4px, -2px);
+  }
+}
+.empty-search {
+  animation: empty-search 3.2s ease-in-out infinite;
+}
+@keyframes empty-bob {
+  50% {
+    transform: translateY(-4px);
+  }
+}
+.empty-bob {
+  animation: empty-bob 1.6s ease-in-out infinite;
+}
+@keyframes empty-shackle {
+  0%,
+  45%,
+  100% {
+    transform: translateY(0);
+  }
+  20%,
+  30% {
+    transform: translateY(-5px);
+  }
+}
+.empty-shackle {
+  animation: empty-shackle 2.8s ease-in-out infinite;
+}
+@keyframes empty-pulse {
+  50% {
+    transform: scale(1.3);
+    opacity: 0.7;
+  }
+}
+.empty-pulse {
+  animation: empty-pulse 2.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .empty-float,
+  .empty-line,
+  .empty-wave,
+  .empty-pause,
+  .empty-search,
+  .empty-bob,
+  .empty-shackle,
+  .empty-pulse {
+    animation: none;
+  }
+  .empty-line {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* No scroll bars anywhere in the app: everything still scrolls by touch, wheel, trackpad and keyboard. */
+* {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+ * Toasts (useToast in ui.tsx): rise from below the screen to their place, drop back down when they go, and fade where
+ * they are when a newer one replaces them. Centred across by the animation itself (left: 50% and -50% of their width).
+ */
+@keyframes toast-in {
+  0% {
+    transform: translate(-50%, calc(100% + 8rem));
+  }
+  70% {
+    transform: translate(-50%, -6px);
+  }
+  100% {
+    transform: translate(-50%, 0);
+  }
+}
+.toast-in {
+  animation: toast-in 420ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+/* Speeds up as it goes, so it's clearly leaving. 320ms, matching TOAST_OUT_MS. */
+@keyframes toast-out {
+  from {
+    transform: translate(-50%, 0);
+  }
+  to {
+    transform: translate(-50%, calc(100% + 8rem));
+  }
+}
+.toast-out {
+  pointer-events: none;
+  animation: toast-out 320ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+}
+/* 200ms, matching TOAST_FADE_MS. */
+@keyframes toast-fade {
+  from {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(0.94);
+  }
+}
+.toast-fade {
+  pointer-events: none;
+  animation: toast-fade 200ms ease-in forwards;
+}
+@keyframes copied-dot {
+  0% {
+    transform: scale(0);
+  }
+  60% {
+    transform: scale(1.2);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.copied-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(0);
+  animation: copied-dot 360ms 220ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+@keyframes copied-ring {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+.copied-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: copied-ring 650ms 380ms ease-out forwards;
+}
+@keyframes copied-tick {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.copied-tick {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: copied-tick 380ms 460ms ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Toasts fade in and out in place, with the tick already drawn. */
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 0);
+    }
+    to {
+      transform: translate(-50%, 0);
+    }
+  }
+  @keyframes toast-out {
+    from {
+      transform: translate(-50%, 0);
+    }
+    to {
+      opacity: 0;
+      transform: translate(-50%, 0);
+    }
+  }
+  .copied-dot,
+  .copied-tick {
+    animation: none;
+    transform: none;
+    stroke-dashoffset: 0;
+  }
+  .copied-ring {
+    display: none;
+  }
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "./empty-state";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { isAvailable, previewKind, type Message } from "@landrop/protocol";
@@ -78,7 +79,7 @@ export function ChatFiles({
       <div className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
         {tab === "media" ? (
           media.length === 0 ? (
-            <Empty>No photos or videos in this chat yet.</Empty>
+            <EmptyState kind="media" title="No photos or videos yet">Photos and videos sent in this chat show up here.</EmptyState>
           ) : (
             <ul className="grid grid-cols-3 gap-0.5 p-0.5 sm:grid-cols-4 md:grid-cols-6">
               {media.map((m) => {
@@ -112,7 +113,7 @@ export function ChatFiles({
             </ul>
           )
         ) : files.length === 0 ? (
-          <Empty>No files in this chat yet.</Empty>
+          <EmptyState kind="files" title="No files yet">Files sent in this chat show up here.</EmptyState>
         ) : (
           <ul className="py-1">
             {files.map((m) => {
@@ -128,11 +129,11 @@ export function ChatFiles({
               const row = (
                 <>
                   {a.folder ? (
-                    <span className="flex size-10 shrink-0 items-center justify-center rounded-[6px] bg-[#ffbc38] text-white">
+                    <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-[#ffbc38] text-white">
                       <FolderIcon size={24} />
                     </span>
                   ) : (
-                    <span className="flex h-10 w-[34px] shrink-0 items-end justify-center rounded-[4px] bg-[#e5484d] pb-1 text-[9px] font-bold uppercase text-white">
+                    <span className="flex h-10 w-[34px] shrink-0 items-end justify-center rounded-sm bg-[#e5484d] pb-1 text-[9px] font-bold uppercase text-white">
                       {a.name.includes(".") ? a.name.split(".").pop()!.slice(0, 4) : "file"}
                     </span>
                   )}
@@ -185,4 +186,3 @@ export function ChatFiles({
   );
 }
 
-const Empty = ({ children }: { children: string }) => <p className="px-6 py-16 text-center text-[14px] text-muted">{children}</p>;

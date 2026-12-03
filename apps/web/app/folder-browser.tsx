@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "./empty-state";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FolderFile, FolderListing, Message } from "@landrop/protocol";
@@ -192,7 +193,9 @@ export function FolderBrowser({
               </li>
             )}
             {listing.folders.length === 0 && listing.files.length === 0 && (
-              <li className="px-6 py-12 text-center text-[14px] text-muted">This folder is empty.</li>
+              <li>
+                <EmptyState kind="folder" title="This folder is empty" />
+              </li>
             )}
           </ul>
         )}

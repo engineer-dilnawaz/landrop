@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "./empty-state";
 import { useState } from "react";
 import { MAX_GROUP_NAME_LENGTH, type Group } from "@landrop/protocol";
 import { ChatAvatar } from "./chat-list";
@@ -98,10 +99,16 @@ export function GroupMembersSheet({
             );
           })}
           {contacts.length === 0 && (
-            <li className="px-6 py-6 text-center text-[14px] text-muted">
-              {mode === "create"
-                ? "No other devices have joined yet. Add one with the QR code first."
-                : "Every device that has joined is already in this group."}
+            <li>
+              {mode === "create" ? (
+                <EmptyState kind="devices" title="No other devices yet">
+                  Add one with the QR code first.
+                </EmptyState>
+              ) : (
+                <EmptyState kind="groups" title="Everyone’s already here">
+                  Every device that has joined is already in this group.
+                </EmptyState>
+              )}
             </li>
           )}
         </ul>

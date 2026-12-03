@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "./empty-state";
 import type { NetworkDevice, NetworkDeviceKind } from "@landrop/protocol";
 import { ChatAvatar } from "./chat-list";
 import { useEffect, useState, type ReactNode } from "react";
@@ -128,9 +129,9 @@ export function DevicePicker({
             )}
             <LanDropSection devices={otherLanDrops} onJoin={onJoinLanDrop} />
             {onLanDrop.length === 0 && otherLanDrops.length === 0 && (
-              <p className="px-5 py-6 text-center text-[14px] text-muted">
-                No other devices yet. Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
-              </p>
+              <EmptyState kind="devices" title="No other devices yet">
+                Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
+              </EmptyState>
             )}
           </>
         ) : (

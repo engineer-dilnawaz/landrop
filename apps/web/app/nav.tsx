@@ -1,10 +1,10 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Avatar, ChatsIcon, DevicesIcon, Logo, QrIcon, SettingsIcon } from "./ui";
+import { Avatar, ChatsIcon, ClipboardIcon, DevicesIcon, Logo, QrIcon, SettingsIcon } from "./ui";
 
 /** Which list the left column shows, like WhatsApp's Chats / Settings tabs. */
-export type Panel = "chats" | "devices" | "settings";
+export type Panel = "chats" | "devices" | "clipboard" | "settings";
 
 interface NavProps {
   panel: Panel;
@@ -16,8 +16,10 @@ interface NavProps {
 }
 
 /** The narrow icon strip on the far left of WhatsApp Web. Computers only. */
-export function Rail({ panel, unread, selfName, selfId, onPanel, onInvite, onHome }: NavProps & {
-  /** The mark: closes the open chat, like Close chat in its menu. */
+export function Rail({ panel, unread, selfName, selfId, inviting, onPanel, onInvite, onHome }: NavProps & {
+  /** The QR code screen is open. */
+  inviting: boolean;
+  /** The mark: from anywhere, back to the welcome screen with Chats selected. */
   onHome: () => void;
 }) {
   return (
@@ -25,17 +27,20 @@ export function Rail({ panel, unread, selfName, selfId, onPanel, onInvite, onHom
       aria-label="LANDrop"
       className="hidden w-[72px] shrink-0 flex-col items-center gap-2 bg-bar py-4 md:flex"
     >
-      {/* The mark, so the app is recognisable at a glance. Pressing it closes the open chat. */}
-      <button onClick={onHome} aria-label="Close the chat" title="LANDrop" className="mb-3 flex size-11 items-center justify-center text-accent">
+      {/* The mark, so the app is recognisable at a glance. Pressing it goes home: the welcome screen, Chats selected. */}
+      <button onClick={onHome} aria-label="Home" title="LANDrop" className="mb-3 flex size-11 items-center justify-center text-accent">
         <Logo size={34} />
       </button>
-      <RailButton label="Chats" active={panel === "chats"} onClick={() => onPanel("chats")} badge={unread}>
+      <RailButton label="Chats" active={!inviting && panel === "chats"} onClick={() => onPanel("chats")} badge={unread}>
         <ChatsIcon bold={panel === "chats"} />
       </RailButton>
-      <RailButton label="Devices" active={panel === "devices"} onClick={() => onPanel("devices")}>
+      <RailButton label="Devices" active={!inviting && panel === "devices"} onClick={() => onPanel("devices")}>
         <DevicesIcon bold={panel === "devices"} />
       </RailButton>
-      <RailButton label="Add a device: show QR code" onClick={onInvite}>
+      <RailButton label="Clipboard" active={!inviting && panel === "clipboard"} onClick={() => onPanel("clipboard")}>
+        <ClipboardIcon bold={panel === "clipboard"} />
+      </RailButton>
+      <RailButton label="Add a device: show QR code" active={inviting} onClick={onInvite}>
         <QrIcon />
       </RailButton>
       <span className="flex-1" />
@@ -95,12 +100,13 @@ export function BottomTabs({ panel, unread, onPanel }: Pick<NavProps, "panel" | 
   const tabs: { id: Panel; label: string; icon: (bold: boolean) => ReactNode }[] = [
     { id: "chats", label: "Chats", icon: (bold) => <ChatsIcon bold={bold} /> },
     { id: "devices", label: "Devices", icon: (bold) => <DevicesIcon bold={bold} /> },
+    { id: "clipboard", label: "Clipboard", icon: (bold) => <ClipboardIcon bold={bold} /> },
     { id: "settings", label: "Settings", icon: (bold) => <SettingsIcon bold={bold} /> },
   ];
   return (
     <nav
       aria-label="LANDrop"
-      className="grid shrink-0 grid-cols-3 bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="grid shrink-0 grid-cols-4 bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
     >
       {tabs.map((t) => (
         <button

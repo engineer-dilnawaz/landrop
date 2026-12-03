@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "./empty-state";
 import DOMPurify from "dompurify";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -230,7 +231,7 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, li
         ) : "error" in loaded ? (
           <p className="px-6 py-12 text-center text-[14px] text-muted">{loaded.error}</p>
         ) : !text ? (
-          <p className="px-6 py-12 text-center text-[14px] text-muted">This file is empty.</p>
+          <EmptyState kind="files" title="This file is empty" />
         ) : formatted && readme !== undefined ? (
           // Cleaned by DOMPurify: see cleanMarkdown.
           <article className="markdown mx-auto max-w-3xl px-5 py-6 md:px-8" dangerouslySetInnerHTML={{ __html: readme }} />

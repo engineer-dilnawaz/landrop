@@ -462,11 +462,11 @@ function AppearancePage() {
 /** A miniature chat in the theme's own colours; "system" shows both halves. */
 function ThemePreview({ mode }: { mode: Theme }) {
   const scene = (dark: boolean) => (
-    <div className={`absolute inset-0 flex flex-col gap-1.5 p-2 ${dark ? "bg-[#09090b]" : "bg-[#fafafa]"}`}>
-      <span className={`h-1.5 w-8 rounded-full ${dark ? "bg-[#27272a]" : "bg-[#e4e4e7]"}`} />
-      <span className={`h-3 w-14 rounded-md ${dark ? "bg-[#18181b]" : "bg-white"}`} />
-      <span className={`ml-auto h-3 w-10 rounded-md ${dark ? "bg-[#065f46]" : "bg-[#d1fae5]"}`} />
-      <span className={`h-3 w-12 rounded-md ${dark ? "bg-[#18181b]" : "bg-white"}`} />
+    <div className={`absolute inset-0 flex flex-col gap-1.5 p-2 ${dark ? "bg-[#0e1418]" : "bg-[#efeae2]"}`}>
+      <span className={`h-1.5 w-8 rounded-full ${dark ? "bg-[#26313a]" : "bg-[#e3dccf]"}`} />
+      <span className={`h-3 w-14 rounded-md ${dark ? "bg-[#202b31]" : "bg-white"}`} />
+      <span className={`ml-auto h-3 w-10 rounded-md ${dark ? "bg-[#0a5c48]" : "bg-[#d9f7d2]"}`} />
+      <span className={`h-3 w-12 rounded-md ${dark ? "bg-[#202b31]" : "bg-white"}`} />
     </div>
   );
   return (
