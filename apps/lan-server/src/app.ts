@@ -24,6 +24,15 @@ import {
   SubmitChecksumRequestSchema,
   UpdateChatMetaRequestSchema,
   MergeDevicesRequestSchema,
+  HandoverRequestSchema,
+  HandoverClaimSchema,
+  type HandoverClaimed,
+  PasskeyChallengeRequestSchema,
+  NotificationsReadRequestSchema,
+  describeNotification,
+  type AppNotification,
+  PasskeyRegisterRequestSchema,
+  PasskeyRestoreRequestSchema,
   RenameNetworkDeviceRequestSchema,
   InviteRequestSchema,
   IncomingInviteSchema,
@@ -49,6 +58,7 @@ import { hardwareAddressOf, inSubnet, neighboursReadable as hostNeighboursReadab
 import { FolderIndex } from "./folder.js";
 import { zipFolder } from "./zip.js";
 import { isAllowedOrigin } from "./origin.js";
+import { verifyAssertion, verifyRegistration } from "./passkey.js";
 
 export interface AppOptions {
   dataDir: string;
@@ -89,6 +99,8 @@ export interface AppOptions {
   onInvite?: (from: { name: string; url: string }) => Promise<boolean>;
   /** The history file couldn't be saved to (disk full, access refused) or had vanished; the host app tells its user. */
   onStorageProblem?: (problem: StorageProblem) => void;
+  /** Something new in the Notifications tab of this computer's own LANDrop, worded, so the host app can show an alert. */
+  onNotification?: (notification: { text: string; link: string }) => void;
 }
 
 interface Session {
@@ -99,6 +111,10 @@ interface Session {
   address: string;
   /** This computer's own LANDrop window rather than a guest. */
   host: boolean;
+  /** The Android app's background connection, only for notifications: not shown as online, never sent typing. */
+  background: boolean;
+  /** Shows and shares live drafts. */
+  liveTyping: boolean;
 }
 
 /**
@@ -116,6 +132,8 @@ const PEER_RETRY_MS = 15_000;
 const PEER_TIMEOUT_MS = 10_000;
 /** How long an address is taken to still belong to the same phone. */
 const SAME_ADDRESS_MS = 24 * 60 * 60 * 1000;
+/** How long a fresh browser's first hello waits for its phone's hardware address before joining as a new device. */
+const RESTORE_LOOKUP_MS = 2000;
 
 type MessageParams = { id: string };
 
@@ -131,6 +149,7 @@ export async function buildApp({
   neighboursReadable = hostNeighboursReadable,
   machineOf = async (address) => (isHost(address) ? "host" : hardwareAddressOf(address)),
   onMessage,
+  onNotification,
   onFeedback,
   onInvite,
   onStorageProblem,
@@ -152,7 +171,19 @@ export async function buildApp({
   /** Devices that have connected from the host machine itself, i.e. the host app's own chat window. */
   const hostDeviceIds = new Set<string>();
 
-  const online = (): Device[] => [...new Map([...sessions.values()].map((s) => [s.device.id, s.device])).values()];
+  const online = (): Device[] => [...new Map([...sessions.values()].filter((s) => !s.background).map((s) => [s.device.id, s.device])).values()];
+  const sendToDevice = (deviceId: string, event: ServerEvent) => {
+    const data = JSON.stringify(event);
+    for (const [socket, s] of sessions) if (s.device.id === deviceId && socket.readyState === socket.OPEN) socket.send(data);
+  };
+  /** Adds to a device's Notifications tab, tells its open tabs, and the host app when it's this computer's own. */
+  const notifyDevice = (deviceId: string, n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "link">) => {
+    const notification = store.notify(deviceId, n);
+    sendToDevice(deviceId, { type: "notification:created", notification });
+    if (hostDeviceIds.has(deviceId)) {
+      onNotification?.({ text: describeNotification(n, (id) => store.deviceName(id) ?? "A device"), link: n.link });
+    }
+  };
   /** Sends to every connected device, or only to the members of a private chat or group (plus any devices in `alsoTo`). */
   const broadcast = (event: ServerEvent, chatId: string = GROUP_CHAT_ID, alsoTo: string[] = []) => {
     const members = store.members(chatId) ?? [];
@@ -477,6 +508,20 @@ export async function buildApp({
     return store.machineAt(address, platform, deviceId, Date.now() - SAME_ADDRESS_MS) ?? machineId(`address:${address}:${deviceId}`);
   }
 
+  /**
+   * The device last used on the phone at this address, found by its hardware address. Only a real hardware
+   * address counts, never the address alone, which the router may since have given to another phone. Waits
+   * briefly: past that, the browser joins as a new device.
+   */
+  async function restorableAt(address: string): Promise<{ id: string; name: string } | undefined> {
+    const timeout = new Promise<undefined>((resolve) => setTimeout(resolve, RESTORE_LOOKUP_MS));
+    const key = await Promise.race([machineOf(address), timeout]);
+    if (!key || key === "host") return undefined;
+    const id = store.latestOn(machineId(key));
+    const known = id ? store.directory().find((d) => d.id === id) : undefined;
+    return known && { id: known.id, name: known.name };
+  }
+
   let networkScan: { at: number; devices: Promise<ScannedDevice[]> } | undefined;
   app.get(routes.network, async (request) => {
     authenticate(request);
@@ -517,6 +562,8 @@ export async function buildApp({
 
   app.get(routes.ws, { websocket: true }, (socket, request) => {
     let session: Session | undefined;
+    // Set while a fresh browser's hello waits for the host to recognise its phone.
+    let restoring = false;
     let alive = true;
     socket.on("pong", () => (alive = true));
     const heartbeat = setInterval(() => {
@@ -545,63 +592,119 @@ export async function buildApp({
       const message = parsed.data;
 
       if (message.type === "hello") {
-        if (session) return reply({ type: "error", message: "Already joined" });
-        if (!store.authenticateDevice(message.deviceId, message.deviceSecret, message.name)) {
-          reply({ type: "error", message: "This device identity is already used by another device." });
-          return socket.close(1008, "Device identity mismatch");
-        }
-        session = {
-          device: { id: message.deviceId, name: message.name },
-          token: randomBytes(32).toString("base64url"),
-          // Scoped to the device so another device can't claim this tab's live files.
-          tab: `${message.deviceId}:${message.tabId}`,
-          address: normalizeAddress(request.socket.remoteAddress),
-          host: isHost(request.socket.remoteAddress),
+        if (session || restoring) return reply({ type: "error", message: "Already joined" });
+        const join = () => {
+          const isNew = !store.hasDevice(message.deviceId);
+          if (!store.authenticateDevice(message.deviceId, message.deviceSecret, message.name)) {
+            reply({ type: "error", message: "This device identity is already used by another device." });
+            return socket.close(1008, "Device identity mismatch");
+          }
+          session = {
+            device: { id: message.deviceId, name: message.name },
+            token: randomBytes(32).toString("base64url"),
+            // Scoped to the device so another device can't claim this tab's live files.
+            tab: `${message.deviceId}:${message.tabId}`,
+            address: normalizeAddress(request.socket.remoteAddress),
+            host: isHost(request.socket.remoteAddress),
+            background: !!message.background,
+            liveTyping: !!message.liveTyping,
+          };
+          const platform = platformOf(request.headers["user-agent"]);
+          store.setConnection(message.deviceId, platform, session.address);
+          if (!session.background) live.tabConnected(session.tab);
+          for (const other of sessions.values()) {
+            if (other.device.id === session.device.id) other.device.name = session.device.name;
+          }
+          sessions.set(socket, session);
+          sessionByToken.set(session.token, session);
+          const { device, address } = session;
+          const qrScans = message.viaQr && !session.background ? store.recordQrScan(device.id) : store.qrScans();
+          // Worked out after joining, so a slow lookup never delays it; lists group browsers once it's known.
+          machineOf(address)
+            .then((key) => {
+              if (!sessions.has(socket)) return;
+              const found = key ? machineId(key) : machineByAddress(device.id, address, platform);
+              if (!found) return;
+              const machine = store.setMachine(device.id, found);
+              for (const s of sessions.values()) if (s.device.id === device.id) s.device.machine = machine;
+              broadcast({ type: "presence:update", online: online() });
+            })
+            .catch((err) => app.log.warn(err, "couldn't identify the device's machine"));
+          reply({
+            type: "session:welcome",
+            self: session.device,
+            token: session.token,
+            online: online(),
+            // Joined computers are this computer's user's contacts alone.
+            directory: store.directory().filter((d) => session!.host || !d.computer),
+            // The background connection only needs names, for its notifications: no history.
+            messages: session.background ? [] : store.history(session.device.id, HISTORY_LIMIT),
+            groups: store.groupsOf(session.device.id),
+            reads: store.readsFor(session.device.id),
+            chatMeta: store.metaFor(session.device.id),
+            isHost: isHost(request.socket.remoteAddress),
+            qrScans,
+            clips: session.background ? [] : store.clips(session.device.id),
+            notifications: session.background ? [] : store.notificationsFor(session.device.id),
+          });
+          if (session.background) return;
+          if (isHost(request.socket.remoteAddress)) hostDeviceIds.add(session.device.id);
+          if (message.viaQr) broadcast({ type: "qr:scanned", scans: qrScans });
+          if (isNew) {
+            for (const other of store.directory()) {
+              if (other.computer || other.id === device.id) continue;
+              notifyDevice(other.id, { kind: "joined", deviceId: device.id, link: `#/chat/${encodeURIComponent(privateChatId(other.id, device.id))}` });
+            }
+          }
+          return broadcast({ type: "presence:update", online: online() });
         };
-        const platform = platformOf(request.headers["user-agent"]);
-        store.setConnection(message.deviceId, platform, session.address);
-        live.tabConnected(session.tab);
-        for (const other of sessions.values()) {
-          if (other.device.id === session.device.id) other.device.name = session.device.name;
+        if (!message.fresh || isHost(request.socket.remoteAddress)) return join();
+        // A fresh identity the host already knows is the Android app's fixed one, back after a reinstall that lost the
+        // device's name: give the name back rather than taking the one the app guessed.
+        if (store.hasDevice(message.deviceId)) {
+          const known = store.directory().find((d) => d.id === message.deviceId);
+          if (!known || !store.authenticateDevice(message.deviceId, message.deviceSecret, known.name)) return join();
+          reply({ type: "session:restore", deviceId: known.id, deviceSecret: message.deviceSecret, name: known.name });
+          return socket.close(1000, "Restored");
         }
-        sessions.set(socket, session);
-        sessionByToken.set(session.token, session);
-        const { device, address } = session;
-        const qrScans = message.viaQr ? store.recordQrScan(device.id) : store.qrScans();
-        // Worked out after joining, so a slow lookup never delays it; lists group browsers once it's known.
-        machineOf(address)
-          .then((key) => {
-            if (!sessions.has(socket)) return;
-            const found = key ? machineId(key) : machineByAddress(device.id, address, platform);
-            if (!found) return;
-            const machine = store.setMachine(device.id, found);
-            for (const s of sessions.values()) if (s.device.id === device.id) s.device.machine = machine;
-            broadcast({ type: "presence:update", online: online() });
-          })
-          .catch((err) => app.log.warn(err, "couldn't identify the device's machine"));
-        reply({
-          type: "session:welcome",
-          self: session.device,
-          token: session.token,
-          online: online(),
-          // Joined computers are this computer's user's contacts alone.
-          directory: store.directory().filter((d) => session!.host || !d.computer),
-          messages: store.history(session.device.id, HISTORY_LIMIT),
-          groups: store.groupsOf(session.device.id),
-          reads: store.readsFor(session.device.id),
-          chatMeta: store.metaFor(session.device.id),
-          isHost: isHost(request.socket.remoteAddress),
-          qrScans,
-          clips: store.clips(session.device.id),
-        });
-        if (isHost(request.socket.remoteAddress)) hostDeviceIds.add(session.device.id);
-        if (message.viaQr) broadcast({ type: "qr:scanned", scans: qrScans });
-        return broadcast({ type: "presence:update", online: online() });
+        // A browser that has just made up its identity may be on a phone the host knows: if so it gets that device back.
+        restoring = true;
+        restorableAt(normalizeAddress(request.socket.remoteAddress))
+          .catch(() => undefined)
+          .then((known) => {
+            restoring = false;
+            if (socket.readyState !== socket.OPEN) return;
+            if (!known) return join();
+            reply({ type: "session:restore", deviceId: known.id, deviceSecret: store.addDeviceKey(known.id), name: known.name });
+            socket.close(1000, "Restored");
+          });
+        return;
       }
 
       if (!session) return reply({ type: "error", message: "Send hello first" });
 
       if (message.type === "ping") return reply({ type: "pong" });
+
+      if (message.type === "liveTyping") {
+        session.liveTyping = message.on;
+        return;
+      }
+
+      if (message.type === "typing") {
+        if (session.background) return;
+        const members = store.members(message.chatId);
+        if (!members || (members !== "everyone" && !members.includes(session.device.id))) return;
+        const { chatId, typing, attachments } = message;
+        const sharesDraft = session.liveTyping && typing && message.draft !== undefined;
+        for (const [socket, s] of sessions) {
+          if (s.background || s.device.id === session.device.id || socket.readyState !== socket.OPEN) continue;
+          if (members !== "everyone" && !members.includes(s.device.id)) continue;
+          // Drafts only between two devices that both chose live typing.
+          const draft = sharesDraft && s.liveTyping ? message.draft : undefined;
+          socket.send(JSON.stringify({ type: "typing", chatId, deviceId: session.device.id, typing, ...(draft !== undefined ? { draft } : {}), ...(attachments ? { attachments } : {}) } satisfies ServerEvent));
+        }
+        return;
+      }
 
       if (message.type === "clip:share") {
         const clip = store.shareClip(session.device.id, message.text);
@@ -611,15 +714,24 @@ export async function buildApp({
       if (message.type === "clip:copied") {
         const copied = store.copiedClip(message.id, session.device.id);
         if (!copied) return;
-        const event = JSON.stringify({ type: "clip:copied", id: message.id, copy: copied.copy } satisfies ServerEvent);
-        for (const [socket, s] of sessions) if (s.device.id === copied.sharer && socket.readyState === socket.OPEN) socket.send(event);
+        sendToDevice(copied.sharer, { type: "clip:copied", id: message.id, copy: copied.copy });
+        const clip = store.sharedClip(message.id);
+        notifyDevice(copied.sharer, { kind: "clip-copied", deviceId: session.device.id, excerpt: clip && excerptOf(clip.text), link: "#/clipboard" });
         return;
       }
 
       if (message.type === "clip:unshare") {
+        const clip = store.sharedClip(message.id);
         const result = store.unshareClip(message.id, session.device.id, session.host);
         if (result === "denied") return reply({ type: "error", message: "Only whoever shared this can stop sharing it" });
-        return result === "removed" && broadcast({ type: "clip:unshared", id: message.id });
+        if (result !== "removed") return;
+        broadcast({ type: "clip:unshared", id: message.id });
+        // Everyone who could see it hears it's gone, including its sharer when the host took it back.
+        for (const other of store.directory()) {
+          if (other.computer || other.id === session.device.id) continue;
+          notifyDevice(other.id, { kind: "clip-unshared", deviceId: session.device.id, excerpt: clip && excerptOf(clip.text), link: "#/clipboard" });
+        }
+        return;
       }
 
       if (message.type === "profile:update") {
@@ -645,7 +757,8 @@ export async function buildApp({
       sessions.delete(socket);
       sessionByToken.delete(session.token);
       const { id } = session.device;
-      if (!shuttingDown && ![...sessions.values()].some((s) => s.device.id === id)) {
+      // Gone once its last page is: the Android app's background connection doesn't keep it here.
+      if (!shuttingDown && !session.background && ![...sessions.values()].some((s) => s.device.id === id && !s.background)) {
         try {
           store.touch(id);
         } catch (err) {
@@ -653,6 +766,7 @@ export async function buildApp({
         }
         store.failUploadsFrom(id).catch((err) => app.log.error(err, "failing uploads failed"));
       }
+      if (session.background) return;
       if (!shuttingDown) live.tabDisconnected(session.tab);
       broadcast({ type: "presence:update", online: online() });
     });
@@ -804,6 +918,98 @@ export async function buildApp({
     }
     broadcast({ type: "presence:update", online: online() });
     return { devices: merged };
+  });
+
+  // ---------- Moving a device to another address of this LANDrop ----------
+
+  /**
+   * The page at one of this computer's addresses (its IP) hands its device to the page at another (its
+   * .local name, which survives the router giving the computer a new IP). Browsers keep a page's saved data
+   * per address, so the identity and settings travel through here, once, within a minute.
+   */
+  const handovers = new Map<string, { deviceId: string; storage: Record<string, string>; until: number }>();
+  const HANDOVER_MS = 60_000;
+
+  app.post(routes.handover, async (request) => {
+    const session = authenticate(request);
+    const { storage } = parse(HandoverRequestSchema, request.body);
+    const now = Date.now();
+    for (const [code, h] of handovers) if (h.until < now) handovers.delete(code);
+    const code = randomBytes(24).toString("base64url");
+    handovers.set(code, { deviceId: session.device.id, storage, until: now + HANDOVER_MS });
+    return { code };
+  });
+
+  app.post(routes.handoverClaim, async (request): Promise<HandoverClaimed> => {
+    const { code } = parse(HandoverClaimSchema, request.body);
+    const found = handovers.get(code);
+    handovers.delete(code);
+    const name = found && found.until >= Date.now() ? store.deviceName(found.deviceId) : undefined;
+    if (!found || !name) throw new HttpError(404, "That link has expired. Open LANDrop again from the QR code.");
+    return { deviceId: found.deviceId, deviceSecret: store.addDeviceKey(found.deviceId), name, storage: found.storage };
+  });
+
+  // ---------- Face ID restore ----------
+
+  /** What each passkey request must sign, kept until used or a few minutes pass. */
+  const passkeyChallenges = new Map<string, { purpose: "create" | "get"; deviceId: string; until: number }>();
+  const PASSKEY_CHALLENGE_MS = 5 * 60_000;
+  /** The challenge, once only and only for its purpose; a "create" one also only for the device that asked. */
+  const takeChallenge = (challenge: string, purpose: "create" | "get", deviceId: string) => {
+    const found = passkeyChallenges.get(challenge);
+    passkeyChallenges.delete(challenge);
+    if (!found || found.until < Date.now() || found.purpose !== purpose || (purpose === "create" && found.deviceId !== deviceId)) {
+      throw new HttpError(400, "That Face ID request has expired. Try again.");
+    }
+  };
+
+  app.get(routes.passkey, async (request) => ({ enabled: store.hasPasskey(authenticate(request).device.id) }));
+
+  app.post(routes.notificationsRead, async (request, reply) => {
+    const { device } = authenticate(request);
+    const { upTo } = parse(NotificationsReadRequestSchema, request.body);
+    store.readNotifications(device.id, upTo);
+    sendToDevice(device.id, { type: "notifications:read", upTo });
+    return reply.code(204).send();
+  });
+
+  app.post(routes.passkeyChallenge, async (request) => {
+    const session = authenticate(request);
+    const { purpose } = parse(PasskeyChallengeRequestSchema, request.body);
+    const now = Date.now();
+    for (const [c, v] of passkeyChallenges) if (v.until < now) passkeyChallenges.delete(c);
+    const challenge = randomBytes(32).toString("base64url");
+    passkeyChallenges.set(challenge, { purpose, deviceId: session.device.id, until: now + PASSKEY_CHALLENGE_MS });
+    return { challenge, host: hostname().replace(/\.local$/, "") };
+  });
+
+  app.post(routes.passkeyRegister, async (request, reply) => {
+    const session = authenticate(request);
+    const body = parse(PasskeyRegisterRequestSchema, request.body);
+    takeChallenge(body.challenge, "create", session.device.id);
+    let publicKey: string;
+    try {
+      publicKey = verifyRegistration(body, body.challenge);
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    store.addPasskey(body.credentialId, session.device.id, publicKey);
+    return reply.code(204).send();
+  });
+
+  app.post(routes.passkeyRestore, async (request) => {
+    const session = authenticate(request);
+    const body = parse(PasskeyRestoreRequestSchema, request.body);
+    takeChallenge(body.challenge, "get", session.device.id);
+    const passkey = store.passkey(body.credentialId);
+    const name = passkey && store.deviceName(passkey.deviceId);
+    if (!passkey || !name) throw new HttpError(404, "That Face ID isn't set up on this computer's LANDrop for this Wi-Fi.");
+    try {
+      verifyAssertion(body, body.challenge, passkey.publicKey);
+    } catch (err) {
+      throw new HttpError(403, (err as Error).message);
+    }
+    return { deviceId: passkey.deviceId, deviceSecret: store.addDeviceKey(passkey.deviceId), name };
   });
 
   app.get<{ Params: MessageParams }>(routes.deviceAvatar(":id"), async (request, reply) => {
@@ -1065,6 +1271,12 @@ export function orderJoinAddresses(interfaces: NodeJS.Dict<NetworkInterfaceInfo[
 }
 
 /** True when the request comes from the machine running this server. */
+/** The start of a clipboard entry, on one line, for a notification. */
+function excerptOf(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+}
+
 function isHostAddress(address: string | undefined): boolean {
   if (!address) return false;
   const normalized = normalizeAddress(address);

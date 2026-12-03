@@ -1,7 +1,20 @@
 {
   "rewrites": [
-    { "source": "/dashboard", "destination": "/dashboard.html" },
-    { "source": "/privacy", "destination": "/privacy.html" },
-    { "source": "/feedback", "destination": "/feedback.html" }
+    {
+      "source": "/dashboard",
+      "destination": "/dashboard.html"
+    },
+    {
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    },
+    {
+      "source": "/feedback",
+      "destination": "/feedback.html"
+    },
+    {
+      "source": "/passkey",
+      "destination": "/passkey.html"
+    }
   ]
 }

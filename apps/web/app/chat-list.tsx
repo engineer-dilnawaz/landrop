@@ -36,6 +36,8 @@ export interface ChatSummary {
   unread: number;
   /** Pinned to the top of the list on this device. */
   pinned?: boolean;
+  /** "typing…" or "Sam is typing…", shown in place of the last message. */
+  typing?: string;
   /** For a private chat: another computer's LANDrop joined with Devices → Join, or a phone or browser on this one. */
   device?: "computer" | "phone";
 }
@@ -184,7 +186,7 @@ export function ChatList({
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <p className="flex min-w-0 items-center gap-1 text-[13.5px] text-muted">
-                    <Preview text={chat.preview} />
+                    {chat.typing ? <span className="truncate font-medium text-foreground">{chat.typing}</span> : <Preview text={chat.preview} />}
                   </p>
                   {(chat.pinned || chat.unread > 0) && (
                     <span className="flex shrink-0 items-center gap-1.5">
@@ -311,7 +313,7 @@ export function ChatAvatar({
 }
 
 /** Today: the time; yesterday: "Yesterday"; this week: the weekday; otherwise a short date. */
-function formatListTime(at: number): string {
+export function formatListTime(at: number): string {
   const date = new Date(at);
   const today = new Date();
   if (date.toDateString() === today.toDateString()) return formatTime(at);

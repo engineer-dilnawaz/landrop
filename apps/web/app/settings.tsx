@@ -109,7 +109,7 @@ export type SettingsPage = "profile" | "appearance" | "chats" | "notifications" 
 const PAGES: { id: SettingsPage; label: string; hint: string; icon: ReactNode }[] = [
   { id: "profile", label: "Profile", hint: "Your name and avatar", icon: <PeopleIcon /> },
   { id: "appearance", label: "Appearance", hint: "Light, dark or follow this device", icon: <SunIcon /> },
-  { id: "chats", label: "Chats", hint: "Colour, text size and wallpaper", icon: <ChatsIcon /> },
+  { id: "chats", label: "Chats", hint: "Live typing, sending files and how chats look", icon: <ChatsIcon /> },
   { id: "notifications", label: "Notifications", hint: "Alerts for new messages", icon: <BellIcon /> },
   { id: "feedback", label: "Send feedback", hint: "Report a problem or suggest an idea", icon: <NewChatIcon /> },
   { id: "about", label: "About LANDrop", hint: "Version, what's new and updates", icon: <InfoIcon size={24} /> },
@@ -124,9 +124,12 @@ export function Settings({
   selfId,
   page,
   onPage,
+  passkey,
 }: {
   selfName?: string;
   selfId?: string;
+  /** Face ID restore, on phones: whether it's set up for this device, and setting it up. */
+  passkey?: { on: boolean; label: string; setUp: () => void };
   /** The page open on the right; on a phone, none until one is tapped. */
   page?: SettingsPage;
   onPage: (page: SettingsPage) => void;
@@ -171,7 +174,22 @@ export function Settings({
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[16px]">Install app</span>
-                <span className="block truncate text-[13px] text-muted">Add LANDrop to your home screen</span>
+                <span className="block truncate text-[13px] text-muted">{app.kind === "android-app" ? "Get the LANDrop Android app" : "Add LANDrop to your home screen"}</span>
+              </span>
+            </button>
+          )}
+          {passkey && (
+            <button onClick={passkey.setUp} className="flex w-full items-center gap-4 px-5 py-3 text-left hover:bg-hover">
+              <span className="flex size-10 shrink-0 items-center justify-center text-muted">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.5v1M15 9.5v1M12 9.5v3.5h-1M9.5 15.5a3.5 3.5 0 0 0 5 0" />
+                </svg>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[16px]">Restore with {passkey.label}</span>
+                <span className="block truncate text-[13px] text-muted">
+                  {passkey.on ? "On: a new phone can get this device back" : "Set up, so a new phone can get this device back"}
+                </span>
               </span>
             </button>
           )}
@@ -844,6 +862,42 @@ function ComputerSendingSetting() {
   );
 }
 
+const LIVE_TYPING_KEY = "landrop.liveTyping";
+/** Fired on window when Live typing is switched, so the open connection tells the host. */
+export const LIVE_TYPING_EVENT = "landrop:live-typing";
+
+/**
+ * Off (the default), what you write is never sent before you send it, and you don't see anyone else's draft
+ * either. On, you and others who turned it on see each other's drafts as they're written. Kept per device.
+ */
+export function liveTyping(): boolean {
+  try {
+    return localStorage.getItem(LIVE_TYPING_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+function LiveTypingSetting() {
+  const [on, setOn] = useState(liveTyping);
+  return (
+    <SwitchRow
+      label="Live typing"
+      hint={
+        on
+          ? "You see what others write as they type it, if they turned this on too, and they see yours."
+          : "Others only see that you're typing. Turn on to see each other's messages as they're written, with others who turned it on."
+      }
+      checked={on}
+      onChange={(next) => {
+        save(LIVE_TYPING_KEY, next ? "on" : "off");
+        setOn(next);
+        window.dispatchEvent(new Event(LIVE_TYPING_EVENT));
+      }}
+    />
+  );
+}
+
 function ChatLooks() {
   const [accent, setAccent] = useLook("accent");
   const [text, setText] = useLook("text");
@@ -853,6 +907,7 @@ function ChatLooks() {
       <h3 id="chats-title" className="sr-only">
         Chats
       </h3>
+      <LiveTypingSetting />
       <SendingSetting />
       <ComputerSendingSetting />
 

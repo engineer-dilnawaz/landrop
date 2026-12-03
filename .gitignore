@@ -47,3 +47,7 @@ next-env.d.ts
 # desktop app: bundled code and built installers
 /apps/desktop/dist/
 /apps/desktop/release/
+
+# The Android app, copied in by the release build
+/apps/web/public/LANDrop.apk
+/apps/web/public/LANDrop-version.json

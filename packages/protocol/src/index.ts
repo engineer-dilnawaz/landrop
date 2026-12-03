@@ -5,7 +5,7 @@ import { z } from "zod";
  * Bump PROTOCOL_VERSION on any incompatible change; the server refuses
  * clients that speak a different version instead of misinterpreting them.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const DEFAULT_LAN_PORT = 4545;
 
 /**
@@ -152,6 +152,33 @@ export type UpdateGroupRequest = z.input<typeof UpdateGroupRequestSchema>;
 /** The host says these devices are one phone or computer (its browsers), when LANDrop can't tell on its own. */
 export const MergeDevicesRequestSchema = z.object({ deviceIds: z.array(z.string().min(1).max(64)).min(2).max(MAX_GROUP_MEMBERS) });
 export type MergeDevicesRequest = z.input<typeof MergeDevicesRequestSchema>;
+
+/** A device's identity and saved settings, handed from the page at one address to the page at another. */
+export const HandoverRequestSchema = z.object({ storage: z.record(z.string().max(200), z.string().max(200_000)) });
+export type HandoverRequest = z.input<typeof HandoverRequestSchema>;
+export const HandoverClaimSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{20,64}$/) });
+/** The identity to take on, made for the claiming page, and the settings the other page had. */
+export interface HandoverClaimed {
+  deviceId: string;
+  deviceSecret: string;
+  name: string;
+  storage: Record<string, string>;
+}
+
+const Base64Url = z.string().regex(/^[A-Za-z0-9_-]+$/).max(4096);
+/** "create" sets Face ID restore up for this device; "get" restores a device on this phone. */
+export const NotificationsReadRequestSchema = z.object({ upTo: z.number().int().nonnegative() });
+export const PasskeyChallengeRequestSchema = z.object({ purpose: z.enum(["create", "get"]) });
+export const PasskeyRegisterRequestSchema = z.object({ challenge: Base64Url, credentialId: Base64Url, publicKey: Base64Url, clientDataJSON: Base64Url });
+export const PasskeyRestoreRequestSchema = z.object({
+  challenge: Base64Url,
+  credentialId: Base64Url,
+  clientDataJSON: Base64Url,
+  authenticatorData: Base64Url,
+  signature: Base64Url,
+});
+export type PasskeyRegisterRequest = z.input<typeof PasskeyRegisterRequestSchema>;
+export type PasskeyRestoreRequest = z.input<typeof PasskeyRestoreRequestSchema>;
 
 /** The host's own name for something on the Wi-Fi that isn't on LANDrop; an empty name clears it. */
 export const RenameNetworkDeviceRequestSchema = z.object({ address: z.string().max(45), name: z.string().trim().max(MAX_DEVICE_NAME_LENGTH) });
@@ -429,6 +456,9 @@ export function previewKind(attachment: Pick<Attachment, "mimeType" | "size">): 
 
 // ---------- WebSocket: client -> server ----------
 
+/** Live drafts are cut to their last this many characters. */
+export const MAX_LIVE_DRAFT = 300;
+
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("hello"),
@@ -440,7 +470,29 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     name: DeviceNameSchema,
     /** Set on the first hello of a page opened from the join QR code, so the host can count scans. */
     viaQr: z.literal(true).optional(),
+    /** Set when this browser has just made up its identity, so the host may recognise the phone and give its old one back. */
+    fresh: z.literal(true).optional(),
+    /** This device shows and shares live drafts (Settings → Chats → Live typing). */
+    liveTyping: z.boolean().optional(),
+    /**
+     * The Android app's background connection, there only to show notifications: it doesn't make the device look
+     * online and gets no history.
+     */
+    background: z.literal(true).optional(),
   }),
+  /**
+   * Typing in a chat: sent every few seconds while typing, and with `typing: false` on sending, clearing the box or
+   * leaving. The draft only reaches devices that also have live typing on; the host enforces it.
+   */
+  z.object({
+    type: z.literal("typing"),
+    chatId: z.string().max(200),
+    typing: z.boolean(),
+    draft: z.string().max(MAX_LIVE_DRAFT).optional(),
+    /** What's picked to send, like "1 photo, 2 PDFs". */
+    attachments: z.string().max(80).optional(),
+  }),
+  z.object({ type: z.literal("liveTyping"), on: z.boolean() }),
   z.object({ type: z.literal("profile:update"), name: DeviceNameSchema }),
   /** Are you still there? Phones check after waking, since a connection can die silently while they sleep. */
   z.object({ type: z.literal("ping") }),
@@ -470,6 +522,40 @@ export interface ClipCopy {
   at: number;
 }
 
+/**
+ * Something for one device's Notifications tab, kept by the host so a device that was away sees it later. Stored as
+ * what happened and who did it, so it shows their name as it is now; describeNotification words it.
+ */
+export interface AppNotification {
+  id: string;
+  at: number;
+  kind: "joined" | "clip-copied" | "clip-unshared";
+  /** Who joined, copied or stopped sharing. */
+  deviceId: string;
+  /** The start of the clipboard entry it's about. */
+  excerpt?: string;
+  /** Where tapping it goes: an address in the app, like "#/clipboard" or "#/chat/<id>". */
+  link: string;
+  read: boolean;
+}
+
+/** A notification in words, with each device's current name. */
+export function describeNotification(n: Pick<AppNotification, "kind" | "deviceId" | "excerpt">, nameOf: (deviceId: string) => string): string {
+  const who = nameOf(n.deviceId);
+  const quoted = n.excerpt ? ` “${n.excerpt}”` : " your shared entry";
+  switch (n.kind) {
+    case "joined":
+      return `${who} joined LANDrop`;
+    case "clip-copied":
+      return `${who} copied${quoted}`;
+    case "clip-unshared":
+      return `${who} stopped sharing${n.excerpt ? ` “${n.excerpt}”` : " a clipboard entry"}`;
+  }
+}
+
+/** Notifications kept per device; older ones drop off. */
+export const MAX_NOTIFICATIONS = 100;
+
 /** Shared clipboard entries kept by the host; older ones drop off. */
 export const MAX_SHARED_CLIPS = 100;
 
@@ -496,10 +582,23 @@ export type ServerEvent =
       qrScans: number;
       /** Clipboard entries shared with every device, newest first. */
       clips: SharedClip[];
+      /** This device's notifications, newest first. */
+      notifications: AppNotification[];
     }
+  /**
+   * Answers a fresh browser's hello: it's on a phone the host already knows, so it should be that device. The page
+   * keeps this identity and connects again with it; the socket is closed.
+   */
+  | { type: "session:restore"; deviceId: string; deviceSecret: string; name: string }
   | { type: "presence:update"; online: Device[] }
   /** The answer to a ping: this connection is alive. */
   | { type: "pong" }
+  /** To a chat's other members: someone is typing there, or stopped. `draft` only when both sides have live typing on. */
+  | { type: "typing"; chatId: string; deviceId: string; typing: boolean; draft?: string; attachments?: string }
+  /** To every tab of one device: something new for its Notifications tab. */
+  | { type: "notification:created"; notification: AppNotification }
+  /** To every tab of one device: it has seen its notifications up to then. */
+  | { type: "notifications:read"; upTo: number }
   /** To everyone: a device shared a clipboard entry. */
   | { type: "clip:shared"; clip: SharedClip }
   /** To everyone: a shared clipboard entry was taken back. */
@@ -572,6 +671,20 @@ export const routes = {
   deviceAvatar: (id: string) => `${API_PREFIX}/devices/${id}/avatar`,
   /** POST MergeDevicesRequest (host only) → { devices: KnownDevice[] }: from now on these are shown as one device. */
   mergeDevices: `${API_PREFIX}/devices/merge`,
+  /** POST HandoverRequest → { code }: a one-time code another page of this LANDrop can claim this device with, for a minute. */
+  handover: `${API_PREFIX}/handover`,
+  /** POST { code } (no session needed: the code is the proof) → HandoverClaimed. */
+  handoverClaim: `${API_PREFIX}/handover/claim`,
+  /** POST { upTo } → 204: this device has seen its notifications up to then. */
+  notificationsRead: `${API_PREFIX}/notifications/read`,
+  /** GET → { enabled }: whether this device has Face ID restore set up. */
+  passkey: `${API_PREFIX}/passkey`,
+  /** POST { purpose } → { challenge, host }: what the passkey must sign, valid for a few minutes. */
+  passkeyChallenge: `${API_PREFIX}/passkey/challenge`,
+  /** POST PasskeyRegisterRequest → 204: keeps a new passkey's public key for this device. */
+  passkeyRegister: `${API_PREFIX}/passkey/register`,
+  /** POST PasskeyRestoreRequest → { deviceId, deviceSecret, name }: the device the passkey belongs to, for this page to become. */
+  passkeyRestore: `${API_PREFIX}/passkey/restore`,
   /** GET ?dir=… → FolderListing: what's directly inside one subfolder ("" or no dir for the top). */
   folderFiles: (id: string) => `${API_PREFIX}/messages/${id}/folder`,
   /** GET ?path=…&token=… → one file from a shared folder (add &preview=1 to show a photo or video inline). */

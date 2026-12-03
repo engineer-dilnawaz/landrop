@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LANDrop's green, light at the top to deep at the bottom, as on the computer's icon. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <gradient
+        android:angle="270"
+        android:endColor="#047857"
+        android:startColor="#34D399" />
+</shape>

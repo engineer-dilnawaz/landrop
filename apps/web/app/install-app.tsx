@@ -10,8 +10,13 @@ type InstallOffer = Event & { prompt(): Promise<void> };
 const DISMISSED_KEY = "landrop.install-dismissed";
 const INSTALLED_KEY = "landrop.installed";
 let offer: InstallOffer | undefined;
+/** The LANDrop Android app, which the host serves next to this page when its release includes one. */
+const APK_PATH = "/LANDrop.apk";
+let apkServed = false;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
+/** Inside the LANDrop Android app, which needs no installing. */
+const inAndroidApp = () => typeof window !== "undefined" && "LANDropApp" in window;
 
 function markInstalled() {
   try {
@@ -31,6 +36,14 @@ if (typeof window !== "undefined") {
     offer = e as InstallOffer;
     notify();
   });
+  if (/Android/.test(navigator.userAgent) && !inAndroidApp()) {
+    void fetch(APK_PATH, { method: "HEAD" })
+      .then((res) => {
+        apkServed = res.ok;
+        notify();
+      })
+      .catch(() => undefined);
+  }
   window.addEventListener("appinstalled", () => {
     markInstalled();
     offer = undefined;
@@ -44,13 +57,16 @@ function subscribe(listener: () => void) {
 }
 
 /** Where installing makes sense: a phone's browser that isn't already running LANDrop as an app. */
-type Kind = "none" | "ios" | "android" | "android-ready";
+type Kind = "none" | "ios" | "android" | "android-ready" | "android-app";
 
 function read(): Kind {
   const ua = navigator.userAgent;
   const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   const android = /Android/.test(ua);
-  if (!ios && !android) return "none";
+  if ((!ios && !android) || inAndroidApp()) return "none";
+  // The app finds the computer by itself after the router gives it a new address, which a home screen shortcut
+  // can't, so it's offered even where the shortcut was added.
+  if (android && apkServed) return "android-app";
   const installed = matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone;
   if (installed || installedBefore()) return "none";
   return ios ? "ios" : offer ? "android-ready" : "android";
@@ -91,6 +107,11 @@ export function useInstallApp() {
     banner: kind !== "none" && !hidden,
     dismiss,
     install() {
+      if (kind === "android-app") {
+        const link = Object.assign(document.createElement("a"), { href: APK_PATH, download: "LANDrop.apk" });
+        link.click();
+        return setSteps(true);
+      }
       // LANDrop is on plain http, which Android only lets you add as a shortcut: its "Install app" fails there.
       if (offer && isSecureContext) void offer.prompt();
       else setSteps(true);
@@ -98,7 +119,7 @@ export function useInstallApp() {
     // Android can't tell when a shortcut was added, so once the steps have been shown the banner has done its job.
     sheet: steps ? (
       <InstallSteps
-        ios={kind === "ios"}
+        kind={kind === "ios" ? "ios" : kind === "android-app" ? "apk" : "shortcut"}
         onClose={() => {
           setSteps(false);
           dismiss();
@@ -147,7 +168,9 @@ function Pointer({ ios }: { ios: boolean }) {
   );
 }
 
-function InstallSteps({ ios, onClose }: { ios: boolean; onClose: () => void }) {
+function InstallSteps({ kind, onClose }: { kind: "ios" | "shortcut" | "apk"; onClose: () => void }) {
+  const ios = kind === "ios";
+  if (kind === "apk") return <ApkSteps onClose={onClose} />;
   const steps = ios
     ? [
         <>
@@ -184,5 +207,35 @@ function InstallSteps({ ios, onClose }: { ios: boolean; onClose: () => void }) {
         </div>
       </Sheet>
     </>
+  );
+}
+
+/** Installing the Android app from the file the host just sent: Android asks once to allow apps from Chrome. */
+function ApkSteps({ onClose }: { onClose: () => void }) {
+  const steps = [
+    <>When the download finishes, tap &ldquo;Open&rdquo; (or open LANDrop.apk from Downloads).</>,
+    <>If Android says it can&rsquo;t install apps from this source, tap Settings and turn on &ldquo;Allow from this source&rdquo;, then go back.</>,
+    <>Tap Install, then open LANDrop.</>,
+  ];
+  return (
+    <Sheet labelledBy="apk-title" onClose={onClose}>
+      <h2 id="apk-title" className="px-6 pb-1 pt-1 text-[20px] font-semibold tracking-tight">
+        Install the LANDrop app
+      </h2>
+      <p className="px-6 pb-3 text-[14px] text-muted">It finds this computer by itself, even after the router restarts, and keeps you the same device.</p>
+      <ol className="flex flex-col gap-3 px-6 pb-3">
+        {steps.map((step, i) => (
+          <li key={i} className="flex items-start gap-3 text-[15px]">
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-chip-on text-[13px] font-semibold text-chip-on-ink">{i + 1}</span>
+            <span className="pt-px">{step}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="flex justify-end px-5 pt-2">
+        <button onClick={onClose} className={TEXT_BUTTON} autoFocus>
+          Got it
+        </button>
+      </div>
+    </Sheet>
   );
 }

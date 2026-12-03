@@ -9,11 +9,13 @@ import {
   GROUP_CHAT_ID,
   MAX_AVATAR_BYTES,
   MAX_GROUP_MEMBERS,
+  MAX_NOTIFICATIONS,
   MAX_SHARED_CLIPS,
   chatMembers,
   isAvailable,
   isGroupId,
   privateChatId,
+  type AppNotification,
   type Attachment,
   type AttachmentStatus,
   type ChatRead,
@@ -49,6 +51,10 @@ function setUpSchema(db: DatabaseSync): void {
   if (!deviceColumns.includes("peer_url")) db.exec("ALTER TABLE devices ADD COLUMN peer_url TEXT");
   if (!deviceColumns.includes("peer_key")) db.exec("ALTER TABLE devices ADD COLUMN peer_key TEXT");
   if (!deviceColumns.includes("peer_self")) db.exec("ALTER TABLE devices ADD COLUMN peer_self TEXT");
+  // Further secrets a device can join with, given when a fresh browser turned out to be on its machine.
+  db.exec("CREATE TABLE IF NOT EXISTS device_keys (device_id TEXT NOT NULL, secret_hash TEXT NOT NULL)");
+  // Face ID restore: each passkey's public key, for the device it gives back. The private half stays on the phone.
+  db.exec("CREATE TABLE IF NOT EXISTS passkeys (credential_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, public_key TEXT NOT NULL, at INTEGER NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS network_names (key TEXT PRIMARY KEY, name TEXT NOT NULL)");
   // One row per page opened from the join QR code, so the code can show how often it was scanned.
   db.exec("CREATE TABLE IF NOT EXISTS qr_scans (at INTEGER NOT NULL, device_id TEXT NOT NULL)");
@@ -56,6 +62,9 @@ function setUpSchema(db: DatabaseSync): void {
   db.exec("CREATE TABLE IF NOT EXISTS shared_clips (id TEXT PRIMARY KEY, text TEXT NOT NULL, device_id TEXT NOT NULL, at INTEGER NOT NULL)");
   // Who copied each shared entry: one row per device, its latest copy.
   db.exec("CREATE TABLE IF NOT EXISTS clip_copies (clip_id TEXT NOT NULL, device_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (clip_id, device_id))");
+  // Each device's Notifications tab, newest kept; a device that was away sees what it missed.
+  db.exec("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, excerpt TEXT, link TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0)");
+  db.exec("CREATE INDEX IF NOT EXISTS notifications_device ON notifications (device_id, at)");
   // What a joined computer hasn't been told yet, in order; kept until it answers, so nothing is lost while it's asleep.
   db.exec("CREATE TABLE IF NOT EXISTS peer_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, peer_id TEXT NOT NULL, event TEXT NOT NULL)");
 }
@@ -382,7 +391,7 @@ export class ChatStore {
       | undefined;
     // A joined computer never connects as a device: it only talks to this LANDrop server to server.
     if (row?.peer_url) return false;
-    if (row && !timingSafeEqual(Buffer.from(row.secret_hash, "hex"), hash)) return false;
+    if (row && !timingSafeEqual(Buffer.from(row.secret_hash, "hex"), hash) && !this.hasDeviceKey(id, hash)) return false;
     this.db
       .prepare(
         `INSERT INTO devices (id, name, secret_hash, last_seen) VALUES (?, ?, ?, ?)
@@ -390,6 +399,50 @@ export class ChatStore {
       )
       .run(id, name, hash.toString("hex"), Date.now());
     return true;
+  }
+
+  /** Whether this device id has ever joined. */
+  hasDevice(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM devices WHERE id = ?").get(id);
+  }
+
+  /**
+   * A further secret for a device, for a browser that turned out to be on a machine the device is on (its data
+   * was cleared, or it's another browser on the same phone). The device's other secrets keep working.
+   */
+  addDeviceKey(id: string): string {
+    const secret = randomBytes(32).toString("hex");
+    this.db.prepare("INSERT INTO device_keys (device_id, secret_hash) VALUES (?, ?)").run(id, createHash("sha256").update(secret).digest("hex"));
+    return secret;
+  }
+
+  addPasskey(credentialId: string, deviceId: string, publicKey: string): void {
+    this.db
+      .prepare("INSERT INTO passkeys (credential_id, device_id, public_key, at) VALUES (?, ?, ?, ?) ON CONFLICT (credential_id) DO UPDATE SET device_id = excluded.device_id, public_key = excluded.public_key, at = excluded.at")
+      .run(credentialId, deviceId, publicKey, Date.now());
+  }
+
+  /** The device a passkey gives back and its public key, if it's one this LANDrop kept. */
+  passkey(credentialId: string): { deviceId: string; publicKey: string } | undefined {
+    const row = this.db.prepare("SELECT device_id, public_key FROM passkeys WHERE credential_id = ?").get(credentialId) as
+      | { device_id: string; public_key: string }
+      | undefined;
+    return row && { deviceId: row.device_id, publicKey: row.public_key };
+  }
+
+  hasPasskey(deviceId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM passkeys WHERE device_id = ?").get(deviceId);
+  }
+
+  /** A device's current name, if it's a device on this LANDrop (not a joined computer). */
+  deviceName(id: string): string | undefined {
+    const row = this.db.prepare("SELECT name FROM devices WHERE id = ? AND peer_url IS NULL").get(id) as { name: string } | undefined;
+    return row?.name;
+  }
+
+  private hasDeviceKey(id: string, hash: Buffer): boolean {
+    const rows = this.db.prepare("SELECT secret_hash FROM device_keys WHERE device_id = ?").all(id) as { secret_hash: string }[];
+    return rows.some((r) => timingSafeEqual(Buffer.from(r.secret_hash, "hex"), hash));
   }
 
   /**
@@ -548,6 +601,36 @@ export class ChatStore {
     const copy: ClipCopy = { deviceId, at: Date.now() };
     this.db.prepare("INSERT INTO clip_copies (clip_id, device_id, at) VALUES (?, ?, ?) ON CONFLICT (clip_id, device_id) DO UPDATE SET at = excluded.at").run(id, deviceId, copy.at);
     return { sharer: row.device_id, copy };
+  }
+
+  /** A shared clipboard entry's text and sharer, while it's shared. */
+  sharedClip(id: string): { text: string; deviceId: string } | undefined {
+    return this.db.prepare("SELECT text, device_id AS deviceId FROM shared_clips WHERE id = ?").get(id) as { text: string; deviceId: string } | undefined;
+  }
+
+  /** Keeps a notification for one device; its oldest beyond the limit drop off. */
+  notify(deviceId: string, n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "link">): AppNotification {
+    const notification: AppNotification = { id: randomUUID(), at: Date.now(), ...n, read: false };
+    this.db
+      .prepare("INSERT INTO notifications (id, device_id, at, kind, about, excerpt, link) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(notification.id, deviceId, notification.at, n.kind, n.deviceId, n.excerpt ?? null, n.link);
+    this.db
+      .prepare("DELETE FROM notifications WHERE device_id = ? AND id NOT IN (SELECT id FROM notifications WHERE device_id = ? ORDER BY at DESC LIMIT ?)")
+      .run(deviceId, deviceId, MAX_NOTIFICATIONS);
+    return notification;
+  }
+
+  /** One device's notifications, newest first. */
+  notificationsFor(deviceId: string): AppNotification[] {
+    const rows = this.db
+      .prepare("SELECT id, at, kind, about, excerpt, link, read FROM notifications WHERE device_id = ? ORDER BY at DESC LIMIT ?")
+      .all(deviceId, MAX_NOTIFICATIONS) as { id: string; at: number; kind: AppNotification["kind"]; about: string; excerpt: string | null; link: string; read: number }[];
+    return rows.map((r) => ({ id: r.id, at: r.at, kind: r.kind, deviceId: r.about, ...(r.excerpt ? { excerpt: r.excerpt } : {}), link: r.link, read: !!r.read }));
+  }
+
+  /** The device has seen its notifications up to then. */
+  readNotifications(deviceId: string, upTo: number): void {
+    this.db.prepare("UPDATE notifications SET read = 1 WHERE device_id = ? AND at <= ?").run(deviceId, upTo);
   }
 
   /** The host's word that these devices are one: they share a new machine that later lookups don't change. */

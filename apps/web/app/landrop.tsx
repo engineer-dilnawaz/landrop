@@ -15,6 +15,8 @@ import {
   privateChatId,
   routes,
   type ClientMessage,
+  type AppNotification,
+  MAX_NOTIFICATIONS,
   MAX_SHARED_CLIPS,
   type SharedClip,
   type FolderListing,
@@ -33,6 +35,7 @@ import {
 import { ChatList, type ChatKind, type ChatSummary } from "./chat-list";
 import { ChatView, type OpenChat } from "./chat-view";
 import { guessDeviceName } from "./device-name";
+import { claimHandover, finishPasskey, moveToLocalName, passkeyLabel, shouldTryLocalName, startPasskey, takeArrival, type Arrival } from "./device-move";
 import { DevicePicker, JoinLinkPane, type PickableDevice } from "./device-picker";
 import { GroupInfoSheet, GroupMembersSheet, type Contact } from "./group-sheets";
 import { JoinPane } from "./join-dialog";
@@ -54,12 +57,14 @@ import { MessageInfoSheet } from "./message-info";
 import { receiptOf, recipientsOf, type ReceiptContext, type Reads } from "./receipts";
 import { BottomTabs, Rail, type Panel } from "./nav";
 import { ClipboardPanel, useAutoShare } from "./clipboard";
+import { NotificationsPanel } from "./notifications";
 import { UpdateBar, WhatsNew } from "./host-update";
 import { DEFAULT_LOUNGE_NAME } from "./lounge";
 import { RenameChatSheet } from "./rename-chat";
 import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet } from "./selection";
-import { Settings, SettingsDetail, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
+import { Settings, SettingsDetail, liveTyping, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
+import { TYPING_SHOWS_MS, typingLabel, useTypingSender, type Typist } from "./typing";
 import { Sidebar } from "./sidebar";
 import { ConnectionBar } from "./connection-bar";
 import { WelcomeStats } from "./welcome-stats";
@@ -134,6 +139,10 @@ interface State {
   qrScans: number;
   /** Clipboard entries shared with every device, newest first. */
   clips: SharedClip[];
+  /** Who is typing where: chat id → device id → what they've shared of it. */
+  typing: Record<string, Record<string, Typist>>;
+  /** This device's Notifications tab, newest first. */
+  notifications: AppNotification[];
   notice?: string;
   /** The message a notice is about, which its Show button opens. */
   noticeAt?: { chatId: string; messageId: string };
@@ -145,9 +154,11 @@ type Action =
   | { type: "disconnected" }
   | { type: "notice"; notice?: string }
   | { type: "loadRead"; stored: Record<string, number> | null }
-  | { type: "read"; chatId: string };
+  | { type: "read"; chatId: string }
+  /** Drops typists not heard from in a while. */
+  | { type: "typingExpired"; now: number };
 
-const initialState: State = { connection: "connecting", isHost: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {}, qrScans: 0, clips: [] };
+const initialState: State = { connection: "connecting", isHost: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {}, qrScans: 0, clips: [], typing: {}, notifications: [] };
 
 function upsert(messages: Message[], message: Message): Message[] {
   const index = messages.findIndex((m) => m.id === message.id);
@@ -191,8 +202,25 @@ function contactChats(devices: Record<string, KnownDevice>, selfId: string, chat
     .map((d) => privateChatId(selfId, d.id));
 }
 
+/** `typing` with one typist set, or removed when undefined. */
+function withTypist(typing: State["typing"], chatId: string, deviceId: string, typist: Typist | undefined): State["typing"] {
+  const chat = { ...typing[chatId] };
+  if (typist) chat[deviceId] = typist;
+  else delete chat[deviceId];
+  const next = { ...typing, [chatId]: chat };
+  if (!Object.keys(chat).length) delete next[chatId];
+  return next;
+}
+
 function reducer(state: State, action: Action): State {
-  if (action.type === "disconnected") return { ...state, connection: "offline", online: [], token: undefined };
+  if (action.type === "disconnected") return { ...state, connection: "offline", online: [], token: undefined, typing: {} };
+  if (action.type === "typingExpired") {
+    let typing = state.typing;
+    for (const [chatId, chat] of Object.entries(state.typing)) {
+      for (const [deviceId, t] of Object.entries(chat)) if (t.until <= action.now) typing = withTypist(typing, chatId, deviceId, undefined);
+    }
+    return typing === state.typing ? state : { ...state, typing };
+  }
   if (action.type === "notice") return { ...state, notice: action.notice, noticeAt: undefined };
   if (action.type === "loadRead") {
     if (state.readAt) return state;
@@ -208,6 +236,9 @@ function reducer(state: State, action: Action): State {
   }
   const e = action.event;
   switch (e.type) {
+    // Handled on the connection: the page connects again as the restored device.
+    case "session:restore":
+      return state;
     case "session:welcome":
       return {
         ...state,
@@ -224,7 +255,18 @@ function reducer(state: State, action: Action): State {
         // A host from before scans were counted sends none.
         qrScans: e.qrScans ?? 0,
         clips: e.clips ?? [],
+        typing: {},
+        notifications: e.notifications ?? [],
       };
+    case "typing":
+      return {
+        ...state,
+        typing: withTypist(state.typing, e.chatId, e.deviceId, e.typing ? { draft: e.draft, attachments: e.attachments, until: Date.now() + TYPING_SHOWS_MS } : undefined),
+      };
+    case "notification:created":
+      return { ...state, notifications: [e.notification, ...state.notifications.filter((n) => n.id !== e.notification.id)].slice(0, MAX_NOTIFICATIONS) };
+    case "notifications:read":
+      return { ...state, notifications: state.notifications.map((n) => (n.at <= e.upTo && !n.read ? { ...n, read: true } : n)) };
     case "clip:shared":
       return { ...state, clips: [e.clip, ...state.clips.filter((c) => c.id !== e.clip.id)].slice(0, MAX_SHARED_CLIPS) };
     case "clip:unshared":
@@ -262,7 +304,8 @@ function reducer(state: State, action: Action): State {
     case "chat:cleared":
       return { ...state, messages: state.messages.filter((m) => m.chatId !== e.chatId || m.createdAt > e.before) };
     case "message:created":
-      return { ...state, messages: upsert(state.messages, e.message) };
+      // Sending is the end of typing it.
+      return { ...state, messages: upsert(state.messages, e.message), typing: withTypist(state.typing, e.message.chatId, e.message.senderId, undefined) };
     case "message:updated": {
       const messages = upsert(state.messages, e.message);
       const was = state.messages.find((m) => m.id === e.message.id)?.attachment?.status;
@@ -336,6 +379,9 @@ function chatIdFromHash(): string | undefined {
   const id = match && decodeURIComponent(match[1]);
   return id && (chatMembers(id) || isGroupId(id)) ? id : undefined;
 }
+
+/** Addresses that open a tab, as alerts and the Android app's notifications link to them. */
+const TAB_LINKS: Record<string, Panel> = { "#/clipboard": "clipboard", "#/alerts": "alerts" };
 
 const messageIdFromHash = (): string | undefined => /^#\/chat\/[^/]+\/([0-9a-f-]{36})$/.exec(location.hash)?.[1];
 
@@ -443,6 +489,14 @@ export default function LanDrop() {
   const tabIdRef = useRef<string>(undefined);
   /** This page was opened from the join QR code and hasn't told the host yet; undefined until the address is read. */
   const viaQrRef = useRef<boolean>(undefined);
+  /** True until the first hello of an identity this browser just made up, so the host may give back the phone's old one. */
+  const freshRef = useRef<boolean>(undefined);
+  /** What the address brought (a hand-over from the computer's other address, a Face ID answer); read once. */
+  const arrivalRef = useRef<Arrival>(undefined);
+  /** False until a hand-over is claimed, so the page connects as the device it was handed. */
+  const [arrived, setArrived] = useState(false);
+  /** Whether this device has Face ID restore set up; undefined where it isn't offered (computers). */
+  const [passkeyOn, setPasskeyOn] = useState<boolean>();
   /** Files over the upload cap, by message id, served live to whoever watches or saves them. */
   const liveFilesRef = useRef(new Map<string, File>());
   const liveAnnouncementsRef = useRef(new Set<Promise<unknown>>());
@@ -501,9 +555,20 @@ export default function LanDrop() {
     };
   }, []);
   useEffect(() => {
+    if (arrivalRef.current) return;
+    const arrival = (arrivalRef.current = takeArrival());
+    if (!arrival.handover) return setArrived(true);
+    void claimHandover(serverBase(), arrival.handover).then((identity) => {
+      if (identity) saveIdentity(identity);
+      setArrived(true);
+    });
+  }, []);
+  useEffect(() => {
+    if (!arrived) return;
     const loaded = loadIdentity();
     identityRef.current = loaded.identity;
-    askForName.current = loaded.isNew;
+    askForName.current = loaded.isNew || !!arrivalRef.current?.welcome;
+    freshRef.current ??= loaded.isNew;
     tabIdRef.current = randomHex(16);
     // Opened from the join QR code: say so in the first hello only, and drop the tag so a reload isn't another scan.
     // Kept in a ref, so it survives this effect running twice in development.
@@ -574,8 +639,11 @@ export default function LanDrop() {
           tabId: tabIdRef.current!,
           name,
           ...(viaQrRef.current && { viaQr: true }),
+          ...(freshRef.current && { fresh: true }),
+          liveTyping: liveTyping(),
         };
         viaQrRef.current = false;
+        freshRef.current = false;
         socket.send(JSON.stringify(hello));
       };
       socket.onmessage = (raw) => {
@@ -588,14 +656,47 @@ export default function LanDrop() {
           if (event.type === "pong" || (event.type === "error" && event.message === "Invalid message")) return;
         }
         if (event.type === "pong") return;
+        // The host knows this phone: become the device it was, with its chats, and connect again as it.
+        if (event.type === "session:restore") {
+          identityRef.current = { deviceId: event.deviceId, deviceSecret: event.deviceSecret, name: event.name };
+          saveIdentity(identityRef.current);
+          askForName.current = false;
+          return lost(socket, true);
+        }
         if (event.type === "session:welcome") {
           tokenRef.current = event.token;
           // A first visit opens on "Available devices", to show straight away who else is around.
-          if (askForName.current) {
+          const welcome = () => {
             setRenaming("welcome");
             goTo("devices");
-          }
+          };
+          const naming = askForName.current;
           askForName.current = false;
+          // Back from LANDrop's website with Face ID's answer: keep the new passkey, or become the device it restores.
+          const answer = arrivalRef.current?.passkey;
+          if (answer) {
+            arrivalRef.current!.passkey = undefined;
+            void finishPasskey(serverBase(), answer, event.token).then(({ restored, error }) => {
+              if (error) return dispatch({ type: "notice", notice: error });
+              if (!restored) {
+                setPasskeyOn(true);
+                return dispatch({ type: "notice", notice: `${passkeyLabel()} restore is on: a new phone can get this device back.` });
+              }
+              identityRef.current = restored;
+              saveIdentity(restored);
+              setRenaming(undefined);
+              lost(socket, true);
+            });
+          }
+          if (needsPasskey()) {
+            void fetch(serverBase() + routes.passkey, { headers: { authorization: `Bearer ${event.token}` } })
+              .then((res) => (res.ok ? res.json() : undefined))
+              .then((body?: { enabled: boolean }) => body && setPasskeyOn(body.enabled))
+              .catch(() => {});
+          }
+          // An iPhone in Safari moves to the computer's .local name, which keeps working after the router gives it a new address.
+          if (shouldTryLocalName()) void moveToLocalName(serverBase(), event.token, naming).then((moved) => !moved && naming && welcome());
+          else if (naming) welcome();
         }
         if (event.type === "stream:request") {
           return void serveLiveRange(event, liveFilesRef.current, liveAnnouncementsRef.current, tokenRef.current);
@@ -631,6 +732,14 @@ export default function LanDrop() {
     const onPageShow = (e: PageTransitionEvent) => e.persisted && check();
     const heartbeat = setInterval(() => document.visibilityState === "visible" && check(), PING_EVERY_MS);
     const onHash = () => {
+      // A link to a tab opens it, and leaves the address as it was before.
+      const tab = TAB_LINKS[location.hash];
+      if (tab) {
+        history.replaceState(history.state, "", location.pathname + location.search);
+        setSettingsPage(undefined);
+        setInviting(false);
+        setPanel(tab);
+      }
       const id = chatIdFromHash();
       chatIdRef.current = id;
       setChatId(id);
@@ -667,7 +776,7 @@ export default function LanDrop() {
       window.removeEventListener("hashchange", onHash);
       socketRef.current?.close();
     };
-  }, []);
+  }, [arrived]);
 
   // Read state is per device and only ever written here; changes come from the handlers above.
   useEffect(() => {
@@ -762,6 +871,36 @@ export default function LanDrop() {
   useAutoShare(state.connection === "online", state.clips, selfId, (text) => sendMessage({ type: "clip:share", text }));
 
   /** Sends one message over the live connection; offline, says so rather than dropping it silently. */
+  /** Opens what an alert is about: a chat, or a tab. */
+  function openLink(link: string) {
+    const chat = /^#\/chat\/([^/]+)/.exec(link);
+    if (chat) {
+      goTo("chats");
+      return openChat(decodeURIComponent(chat[1]));
+    }
+    const tab = TAB_LINKS[link];
+    if (tab) goTo(tab);
+  }
+  const newAlerts = state.notifications.filter((n) => !n.read).length;
+  // Looking at the Alerts tab reads them, on every tab of this device.
+  const newestAlert = state.notifications[0]?.at;
+  useEffect(() => {
+    if (panel !== "alerts" || !newAlerts || !newestAlert || !state.token) return;
+    void fetch(serverBase() + routes.notificationsRead, {
+      method: "POST",
+      headers: { authorization: `Bearer ${state.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ upTo: newestAlert }),
+    }).catch(() => {});
+  }, [panel, newAlerts, newestAlert, state.token]);
+
+  useTypingSender(socketRef, chatId, chatId ? (drafts[chatId] ?? "") : "", files);
+  const typingSoon = Object.keys(state.typing).length > 0;
+  useEffect(() => {
+    if (!typingSoon) return;
+    const timer = setInterval(() => dispatch({ type: "typingExpired", now: Date.now() }), 1000);
+    return () => clearInterval(timer);
+  }, [typingSoon]);
+
   function sendMessage(message: ClientMessage) {
     const socket = socketRef.current;
     if (socket?.readyState !== WebSocket.OPEN) return dispatch({ type: "notice", notice: "Not connected to LANDrop. Try again in a moment." });
@@ -1054,6 +1193,14 @@ export default function LanDrop() {
 
   // ---------- Open chat ----------
 
+  /** Who's typing in these chats (one person's several browsers count once), with names. */
+  const typistsIn = (chatIds: string[]) =>
+    chatIds.flatMap((c) =>
+      Object.entries(state.typing[c] ?? {})
+        .filter(([id]) => id !== selfId)
+        .map(([id, t]) => ({ id, name: nameOf(id, "Someone"), ...t })),
+    );
+
   const others = state.online.filter((d) => d.id !== selfId);
   const activeChat = ((): (OpenChat & { chatIds: string[] }) | undefined => {
     if (!chatId || !selfId) return undefined;
@@ -1087,6 +1234,9 @@ export default function LanDrop() {
     };
     return { id, chatIds, title: name, kind: "private", online, subtitle: online ? "online" : formatLastSeen(lastSeen) };
   })();
+  const activeTypists = activeChat ? typistsIn(activeChat.chatIds) : [];
+  // Those whose draft shows above the box don't need a "typing…" line too.
+  if (activeChat) activeChat.typing = typingLabel(activeChat.kind, activeTypists.filter((t) => !t.draft && !t.attachments));
   const chatMessages = activeChat ? state.messages.filter((m) => activeChat.chatIds.includes(m.chatId)) : [];
   // A file removed while it's open closes its viewer.
   const readingMessage = reading ? chatMessages.find((m) => m.id === reading) : undefined;
@@ -1113,6 +1263,7 @@ export default function LanDrop() {
       preview: last && who + messagePreview(last),
       lastAt: last?.createdAt,
       unread: chatIds.reduce((sum, c) => sum + (unreadByChat.get(c) ?? 0), 0),
+      typing: typingLabel(kind, typistsIn(chatIds)),
     };
   };
   // Like WhatsApp: the LANDrop group, your groups, and conversations that have happened. A private chat
@@ -1277,6 +1428,7 @@ export default function LanDrop() {
         <Rail
           panel={panel}
           unread={totalUnread}
+          alerts={newAlerts}
           selfName={selfName}
           selfId={selfId}
           onPanel={goTo}
@@ -1288,7 +1440,7 @@ export default function LanDrop() {
             openChat(undefined);
           }}
         />
-        <Sidebar hidden={panel === "settings" ? !!settingsPage : showJoinLink || !!activeChat} hiddenEverywhere={inviting || panel === "clipboard"}>
+        <Sidebar hidden={panel === "settings" ? !!settingsPage : showJoinLink || !!activeChat} hiddenEverywhere={inviting || panel === "clipboard" || panel === "alerts"}>
           {panel === "devices" ? (
             <DevicePicker
               devices={pickableDevices}
@@ -1334,6 +1486,18 @@ export default function LanDrop() {
             <Settings
               selfName={selfName}
               selfId={selfId}
+              passkey={
+                passkeyOn === undefined
+                  ? undefined
+                  : {
+                      on: passkeyOn,
+                      label: passkeyLabel(),
+                      setUp: () => {
+                        const token = tokenRef.current;
+                        if (token && selfId) void startPasskey(serverBase(), "create", token, { id: selfId, name: selfName ?? "" }).then((error) => error && dispatch({ type: "notice", notice: error }));
+                      },
+                    }
+              }
               page={settingsPage}
               onPage={setSettingsPage}
             />
@@ -1349,11 +1513,16 @@ export default function LanDrop() {
               onSettings={() => goTo("settings")}
             />
           )}
-          <BottomTabs panel={panel} unread={totalUnread} onPanel={goTo} />
+          <BottomTabs panel={panel} unread={totalUnread} alerts={newAlerts} onPanel={goTo} />
         </Sidebar>
-        <section className={`${inviting || panel === "clipboard" ? "flex" : panel === "settings" ? (settingsPage ? "flex" : "hidden md:flex") : showJoinLink || activeChat ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col`}>
+        <section className={`${inviting || panel === "clipboard" || panel === "alerts" ? "flex" : panel === "settings" ? (settingsPage ? "flex" : "hidden md:flex") : showJoinLink || activeChat ? "flex" : "hidden md:flex"} min-w-0 flex-1 flex-col`}>
           {inviting ? (
             <JoinPane networkAddresses={fetchNetworkAddresses} scans={state.qrScans} onClose={() => setInviting(false)} />
+          ) : panel === "alerts" ? (
+            <>
+              <NotificationsPanel notifications={state.notifications} nameOf={(id) => nameOf(id, "A device")} onOpen={openLink} />
+              <BottomTabs panel={panel} unread={totalUnread} alerts={newAlerts} onPanel={goTo} />
+            </>
           ) : panel === "clipboard" ? (
             // Full width like the QR screen; on phones it keeps the tab bar, since it's a tab.
             <>
@@ -1378,7 +1547,7 @@ export default function LanDrop() {
                   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "clip:copied", id } satisfies ClientMessage));
                 }}
               />
-              <BottomTabs panel={panel} unread={totalUnread} onPanel={goTo} />
+              <BottomTabs panel={panel} unread={totalUnread} alerts={newAlerts} onPanel={goTo} />
             </>
           ) : showJoinLink ? (
             <JoinLinkPane onClose={() => setJoiningLink(false)} />
@@ -1400,6 +1569,7 @@ export default function LanDrop() {
           ) : activeChat ? (
             <ChatView
               chat={activeChat}
+              liveDrafts={activeTypists.filter((t) => t.draft || t.attachments)}
               messages={chatMessages}
               selfId={selfId}
               nameOf={nameOf}
@@ -1610,6 +1780,11 @@ export default function LanDrop() {
           <RenameDialog
             current={selfName ?? ""}
             welcome={renaming === "welcome"}
+            restoreLabel={renaming === "welcome" && needsPasskey() ? `Been here before? Restore with ${passkeyLabel()}` : undefined}
+            onRestore={() => {
+              const token = tokenRef.current;
+              if (token && selfId) void startPasskey(serverBase(), "get", token, { id: selfId, name: selfName ?? "" }).then((error) => error && dispatch({ type: "notice", notice: error }));
+            }}
             onSave={rename}
             onCancel={() => setRenaming(undefined)}
           />
@@ -1803,10 +1978,31 @@ function loadIdentity(): { identity: Identity; isNew: boolean } {
     // Storage unavailable (e.g. private browsing): fall through to a fresh identity for this visit.
   }
   const name = guessDeviceName(navigator.userAgent, navigator.maxTouchPoints);
-  const identity = { deviceId: randomHex(16), deviceSecret: randomHex(32), name };
+  const identity = { ...(appDeviceKey() ?? { deviceId: randomHex(16), deviceSecret: randomHex(32) }), name };
   saveIdentity(identity);
   return { identity, isNew: true };
 }
+
+/**
+ * The LANDrop Android app's identity for this phone, which the app works out from Android's own id for it, so it
+ * stays the same through reinstalls. Undefined in a browser.
+ */
+function appDeviceKey(): Pick<Identity, "deviceId" | "deviceSecret"> | undefined {
+  const app = (window as { LANDropApp?: { deviceKey(): string } }).LANDropApp;
+  if (!app) return undefined;
+  try {
+    const key = JSON.parse(app.deviceKey()) as Partial<Identity>;
+    if (/^[0-9a-f]{32}$/.test(key.deviceId ?? "") && /^[0-9a-f]{64}$/.test(key.deviceSecret ?? "")) return { deviceId: key.deviceId!, deviceSecret: key.deviceSecret! };
+  } catch {
+    // An app this page doesn't understand: a made-up identity, as in a browser.
+  }
+  return undefined;
+}
+
+/** A phone or tablet: Face ID restore is offered there, where a lost or new device is likely. */
+const isPhone = () => /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+/** A phone browser that can lose its identity and so needs Face ID restore: not the Android app, which keeps its own. */
+const needsPasskey = () => isPhone() && !("LANDropApp" in window);
 
 function saveIdentity(identity: Identity) {
   try {

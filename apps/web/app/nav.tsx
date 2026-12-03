@@ -1,14 +1,16 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Avatar, ChatsIcon, ClipboardIcon, DevicesIcon, Logo, QrIcon, SettingsIcon } from "./ui";
+import { Avatar, BellIcon, ChatsIcon, ClipboardIcon, DevicesIcon, Logo, QrIcon, SettingsIcon } from "./ui";
 
 /** Which list the left column shows, like WhatsApp's Chats / Settings tabs. */
-export type Panel = "chats" | "devices" | "clipboard" | "settings";
+export type Panel = "chats" | "devices" | "clipboard" | "alerts" | "settings";
 
 interface NavProps {
   panel: Panel;
   unread: number;
+  /** New in the Alerts tab. */
+  alerts: number;
   selfName?: string;
   selfId?: string;
   onPanel: (panel: Panel) => void;
@@ -16,7 +18,7 @@ interface NavProps {
 }
 
 /** The narrow icon strip on the far left of WhatsApp Web. Computers only. */
-export function Rail({ panel, unread, selfName, selfId, inviting, onPanel, onInvite, onHome }: NavProps & {
+export function Rail({ panel, unread, alerts, selfName, selfId, inviting, onPanel, onInvite, onHome }: NavProps & {
   /** The QR code screen is open. */
   inviting: boolean;
   /** The mark: from anywhere, back to the welcome screen with Chats selected. */
@@ -39,6 +41,9 @@ export function Rail({ panel, unread, selfName, selfId, inviting, onPanel, onInv
       </RailButton>
       <RailButton label="Clipboard" active={!inviting && panel === "clipboard"} onClick={() => onPanel("clipboard")}>
         <ClipboardIcon bold={panel === "clipboard"} />
+      </RailButton>
+      <RailButton label="Alerts" active={!inviting && panel === "alerts"} onClick={() => onPanel("alerts")} badge={alerts}>
+        <BellIcon bold={panel === "alerts"} />
       </RailButton>
       <RailButton label="Add a device: show QR code" active={inviting} onClick={onInvite}>
         <QrIcon />
@@ -96,17 +101,18 @@ function RailButton({
 }
 
 /** WhatsApp's bottom tab bar on phones. */
-export function BottomTabs({ panel, unread, onPanel }: Pick<NavProps, "panel" | "unread" | "onPanel">) {
+export function BottomTabs({ panel, unread, alerts, onPanel }: Pick<NavProps, "panel" | "unread" | "alerts" | "onPanel">) {
   const tabs: { id: Panel; label: string; icon: (bold: boolean) => ReactNode }[] = [
     { id: "chats", label: "Chats", icon: (bold) => <ChatsIcon bold={bold} /> },
     { id: "devices", label: "Devices", icon: (bold) => <DevicesIcon bold={bold} /> },
     { id: "clipboard", label: "Clipboard", icon: (bold) => <ClipboardIcon bold={bold} /> },
+    { id: "alerts", label: "Alerts", icon: (bold) => <BellIcon bold={bold} /> },
     { id: "settings", label: "Settings", icon: (bold) => <SettingsIcon bold={bold} /> },
   ];
   return (
     <nav
       aria-label="LANDrop"
-      className="grid shrink-0 grid-cols-4 bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="grid shrink-0 grid-cols-5 bg-panel pb-[env(safe-area-inset-bottom)] md:hidden"
     >
       {tabs.map((t) => (
         <button
@@ -121,9 +127,12 @@ export function BottomTabs({ panel, unread, onPanel }: Pick<NavProps, "panel" | 
             }`}
           >
             <span className="flex transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:scale-[1.18] group-active:scale-90">{t.icon(panel === t.id)}</span>
-            {t.id === "chats" && unread > 0 && (
+            {(t.id === "chats" ? unread : t.id === "alerts" ? alerts : 0) > 0 && (
               <span className="absolute -top-1 right-2 flex h-4.5 min-w-4.5 items-center justify-center rounded-lg bg-accent-fill px-1 text-[10px] font-semibold tabular-nums text-white">
-                {unread > 99 ? "99+" : unread}
+                {(() => {
+                  const n = t.id === "chats" ? unread : alerts;
+                  return n > 99 ? "99+" : n;
+                })()}
               </span>
             )}
           </span>

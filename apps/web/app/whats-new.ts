@@ -9,6 +9,47 @@ export interface Feature {
 /** What each release added, newest first. Add an entry here when a release ships something people will notice. */
 export const RELEASES: { version: string; features: Feature[] }[] = [
   {
+    version: "0.2.15",
+    features: [
+      {
+        title: "Phones come back as themselves",
+        description:
+          "A phone that returns with its browser data cleared, from another browser, or after the Home Screen app was re-added is recognised on the same Wi-Fi and gets its name and chats back, instead of joining as a new device.",
+        tryIt: "On your phone, clear the browser's data for LANDrop, then scan the QR code again.",
+      },
+      {
+        title: "LANDrop for Android",
+        description:
+          "An Android app, installed straight from your computer. It finds the computer on the Wi-Fi by itself, even after the router restarts, stays the same device even if you reinstall it, and offers its own updates with one tap.",
+        tryIt: "Open LANDrop in Chrome on an Android phone, go to Settings and press Install app.",
+      },
+      {
+        title: "iPhones keep their place, and come back with Face ID",
+        description:
+          "On iPhone, LANDrop moves to your computer's .local name, which still works after the router gives the computer a new address. Turn on Restore with Face ID, and a new iPhone, or one whose data was cleared, can become the same device again with one look.",
+        tryIt: "On your iPhone, open LANDrop's Settings and press Restore with Face ID.",
+      },
+      {
+        title: "See who's typing, and what",
+        description:
+          "Chats show “typing…”, or who is typing in a group, and what someone has picked to send. Turn on Live typing to see each other's messages as they're written, with others who turned it on too. With it off, nobody sees what you write before you send it.",
+        tryIt: "Settings → Chats → Live typing.",
+      },
+      {
+        title: "Alerts",
+        description:
+          "A new tab tells you when a device joins, someone copies what you shared, or a shared entry is taken back, even if you were away. Tap one to go straight to it. Computers show these as notifications too.",
+        tryIt: "Open the Alerts tab.",
+      },
+      {
+        title: "Notifications on Android",
+        description:
+          "The Android app shows new messages and alerts even when it's closed, straight from your computer on the Wi-Fi, with no internet needed. Tap one to open that chat.",
+        tryIt: "Open the Android app and allow notifications when it asks.",
+      },
+    ],
+  },
+  {
     version: "0.2.14",
     features: [
       {

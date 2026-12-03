@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -18,6 +18,7 @@ import {
   previewKind,
   PROTOCOL_VERSION,
   routes,
+  describeNotification,
   type FolderFile,
   type FolderListing,
   type Group,
@@ -58,6 +59,11 @@ afterEach(async () => {
 interface Identity {
   deviceId: string;
   deviceSecret: string;
+  /** Sent in the hello of a browser that has just made up this identity. */
+  fresh?: true;
+  liveTyping?: boolean;
+  /** The Android app's background connection, for notifications only. */
+  background?: true;
 }
 const newIdentity = (): Identity => ({
   deviceId: randomBytes(16).toString("hex"),
@@ -242,6 +248,114 @@ describe("shared clipboard", () => {
     expect(events.filter((e) => e.type === "clip:unshared")).toHaveLength(1);
     expect(errors).toEqual([]);
     for (const c of [laptop, phone]) c.socket.close();
+  });
+});
+
+describe("typing", () => {
+  /** Everything a socket hears from now on, to check what it was never sent. */
+  const heard = (client: Client) => {
+    const events: ServerEvent[] = [];
+    client.socket.on("message", (raw) => events.push(JSON.parse(raw.toString()) as ServerEvent));
+    return events;
+  };
+  const settle = async (client: Client) => {
+    client.socket.send(JSON.stringify({ type: "ping" }));
+    await client.waitFor("pong");
+    await new Promise((r) => setTimeout(r, 50));
+  };
+
+  it("tells only the chat's other members that someone is typing, never the typist's own device", async () => {
+    // A private chat stays private: a third device must not learn that two others are talking.
+    const a = await join_("A");
+    const b = await join_("B");
+    const c = await join_("C");
+    const aEvents = heard(a);
+    const cEvents = heard(c);
+    const chatId = privateChatId(a.welcome.self.id, b.welcome.self.id);
+    a.socket.send(JSON.stringify({ type: "typing", chatId, typing: true, attachments: "1 photo" }));
+    expect(await b.waitFor("typing")).toMatchObject({ chatId, deviceId: a.welcome.self.id, typing: true, attachments: "1 photo" });
+    await settle(a);
+    expect(cEvents.filter((e) => e.type === "typing")).toEqual([]);
+    expect(aEvents.filter((e) => e.type === "typing")).toEqual([]);
+    // Someone outside the chat can't pretend to type in it.
+    c.socket.send(JSON.stringify({ type: "typing", chatId, typing: true }));
+    await settle(c);
+    expect((await b.waitFor("typing")).deviceId).toBe(a.welcome.self.id);
+    for (const x of [a, b, c]) x.socket.close();
+  });
+
+  it("sends what someone is writing only between two devices that both turned live typing on", async () => {
+    // Privacy, both ways like read receipts: with it off you never share your draft and never see anyone else's.
+    const writer = await join_("Writer", { ...newIdentity(), liveTyping: true });
+    const watching = await join_("Watching", { ...newIdentity(), liveTyping: true });
+    const off = await join_("Off");
+    writer.socket.send(JSON.stringify({ type: "typing", chatId: GROUP_CHAT_ID, typing: true, draft: "hello wor" }));
+    expect((await watching.waitFor("typing")).draft).toBe("hello wor");
+    const offSaw = await off.waitFor("typing");
+    expect(offSaw.typing).toBe(true);
+    expect(offSaw.draft).toBeUndefined();
+
+    // Turning it off stops your draft going out, even to someone who has it on.
+    writer.socket.send(JSON.stringify({ type: "liveTyping", on: false }));
+    writer.socket.send(JSON.stringify({ type: "typing", chatId: GROUP_CHAT_ID, typing: true, draft: "secret" }));
+    const after = await watching.waitFor("typing", (e) => e.draft !== "hello wor");
+    expect(after.draft).toBeUndefined();
+    for (const x of [writer, watching, off]) x.socket.close();
+  });
+});
+
+describe("notifications", () => {
+  it("tells every device that a new one joined, keeps it for a device that was away, and opens the chat with it", async () => {
+    const laptopIdentity = newIdentity();
+    const laptop = await join_("Laptop", laptopIdentity);
+    laptop.socket.close();
+    const phone = await join_("Phone");
+    const back = await join_("Laptop", laptopIdentity);
+    const [n] = back.welcome.notifications;
+    expect(n).toMatchObject({ kind: "joined", deviceId: phone.welcome.self.id, read: false });
+    expect(n.link).toBe(`#/chat/${encodeURIComponent(privateChatId(laptopIdentity.deviceId, phone.welcome.self.id))}`);
+    // The one that joined isn't told about itself, and coming back isn't joining.
+    expect(phone.welcome.notifications).toEqual([]);
+    const again = await join_("Laptop", laptopIdentity);
+    expect(again.welcome.notifications).toHaveLength(1);
+
+    // Reading them marks them read on every tab of that device, and only that device.
+    expect((await api(back, "POST", routes.notificationsRead, { upTo: n.at })).status).toBe(204);
+    expect((await again.waitFor("notifications:read")).upTo).toBe(n.at);
+    expect((await join_("Laptop", laptopIdentity)).welcome.notifications[0].read).toBe(true);
+    for (const x of [phone, back, again]) x.socket.close();
+  });
+
+  it("tells a sharer who copied their entry, and everyone else when it stops being shared", async () => {
+    const sharer = await join_("Sharer");
+    const other = await join_("Other");
+    sharer.socket.send(JSON.stringify({ type: "clip:share", text: "the wifi password is on the fridge" }));
+    const { clip } = await other.waitFor("clip:shared");
+    other.socket.send(JSON.stringify({ type: "clip:copied", id: clip.id }));
+    const copied = (await sharer.waitFor("notification:created", (e) => e.notification.kind === "clip-copied")).notification;
+    expect(copied).toMatchObject({ kind: "clip-copied", deviceId: other.welcome.self.id, excerpt: "the wifi password is on the fridge", link: "#/clipboard" });
+    expect(describeNotification(copied, () => "Other")).toBe("Other copied “the wifi password is on the fridge”");
+
+    sharer.socket.send(JSON.stringify({ type: "clip:unshare", id: clip.id }));
+    const gone = (await other.waitFor("notification:created", (e) => e.notification.kind === "clip-unshared")).notification;
+    expect(gone.deviceId).toBe(sharer.welcome.self.id);
+    for (const x of [sharer, other]) x.socket.close();
+  });
+
+  it("lets the Android app listen in the background without the phone showing as online or losing its live files", async () => {
+    // The background connection is only for notifications: the phone must look offline once its app is closed.
+    const laptop = await join_("Laptop");
+    const identity = newIdentity();
+    const page = await join_("Phone", identity);
+    const listener = await join_("Phone", { ...identity, background: true });
+    expect(listener.welcome.messages).toEqual([]);
+    page.socket.close();
+    const presence = await laptop.waitFor("presence:update", (e) => !e.online.some((d) => d.id === identity.deviceId));
+    expect(presence.online.map((d) => d.id)).toEqual([laptop.welcome.self.id]);
+    // It still hears new messages, to show them.
+    await api(laptop, "POST", routes.messages, { chatId: GROUP_CHAT_ID, text: "dinner?" });
+    expect((await listener.waitFor("message:created")).message.text).toBe("dinner?");
+    for (const x of [laptop, listener]) x.socket.close();
   });
 });
 
@@ -1548,6 +1662,205 @@ describe("one phone, several browsers", () => {
     const later = await join_("Mac · Safari");
     const directory = later.welcome.directory.filter((d) => d.id !== later.welcome.self.id && d.id !== laptop.welcome.self.id);
     expect(new Set(directory.map((d) => d.machine)).size).toBe(1);
+  });
+});
+
+describe("recognising a phone that comes back as new", () => {
+  // A browser's identity lives in its storage, which Safari clears after a week unused, a reinstalled
+  // Home Screen app loses, and another browser doesn't share. The phone's hardware address survives all
+  // of these on one Wi-Fi, so the host can give the phone back the device it was, with its chats.
+  const PHONE = "4a:11:22:33:44:55";
+  async function startWith(machineOf: () => Promise<string | undefined>) {
+    await app.close();
+    app = await buildApp({ dataDir, isHost: () => false, machineOf });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+  }
+  /** Waits until the host has looked up which phone this device is on. */
+  const known = (c: Client) => c.waitFor("presence:update", (e) => e.online.some((d) => d.id === c.welcome.self.id && !!d.machine));
+  /** A browser that has just made up its identity says hello; resolves with what the host answers first. */
+  async function freshHello() {
+    const { waitFor, ready } = open({ ...newIdentity(), fresh: true }, "iPhone · Safari");
+    await ready;
+    return Promise.race([waitFor("session:restore"), waitFor("session:welcome")]);
+  }
+
+  it("gives a fresh browser on a known phone that phone's device back, history and all", async () => {
+    await startWith(async () => PHONE);
+    const before = await join_("Sam's iPhone");
+    await known(before);
+    await api(before, "POST", routes.messages, { chatId: GROUP_CHAT_ID, text: "from before" });
+    before.socket.close();
+
+    const answer = await freshHello();
+    expect(answer).toMatchObject({ type: "session:restore", deviceId: before.welcome.self.id, name: "Sam's iPhone" });
+    const restored = answer as Extract<typeof answer, { type: "session:restore" }>;
+    const again = await join_(restored.name, { deviceId: restored.deviceId, deviceSecret: restored.deviceSecret });
+    expect(again.welcome.self.id).toBe(before.welcome.self.id);
+    expect(again.welcome.messages.map((m) => m.text)).toContain("from before");
+  });
+
+  it("keeps the phone's other browser signed in after restoring, since both are the same device", async () => {
+    await startWith(async () => PHONE);
+    const identity = newIdentity();
+    const chrome = await join_("Sam's iPhone", identity);
+    await known(chrome);
+    chrome.socket.close();
+    expect((await freshHello()).type).toBe("session:restore");
+    expect((await join_("Sam's iPhone", identity)).welcome.self.id).toBe(chrome.welcome.self.id);
+  });
+
+  it("joins as a new device when the hardware address is unknown, since an address alone may be another phone's now", async () => {
+    await startWith(async () => undefined);
+    const before = await join_("Sam's iPhone");
+    before.socket.close();
+    const answer = await freshHello();
+    expect(answer.type).toBe("session:welcome");
+  });
+
+  it("joins as a new device on a phone the host hasn't seen", async () => {
+    const macs = [PHONE, "9e:66:77:88:99:00"];
+    await startWith(async () => macs.shift());
+    const other = await join_("Alex's Pixel");
+    await other.waitFor("presence:update", (e) => e.online.some((d) => !!d.machine));
+    expect((await freshHello()).type).toBe("session:welcome");
+  });
+
+  it("gives the Android app back its device's name after a reinstall, instead of the name it guessed", async () => {
+    // The app's identity is fixed by the phone, so a reinstall says hello as a known device that has lost its name.
+    await startWith(async () => undefined);
+    const identity = newIdentity();
+    (await join_("Sam's Pixel", identity)).socket.close();
+    const { waitFor, ready } = open({ ...identity, fresh: true }, "Android phone");
+    await ready;
+    expect(await waitFor("session:restore")).toMatchObject({ deviceId: identity.deviceId, deviceSecret: identity.deviceSecret, name: "Sam's Pixel" });
+    expect((await join_("Sam's Pixel", identity)).welcome.self.name).toBe("Sam's Pixel");
+  });
+
+  it("doesn't hand a known device's name to someone without its secret", async () => {
+    await startWith(async () => undefined);
+    const identity = newIdentity();
+    (await join_("Sam's Pixel", identity)).socket.close();
+    const { waitFor, ready } = open({ deviceId: identity.deviceId, deviceSecret: newIdentity().deviceSecret, fresh: true }, "Intruder");
+    await ready;
+    expect((await waitFor("error")).message).toMatch(/already used/);
+  });
+
+  it("leaves an identity the browser already had alone, even on a known phone", async () => {
+    await startWith(async () => PHONE);
+    const before = await join_("Sam's iPhone");
+    await known(before);
+    before.socket.close();
+    // No fresh flag: this browser kept its own identity, e.g. one made on another Wi-Fi.
+    const kept = await join_("Sam's iPhone · Chrome");
+    expect(kept.welcome.self.id).not.toBe(before.welcome.self.id);
+  });
+});
+
+describe("moving a device to the computer's .local address", () => {
+  // Browsers keep saved data per address, so going from http://<ip> to http://<name>.local would make a new
+  // device; the page hands its identity and settings across instead.
+  it("gives the page at the other address the same device and its settings, once", async () => {
+    const phone = await join_("Sam's iPhone");
+    const res = await api(phone, "POST", routes.handover, { storage: { "landrop.theme": "dark" } });
+    const { code } = (await res.json()) as { code: string };
+    const claim = () => fetch(base + routes.handoverClaim, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
+    const first = await claim();
+    expect(first.status).toBe(200);
+    const claimed = (await first.json()) as { deviceId: string; deviceSecret: string; name: string; storage: Record<string, string> };
+    expect(claimed).toMatchObject({ deviceId: phone.welcome.self.id, name: "Sam's iPhone", storage: { "landrop.theme": "dark" } });
+    expect((await join_(claimed.name, { deviceId: claimed.deviceId, deviceSecret: claimed.deviceSecret })).welcome.self.id).toBe(phone.welcome.self.id);
+    // A code that leaked can't be used again.
+    expect((await claim()).status).toBe(404);
+  });
+
+  it("only hands over the device that asked, which needs its session", async () => {
+    const res = await fetch(base + routes.handover, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ storage: {} }) });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("Face ID restore", () => {
+  // The phone's passkey lives on LANDrop's website (passkeys need HTTPS); the host trusts only the phone's
+  // signature, checked against the public key it kept, so the website can't hand anyone a device.
+  const SITE = "https://landdrop.vercel.app";
+  const b64 = (b: Buffer | string) => Buffer.from(b).toString("base64url");
+  const phoneKey = () => generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+
+  async function challenge(client: Client, purpose: "create" | "get") {
+    return ((await (await api(client, "POST", routes.passkeyChallenge, { purpose })).json()) as { challenge: string }).challenge;
+  }
+  async function setUp(client: Client, keys = phoneKey(), credentialId = b64(randomBytes(16))) {
+    const c = await challenge(client, "create");
+    const clientDataJSON = b64(JSON.stringify({ type: "webauthn.create", challenge: c, origin: SITE }));
+    const publicKey = b64(keys.publicKey.export({ type: "spki", format: "der" }));
+    const res = await api(client, "POST", routes.passkeyRegister, { challenge: c, credentialId, publicKey, clientDataJSON });
+    return { res, keys, credentialId };
+  }
+  function assertion(keys: ReturnType<typeof phoneKey>, c: string, opts: { origin?: string; rpId?: string; flags?: number } = {}) {
+    const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: c, origin: opts.origin ?? SITE }));
+    const authData = Buffer.concat([createHash("sha256").update(opts.rpId ?? "landdrop.vercel.app").digest(), Buffer.from([opts.flags ?? 0x05]), Buffer.alloc(4)]);
+    const signature = sign("sha256", Buffer.concat([authData, createHash("sha256").update(clientDataJSON).digest()]), keys.privateKey);
+    return { clientDataJSON: b64(clientDataJSON), authenticatorData: b64(authData), signature: b64(signature) };
+  }
+  async function restore(client: Client, keys: ReturnType<typeof phoneKey>, credentialId: string, opts = {}) {
+    const c = await challenge(client, "get");
+    return api(client, "POST", routes.passkeyRestore, { challenge: c, credentialId, ...assertion(keys, c, opts) });
+  }
+
+  it("gives a new phone its old device back after Face ID", async () => {
+    const old = await join_("Sam's iPhone");
+    const { res, keys, credentialId } = await setUp(old);
+    expect(res.status).toBe(204);
+    expect(await (await api(old, "GET", routes.passkey)).json()).toEqual({ enabled: true });
+    old.socket.close();
+
+    const fresh = await join_("iPhone");
+    const answer = await restore(fresh, keys, credentialId);
+    expect(answer.status).toBe(200);
+    const restored = (await answer.json()) as { deviceId: string; deviceSecret: string; name: string };
+    expect(restored).toMatchObject({ deviceId: old.welcome.self.id, name: "Sam's iPhone" });
+    expect((await join_(restored.name, restored)).welcome.self.id).toBe(old.welcome.self.id);
+  });
+
+  it("refuses a signature from a key that isn't the passkey's", async () => {
+    const old = await join_("Sam's iPhone");
+    const { credentialId } = await setUp(old);
+    expect((await restore(await join_("Thief"), phoneKey(), credentialId)).status).toBe(403);
+  });
+
+  it("refuses an answer made on another website, or without Face ID", async () => {
+    const old = await join_("Sam's iPhone");
+    const { keys, credentialId } = await setUp(old);
+    const other = await join_("Other");
+    expect((await restore(other, keys, credentialId, { origin: "https://evil.example" })).status).toBe(403);
+    expect((await restore(other, keys, credentialId, { rpId: "evil.example" })).status).toBe(403);
+    // Present but not verified: the phone wasn't unlocked with Face ID, a fingerprint or the passcode.
+    expect((await restore(other, keys, credentialId, { flags: 0x01 })).status).toBe(403);
+  });
+
+  it("won't take the same signed answer twice", async () => {
+    const old = await join_("Sam's iPhone");
+    const { keys, credentialId } = await setUp(old);
+    const other = await join_("Other");
+    const c = await challenge(other, "get");
+    const body = { challenge: c, credentialId, ...assertion(keys, c) };
+    expect((await api(other, "POST", routes.passkeyRestore, body)).status).toBe(200);
+    expect((await api(other, "POST", routes.passkeyRestore, body)).status).toBe(400);
+  });
+
+  it("only lets a device set up Face ID for itself", async () => {
+    const sam = await join_("Sam's iPhone");
+    const alex = await join_("Alex's Pixel");
+    const c = await challenge(sam, "create");
+    const keys = phoneKey();
+    const res = await api(alex, "POST", routes.passkeyRegister, {
+      challenge: c,
+      credentialId: b64(randomBytes(16)),
+      publicKey: b64(keys.publicKey.export({ type: "spki", format: "der" })),
+      clientDataJSON: b64(JSON.stringify({ type: "webauthn.create", challenge: c, origin: SITE })),
+    });
+    expect(res.status).toBe(400);
   });
 });
 

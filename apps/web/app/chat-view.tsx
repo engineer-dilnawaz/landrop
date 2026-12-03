@@ -46,6 +46,45 @@ function namePasted(file: File): File {
   return new File([file], `Pasted image ${stamp}${file.name.slice(file.name.lastIndexOf("."))}`, { type: file.type });
 }
 
+/**
+ * Someone's live draft, growing a letter at a time even when several arrive at once (fast typing); a paste shows
+ * at once, and so does anything deleted or changed.
+ */
+function LetterByLetter({ text }: { text: string }) {
+  // Starts empty, so a draft that appears in one go still types itself out.
+  const [shown, setShown] = useState("");
+  useEffect(() => {
+    const behind = text.length - shown.length;
+    if (shown === text) return;
+    const typed = text.startsWith(shown) && behind <= 40;
+    const timer = setTimeout(() => setShown(typed ? text.slice(0, shown.length + 1) : text), typed ? 35 : 0);
+    return () => clearTimeout(timer);
+  }, [text, shown]);
+  // The newest letter eases in; the rest is plain text, so long drafts stay cheap.
+  return (
+    <>
+      {shown.slice(0, -1)}
+      {shown && (
+        <span key={shown.length} className="letter-in">
+          {shown.slice(-1)}
+        </span>
+      )}
+      <span aria-hidden className="caret" />
+    </>
+  );
+}
+
+/** Three dots rising in turn, as in "typing…". */
+function TypingDots() {
+  return (
+    <span aria-hidden className="inline-flex items-center gap-[3px] align-middle">
+      <span className="typing-dot size-1.5 rounded-full bg-current" />
+      <span className="typing-dot size-1.5 rounded-full bg-current" />
+      <span className="typing-dot size-1.5 rounded-full bg-current" />
+    </span>
+  );
+}
+
 export interface OpenChat {
   id: string;
   title: string;
@@ -53,10 +92,13 @@ export interface OpenChat {
   online: boolean;
   /** Who is in it or online, or "online" / "last seen …" for a private chat. */
   subtitle: string;
+  /** "typing…" or "Sam is typing…", shown above the message box, for those whose drafts don't show there. */
+  typing?: string;
 }
 
 export function ChatView({
   chat,
+  liveDrafts = [],
   messages,
   selfId,
   nameOf,
@@ -86,6 +128,8 @@ export function ChatView({
   onRename,
 }: {
   chat: OpenChat;
+  /** Others' live drafts (with Live typing on) and what they've picked to send, as they change. */
+  liveDrafts?: { id: string; name: string; draft?: string; attachments?: string }[];
   messages: Message[];
   selfId?: string;
   nameOf: (id: string | undefined, fallback: string) => string;
@@ -470,6 +514,33 @@ export function ChatView({
             <div ref={bottomRef} />
           </div>
         </main>
+        {/* Who's typing, just above the box: what they're writing as it forms (Live typing), or "typing…". */}
+        {(liveDrafts.length > 0 || chat.typing) && (
+          <div aria-live="polite" aria-label="Typing now" className="mx-auto flex max-h-48 w-full max-w-4xl shrink-0 flex-col items-start gap-1 overflow-y-auto px-3 pb-2 md:px-[7%]">
+            {liveDrafts.map((t) => (
+              <div key={t.id} className="message-in ml-2 max-w-[80%] rounded-(--bubble-radius) bg-bubble-in px-3 py-1.5 text-(length:--chat-text) leading-(--chat-leading)">
+                {chat.kind !== "private" && (
+                  <span className="flex items-center gap-2 text-[12.5px] font-medium" style={{ color: colourFor(t.id) }}>
+                    {t.name}
+                    <TypingDots />
+                  </span>
+                )}
+                <span className="block whitespace-pre-wrap break-words">
+                  {t.draft ? <LetterByLetter text={t.draft} /> : <span className="text-muted">Picking {t.attachments}</span>}
+                  {t.draft && t.attachments && <span className="text-muted"> · {t.attachments}</span>}
+                </span>
+              </div>
+            ))}
+            {chat.typing && (
+              <span className="ml-2 flex items-center gap-2 rounded-(--bubble-radius) bg-bubble-in px-3 py-1.5 text-[13px] font-medium text-muted">
+                <span className="text-accent">
+                  <TypingDots />
+                </span>
+                {chat.typing}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       <footer className="z-10 bg-bar px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] md:px-4">

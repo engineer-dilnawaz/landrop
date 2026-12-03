@@ -146,6 +146,7 @@ async function start() {
       appVersion: app.getVersion(),
       webDir: existsSync(join(WEB_DIR, "index.html")) ? WEB_DIR : undefined,
       onMessage: notifyMessage,
+      onNotification: notifyUpdate,
       onStorageProblem: (problem) => {
         const error = new Error(`History file ${problem.kind}: ${problem.error}`);
         void reportCrash("storage", error, problem.kind);
@@ -472,6 +473,14 @@ function notifyMessage(event: Parameters<typeof describeMessage>[0]) {
   notification.on("click", () => openChat(`#/chat/${encodeURIComponent(event.message.chatId)}/${event.message.id}`));
   // Windows says when it won't show one (notifications off for LANDrop, or no shortcut to show it under).
   notification.on("failed", (_event, error) => console.error("Windows didn't show a notification:", error));
+  notification.show();
+}
+
+/** Tells the user about something new in the Notifications tab, like a new device joining. Opens what it's about. */
+function notifyUpdate({ text, link }: { text: string; link: string }) {
+  if (!settings.notifications || !Notification.isSupported() || chatWindow?.isFocused()) return;
+  const notification = new Notification({ title: "LANDrop", body: text });
+  notification.on("click", () => openChat(link));
   notification.show();
 }
 
