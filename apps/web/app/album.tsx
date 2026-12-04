@@ -127,25 +127,42 @@ function Tile({
 }) {
   const a = tile.message.attachment!;
   const showable = isAvailable(a) || tile.local;
-  const fit = natural ? "block h-auto w-full" : "size-full object-cover";
+  // Which picture has arrived or failed; a new address (the host's, after your own file's) starts over.
+  const [settled, setSettled] = useState<{ src: string; failed: boolean }>();
+  const loaded = settled?.src === tile.src && !settled.failed;
+  const failed = settled?.src === tile.src && settled.failed;
+  const onLoad = () => setSettled({ src: tile.src, failed: false });
+  const onError = () => setSettled({ src: tile.src, failed: true });
+  // At its own shape it has no height until it arrives: hold a place for it, then let it take its size.
+  const fit = natural ? (loaded ? "block h-auto w-full" : "absolute inset-0 size-full object-cover opacity-0") : "size-full object-cover";
   return (
     // In the chat, each tile is where search and quotes scroll to.
     <div id={anchor ? `message-${tile.message.id}` : undefined} className={`relative min-h-0 overflow-hidden bg-black/20 ${className}`}>
       {showable ? (
-        <button onClick={onOpen} aria-label={`Open ${a.name}`} className={`block w-full cursor-zoom-in ${natural ? "" : "h-full"}`}>
+        <button
+          onClick={onOpen}
+          aria-label={`Open ${a.name}`}
+          className={`relative block w-full cursor-zoom-in ${natural ? (loaded ? "" : "aspect-[4/3]") : "h-full"}`}
+        >
           {tile.kind === "image" ? (
             // eslint-disable-next-line @next/next/no-img-element -- served by the LAN host, not optimisable by Next
-            <img src={tile.src} alt={a.name} loading="lazy" draggable={false} className={fit} />
+            <img src={tile.src} alt="" loading="lazy" draggable={false} onLoad={onLoad} onError={onError} className={fit} />
           ) : (
             <>
               {/* A still frame; "#t=0.1" makes iOS Safari show it instead of a blank box. */}
-              <video src={`${tile.src}#t=0.1`} muted playsInline preload="metadata" className={`pointer-events-none ${fit}`} />
+              <video src={`${tile.src}#t=0.1`} muted playsInline preload="metadata" onLoadedData={onLoad} onError={onError} className={`pointer-events-none ${fit}`} />
               {!overlay && <span className="absolute inset-0 flex items-center justify-center">
                 <span className="flex size-10 items-center justify-center rounded-full bg-black/45 pl-0.5 text-white backdrop-blur-sm">
                   <PlayIcon size={22} />
                 </span>
               </span>}
             </>
+          )}
+          {/* On its way: a light sweeps across its place. If it can't come, say so instead of a broken picture. */}
+          {failed ? (
+            <span className="absolute inset-0 flex items-center justify-center text-[12px] text-white">Couldn&rsquo;t load</span>
+          ) : (
+            !loaded && <span aria-hidden className="shimmer pointer-events-none absolute inset-0" />
           )}
         </button>
       ) : (

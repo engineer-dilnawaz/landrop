@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { MediaViewer, type MediaItem } from "./media-viewer";
 import { FolderArchive } from "./folder";
 import { CloseIcon, FileIcon, FolderIcon, PlayIcon, StreamIcon, TEXT_BUTTON, formatBytes } from "./ui";
 
 /** Photos this big aren't drawn as thumbnails: decoding them would stall the page. */
 const MAX_THUMB_BYTES = 30 * 1024 * 1024;
+
+/** A photo or video that can be looked at full screen before it's sent. */
+const viewable = (f: File) => !(f instanceof FolderArchive) && (f.type.startsWith("image/") || f.type.startsWith("video/"));
 
 /**
  * What's picked to send, as one row of small cards that scrolls sideways, like WhatsApp's tray: however
@@ -25,6 +29,8 @@ export function PickedTray({
   setStreams: (file: File, on: boolean) => void;
   removeFile: (index: number) => void;
 }) {
+  /** The picked file open full screen, by its place in `files`. */
+  const [viewing, setViewing] = useState<number>();
   const total = files.reduce((sum, f) => sum + f.size, 0);
   const streaming = files.filter(streams).length;
   return (
@@ -41,15 +47,22 @@ export function PickedTray({
           </button>
         )}
       </div>
-      <ul className="flex gap-2 overflow-x-auto pt-1 [scrollbar-width:thin]">
+      {/* Centred while they fit; past that, it scrolls a whole card at a time, so none is left cut in half. */}
+      <ul className="flex snap-x snap-mandatory scroll-px-1 gap-2 overflow-x-auto px-1 pt-1 [scrollbar-width:thin]">
         {files.map((f, i) => {
           const folder = f instanceof FolderArchive;
           const name = folder ? f.name.replace(/\.zip$/, "") : f.name;
           const on = streams(f);
           return (
-            <li key={`${f.name}-${f.size}-${i}`} className="flex w-20 shrink-0 flex-col gap-0.5">
+            <li key={`${f.name}-${f.size}-${i}`} className="flex w-20 shrink-0 snap-start flex-col gap-0.5 first:ms-auto last:me-auto">
               <div className="relative size-20 overflow-hidden rounded-lg bg-field">
-                <Thumb file={f} folder={folder} />
+                {viewable(f) ? (
+                  <button onClick={() => setViewing(i)} aria-label={`Look at ${name}`} className="block size-full cursor-zoom-in">
+                    <Thumb file={f} folder={folder} />
+                  </button>
+                ) : (
+                  <Thumb file={f} folder={folder} />
+                )}
                 <button
                   aria-label={`Remove ${name}`}
                   title="Remove"
@@ -72,7 +85,7 @@ export function PickedTray({
                   }
                   disabled={mustStream(f)}
                   onClick={() => setStreams(f, !on)}
-                  className={`absolute bottom-1 left-1 flex size-6 items-center justify-center rounded-full text-white ${
+                  className={`absolute left-1 top-1 flex size-6 items-center justify-center rounded-full text-white ${
                     on ? "bg-accent-fill" : "bg-black/60 hover:bg-black/75"
                   } disabled:opacity-80`}
                 >
@@ -89,8 +102,32 @@ export function PickedTray({
           );
         })}
       </ul>
+      {viewing !== undefined && files[viewing] && (
+        <PickedViewer
+          files={files}
+          start={viewing}
+          onRemove={(i) => {
+            // The last photo or video gone: nothing left to look at.
+            if (files.filter(viewable).length === 1) setViewing(undefined);
+            removeFile(i);
+          }}
+          onClose={() => setViewing(undefined)}
+        />
+      )}
     </section>
   );
+}
+
+/** The picked photos and videos full screen, from the files on this device: swipe between them, or remove one. */
+function PickedViewer({ files, start, onRemove, onClose }: { files: File[]; start: number; onRemove: (index: number) => void; onClose: () => void }) {
+  // Each entry keeps its place in `files`, which is also its id, so removing one points at the right file.
+  const urls = useMemo(() => files.map((f) => (viewable(f) ? URL.createObjectURL(f) : undefined)), [files]);
+  useEffect(() => () => urls.forEach((u) => u && URL.revokeObjectURL(u)), [urls]);
+  const items: MediaItem[] = files.flatMap((f, i) =>
+    urls[i] ? [{ id: String(i), name: f.name, kind: f.type.startsWith("video/") ? "video" : "image", src: urls[i], title: `Picked · ${formatBytes(f.size)}` }] : [],
+  );
+  if (!items.length) return null;
+  return <MediaViewer items={items} startId={String(start)} onRemove={(id) => onRemove(Number(id))} onClose={onClose} />;
 }
 
 /** A photo's own picture; for anything else, what kind of file it is. */

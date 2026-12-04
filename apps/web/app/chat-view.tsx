@@ -532,21 +532,24 @@ export function ChatView({
                 const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString();
                 const own = m.senderId === selfId;
                 const ids = item.messages.map((x) => x.id);
+                // The caption is picked, found and pinned with the album it's drawn in.
+                const all = item.caption ? [...ids, item.caption.id] : ids;
                 return (
                   <AlbumRow
                     key={m.id}
                     messages={item.messages}
+                    caption={item.caption}
                     newDay={newDay}
                     startsRun={newDay || prev.senderId !== m.senderId || m.createdAt - prev.createdAt > TIME_GAP_MS}
-                    recent={i + item.messages.length - 1 >= messages.length - 6}
+                    recent={i + item.messages.length - (item.caption ? 0 : 1) >= messages.length - 6}
                     own={own}
                     groupLike={chat.kind !== "private"}
                     selecting={!!selection}
-                    selected={ids.every((id) => selection?.ids.has(id))}
-                    highlighted={!!currentMatch && ids.includes(currentMatch)}
+                    selected={all.every((id) => selection?.ids.has(id))}
+                    highlighted={!!currentMatch && all.includes(currentMatch)}
                     nameOf={nameOf}
                     progress={item.messages.map((x) => progress[x.id])}
-                    pinned={!!pinned && ids.includes(pinned.id)}
+                    pinned={!!pinned && all.includes(pinned.id)}
                     previewUrls={ids.map((id) => urls(id).preview)}
                     localPreviews={ids.map((id) => localPreviews[id])}
                     receipt={own ? receiptOf(last) : undefined}
@@ -1005,6 +1008,7 @@ const MessageRow = memo(function MessageRow({
 const AlbumRow = memo(
   function AlbumRow({
     messages,
+    caption,
     newDay,
     startsRun,
     recent,
@@ -1022,6 +1026,8 @@ const AlbumRow = memo(
     actions,
   }: RowLook & {
     messages: Message[];
+    /** Text sent with the album, drawn under its tiles. */
+    caption?: Message;
     progress: (Progress | undefined)[];
     pinned: boolean;
     previewUrls: string[];
@@ -1030,6 +1036,7 @@ const AlbumRow = memo(
   }) {
     const m = messages[0]!;
     const senderName = nameOf(m.senderId, m.senderName);
+    const picks = caption ? [...messages, caption] : messages;
     const tiles = messages.map(
       (x, i): AlbumTileData => ({
         message: x,
@@ -1050,12 +1057,13 @@ const AlbumRow = memo(
         selecting={selecting}
         selected={selected}
         highlighted={highlighted}
-        onToggle={() => actions.onToggleMany(messages)}
-        onHold={() => actions.onLongPressAlbum(messages)}
+        onToggle={() => actions.onToggleMany(picks)}
+        onHold={() => actions.onLongPressAlbum(picks)}
         label={`Select ${messages.length} photos and videos from ${senderName}`}
       >
         <Bubble
-          message={m}
+          // With a caption, the bubble ends in its words and time, like WhatsApp.
+          message={caption ? { ...m, text: caption.text, createdAt: caption.createdAt } : m}
           nameOf={nameOf}
           own={own}
           showSender={groupLike && !own && startsRun}
@@ -1068,7 +1076,7 @@ const AlbumRow = memo(
           onReply={() => actions.onReply(m)}
           onLongPress={() => {
             window.getSelection()?.removeAllRanges();
-            actions.onLongPressAlbum(messages);
+            actions.onLongPressAlbum(picks);
           }}
           onQuoteTap={actions.showMessage}
           receipt={receipt}

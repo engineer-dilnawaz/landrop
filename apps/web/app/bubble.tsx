@@ -266,7 +266,7 @@ export function Bubble({
             <span className="line-clamp-2 opacity-70">{message.replyTo.preview}</span>
           </button>
         )}
-        {album && <AlbumBody tiles={album.tiles} own={own} receipt={receipt} pinned={pinned} onOpen={(id) => !gestureConsumedClick.current && album.onOpen(id)} />}
+        {album && <AlbumBody tiles={album.tiles} own={own} receipt={receipt} pinned={pinned} captioned={!!message.text} onOpen={(id) => !gestureConsumedClick.current && album.onOpen(id)} />}
         {message.text && (
           // WhatsApp-style time: floated into the last line when it fits, otherwise wrapped onto its own line.
           <p className={`whitespace-pre-wrap wrap-break-word ${media ? "px-1.5 pt-1" : ""} ${emojiSize}`}>
@@ -456,7 +456,7 @@ export function Bubble({
 }
 
 /** An album's tiles, with the time and ticks of its last item over the bottom corner. */
-function AlbumBody({ tiles, own, receipt, pinned, onOpen }: { tiles: AlbumTileData[]; own: boolean; receipt?: Receipt; pinned: boolean; onOpen: (id: string) => void }) {
+function AlbumBody({ tiles, own, receipt, pinned, captioned, onOpen }: { tiles: AlbumTileData[]; own: boolean; receipt?: Receipt; pinned: boolean; captioned: boolean; onOpen: (id: string) => void }) {
   const last = tiles[tiles.length - 1]!.message;
   const statuses = tiles.map((t) => t.message.attachment!.status);
   // Still sending while any is; a failed one shows, like a single photo's.
@@ -464,9 +464,10 @@ function AlbumBody({ tiles, own, receipt, pinned, onOpen }: { tiles: AlbumTileDa
   return (
     <div className="relative">
       <AlbumTiles tiles={tiles} onOpen={onOpen} />
-      <span className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-end justify-end rounded-b-(--media-radius) bg-linear-to-b from-transparent to-black/45 px-2 pb-1 text-white">
+      {/* With a caption, the time and ticks go after its words instead. */}
+      {!captioned && <span className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-end justify-end rounded-b-(--media-radius) bg-linear-to-b from-transparent to-black/45 px-2 pb-1 text-white">
         <Meta at={last.createdAt} own={own} status={status} receipt={receipt} pinned={pinned} onMedia />
-      </span>
+      </span>}
     </div>
   );
 }

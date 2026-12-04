@@ -34,7 +34,8 @@ describe("grouping photos and videos into albums", () => {
 
   // Documents, voice notes and folders keep their own bubbles: only photos and videos look right as tiles.
   it("ends an album at a text, a file or a folder", () => {
-    const text = message("a", 2, { text: "look" });
+    // From someone else, so it's a message of its own rather than a caption.
+    const text = message("b", 2, { text: "look" });
     const pdf = message("a", 5, { attachment: file("a.pdf", "application/pdf") });
     const folder = message("a", 8, { attachment: file("Trip.zip", "application/zip", 1000, { folder: { files: 3 } }) });
     expect(kinds(groupAlbums([p("a", 0), p("a", 1), text, p("a", 3), p("a", 4), pdf, p("a", 6), folder, p("a", 9), p("a", 10)]))).toEqual([
@@ -45,6 +46,28 @@ describe("grouping photos and videos into albums", () => {
   // Albums show no captions, so a photo with words keeps its own bubble and nothing goes unseen.
   it("keeps a photo with text as its own bubble", () => {
     expect(kinds(groupAlbums([p("a", 0), p("a", 1, { text: "us" }), p("a", 2), p("a", 3)]))).toEqual([["message"], ["message"], ["album", 2]]);
+  });
+
+  // Text typed with the photos is sent right after them: it belongs under the album, as on WhatsApp.
+  it("draws text sent with an album as its caption", () => {
+    const hello = message("a", 3_000, { text: "Hello" });
+    const items = groupAlbums([p("a", 0), p("a", 1_000), hello, message("a", 4_000, { text: "and more" })]);
+    expect(kinds(items)).toEqual([["album", 2], ["message"]]);
+    expect(items[0]!.kind === "album" && items[0]!.caption).toBe(hello);
+    // The next item still says where it starts, after the caption.
+    expect(items[1]!.index).toBe(3);
+  });
+
+  it("keeps later text, someone else's text and a reply out of the caption", () => {
+    const captionOf = (next: Message) => {
+      const item = groupAlbums([p("a", 0), p("a", 1_000), next])[0]!;
+      return item.kind === "album" ? item.caption : undefined;
+    };
+    expect(captionOf(message("a", 11_001, { text: "later" }))).toBeUndefined();
+    expect(captionOf(message("b", 2_000, { text: "nice" }))).toBeUndefined();
+    expect(captionOf(message("a", 2_000, { text: "re", ...reply }))).toBeUndefined();
+    // A single photo has no album to caption.
+    expect(kinds(groupAlbums([p("a", 0), message("a", 1_000, { text: "hi" })]))).toEqual([["message"], ["message"]]);
   });
 
   it("lets only the first carry a reply quote", () => {

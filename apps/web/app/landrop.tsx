@@ -1004,10 +1004,18 @@ export default function LanDrop() {
     setStreamChoice(new Map());
     setReplyTo(undefined);
     try {
-      if (body) {
-        await api<Message>(routes.messages, "POST", { chatId, text: body, replyToId });
-        replyToId = undefined;
+      // The files go first and the words after them, so text typed with photos shows as their album's
+      // caption, like WhatsApp. The words are sent even if a file fails, so nothing typed is lost.
+      try {
+        await sendFiles(chatId);
+      } finally {
+        if (body) await api<Message>(routes.messages, "POST", { chatId, text: body, replyToId });
       }
+    } catch (err) {
+      dispatch({ type: "notice", notice: `Couldn't send: ${(err as Error).message}` });
+    }
+
+    async function sendFiles(chatId: string) {
       for (const file of toUpload) {
         // Over the cap, the file isn't uploaded: it stays on this device and is streamed to whoever opens it.
         // Folders have a higher cap, and their sender serves them while they upload, so they open at once.
@@ -1022,18 +1030,15 @@ export default function LanDrop() {
         const message = await announcement.finally(() => liveAnnouncementsRef.current.delete(announcement));
         replyToId = undefined;
         if (live || folder) liveFilesRef.current.set(message.id, file);
-        // A live file needs no word here: its stream icon says so, and explains when pressed.
-        if (!live) {
-          const kind = !folder && message.attachment ? previewKind(message.attachment) : undefined;
-          if (kind === "image" || kind === "video") {
-            const url = URL.createObjectURL(file);
-            setLocalPreviews((all) => ({ ...all, [message.id]: url }));
-          }
-          void uploadAttachment(message.id, file);
+        // Your own photos show from the file here at once, streamed or not, instead of loading back.
+        const kind = !folder && message.attachment ? previewKind(message.attachment) : undefined;
+        if (kind === "image" || kind === "video") {
+          const url = URL.createObjectURL(file);
+          setLocalPreviews((all) => ({ ...all, [message.id]: url }));
         }
+        // A live file needs no word here: its stream icon says so, and explains when pressed.
+        if (!live) void uploadAttachment(message.id, file);
       }
-    } catch (err) {
-      dispatch({ type: "notice", notice: `Couldn't send: ${(err as Error).message}` });
     }
   }
 
@@ -1333,7 +1338,7 @@ export default function LanDrop() {
   const pickedOne =
     picked.length === 1
       ? picked[0]
-      : picked.length > 1 && groupAlbums(chatMessages).some((i) => i.kind === "album" && i.messages.length === picked.length && i.messages.every((m) => picked.includes(m)))
+      : picked.length > 1 && groupAlbums(chatMessages).some((i) => i.kind === "album" && i.messages.length + (i.caption ? 1 : 0) === picked.length && i.messages.every((m) => picked.includes(m)))
         ? picked[0]
         : undefined;
   const pickedAlbum = picked.length > 1 && !!pickedOne;

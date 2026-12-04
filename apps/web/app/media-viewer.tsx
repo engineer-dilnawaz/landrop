@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { VideoPlayer } from "./video-player";
 import { StreamInfo } from "./stream-info";
-import { BackIcon, CloseIcon, PlayIcon, SaveIcon, useEscape } from "./ui";
+import { BackIcon, CloseIcon, PlayIcon, SaveIcon, TrashIcon, useEscape } from "./ui";
 
 const MAX_ZOOM = 4;
 const DOUBLE_TAP_ZOOM = 2.5;
@@ -24,7 +24,8 @@ export interface MediaItem {
   name: string;
   kind: "image" | "video";
   src: string;
-  download: string;
+  /** Where Save gets the original; none for a file not sent yet. */
+  download?: string;
   /** The header line: who sent it and when, or where it is in a folder. */
   title: string;
   /** Streamed from its sender's device rather than uploaded: the header marks it. */
@@ -38,14 +39,19 @@ export interface MediaItem {
 export function MediaViewer({
   items,
   startId,
+  onRemove,
   onClose,
 }: {
   /** The photos and videos to move between, in order. */
   items: MediaItem[];
   startId: string;
+  /** Takes the one on screen out of `items`, such as a picked file before it's sent. */
+  onRemove?: (id: string) => void;
   onClose: () => void;
 }) {
-  const [index, setIndex] = useState(() => Math.max(0, items.findIndex((m) => m.id === startId)));
+  const [shown, setIndex] = useState(() => Math.max(0, items.findIndex((m) => m.id === startId)));
+  // After the last one is removed, the one before it shows.
+  const index = Math.min(shown, items.length - 1);
   const [dx, setDx] = useState(0);
   const [zoom, setZoom] = useState<Zoom>(NO_ZOOM);
   const [dragging, setDragging] = useState(false);
@@ -219,9 +225,16 @@ export function MediaViewer({
           </p>
         </div>
         {current.live && <StreamInfo key={current.id} name={a.name} own={current.live.own} senderName={current.live.senderName} look="header" />}
-        <a href={download} download={a.name} className={BUTTON} aria-label={`Save ${a.name}`} title="Save">
-          <SaveIcon size={22} />
-        </a>
+        {download && (
+          <a href={download} download={a.name} className={BUTTON} aria-label={`Save ${a.name}`} title="Save">
+            <SaveIcon size={22} />
+          </a>
+        )}
+        {onRemove && (
+          <button onClick={() => onRemove(current.id)} className={BUTTON} aria-label={`Remove ${a.name}`} title="Remove">
+            <TrashIcon />
+          </button>
+        )}
         <button onClick={onClose} className={`${BUTTON} hidden md:flex`} autoFocus aria-label="Close" title="Close">
           <CloseIcon />
         </button>
