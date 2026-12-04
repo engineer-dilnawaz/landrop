@@ -343,7 +343,7 @@ export function AlbumView({
           grid
             ? "grid auto-rows-min grid-cols-3 gap-0.5 p-0.5 pb-[env(safe-area-inset-bottom)] sm:grid-cols-4 md:grid-cols-5"
             : "flex flex-col items-center gap-1 px-2 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-        }`}
+        } ${picked ? "!pt-12" : ""}`}
       >
         {picturesFirst(tiles).map((tile) => {
           const id = tile.message.id;

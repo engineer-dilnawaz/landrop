@@ -9,6 +9,16 @@ export interface SelectionActions {
   pin?: { pinned: boolean; onToggle: () => void };
   /** Every action, in the order the ⋮ sheet lists them. */
   menu: MenuItem[];
+  /** Quick picks under the bar: everything, or every photo, video or file. */
+  filters?: FilterChip[];
+}
+
+export interface FilterChip {
+  label: string;
+  count: number;
+  /** Exactly these are picked now; picking it again lets them go. */
+  active: boolean;
+  onPick: () => void;
 }
 
 export interface MenuItem {
@@ -19,10 +29,10 @@ export interface MenuItem {
 }
 
 /** Replaces the header while messages are picked: how many, Pin, and ⋮ for everything else. */
-export function SelectionBar({ count, pin, menu, onCancel }: SelectionActions & { count: number; onCancel: () => void }) {
+export function SelectionBar({ count, pin, menu, filters, onCancel }: SelectionActions & { count: number; onCancel: () => void }) {
   useEscape(onCancel);
   return (
-    <header className="z-10 flex h-16 shrink-0 items-center gap-1 bg-bar px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:gap-2 md:px-4 md:pt-0">
+    <header className="relative z-10 flex h-16 shrink-0 items-center gap-1 bg-bar px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:gap-2 md:px-4 md:pt-0">
       <button onClick={onCancel} className={`${ICON_BUTTON} text-foreground`} aria-label="Cancel selection">
         <CloseIcon />
       </button>
@@ -41,6 +51,24 @@ export function SelectionBar({ count, pin, menu, onCancel }: SelectionActions & 
         </button>
       )}
       {menu.length > 0 && <DropdownMenu label="More actions" items={menu} />}
+      {filters && filters.length > 0 && (
+        // Floats over the messages under the bar, so starting to pick doesn't move them.
+        <div role="toolbar" aria-label="Pick by kind" className="absolute inset-x-0 top-full flex gap-2 overflow-x-auto px-3 py-2 [scrollbar-width:none]">
+          {filters.map((f) => (
+            <button
+              key={f.label}
+              onClick={f.onPick}
+              aria-pressed={f.active}
+              className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
+                f.active ? "bg-accent-fill text-white" : "bg-panel text-foreground hover:bg-hover"
+              }`}
+            >
+              {f.label}
+              <span className={f.active ? "" : "text-muted"}>{f.count.toLocaleString()}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </header>
   );
 }

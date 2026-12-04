@@ -394,6 +394,7 @@ export function ChatView({
           count={selection.ids.size}
           pin={selection.pin}
           menu={selection.menu}
+          filters={selection.filters}
           onCancel={selection.onCancel}
         />
       ) : search ? (
@@ -539,7 +540,8 @@ export function ChatView({
                     own={own}
                     groupLike={chat.kind !== "private"}
                     selecting={!!selection}
-                    selected={all.every((id) => selection?.ids.has(id))}
+                    // Ticked when any of it is picked, so picking only its photos still shows.
+                    selected={all.some((id) => selection?.ids.has(id))}
                     highlighted={!!currentMatch && all.includes(currentMatch)}
                     nameOf={nameOf}
                     progress={item.messages.map((x) => progress[x.id])}
