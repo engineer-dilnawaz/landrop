@@ -50,6 +50,40 @@ module.exports = async function handler(request, response) {
         files: Number(sums[i * 4 + 3] || 0),
       }))
       .reverse();
+    // How the app ran, per version over these days: averages per install, and how many reached each peak band.
+    const perfVersions = (await store.run([["SMEMBERS", "set:pv"]]))[0];
+    const perfKeys = perfVersions.flatMap((v) => days.flatMap((d) => [`perf:${d}:${v}`, `perf:${d}:${v}:low`]));
+    const perfHashes = await store.run(perfKeys.map((k) => ["HGETALL", k]));
+    const perfByVersion = {};
+    perfKeys.forEach((key, i) => {
+      const [, , v, low] = key.split(":");
+      const flat = perfHashes[i] || [];
+      const group = ((perfByVersion[v] ||= {})[low ? "lowRam" : "all"] ||= {});
+      for (let j = 0; j < flat.length; j += 2) group[flat[j]] = (group[flat[j]] || 0) + Number(flat[j + 1]);
+    });
+    for (const groups of Object.values(perfByVersion)) {
+      for (const [name, g] of Object.entries(groups)) {
+        if (!g.installs) {
+          delete groups[name];
+          continue;
+        }
+        const avg = (k, scale = 1) => Math.round(((g[k] || 0) / g.installs / scale) * 10) / 10;
+        groups[name] = {
+          installs: g.installs,
+          memMedian: avg("memMedian"),
+          memPeak: avg("memPeak"),
+          serverPeak: avg("serverPeak"),
+          windowPeak: avg("windowPeak"),
+          cpuAvg: avg("cpuAvg", 10),
+          cpuPeak: avg("cpuPeak"),
+          windowHours: avg("windowMinutes", 60),
+          hoursMeasured: avg("samples", 12),
+          cacheMB: avg("cacheMB"),
+          dataMB: avg("dataMB"),
+          peakBands: { under300: g.band0 || 0, to600: g.band1 || 0, to1000: g.band2 || 0, over1000: g.band3 || 0 },
+        };
+      }
+    }
     const [fbRaw, crRaw] = await store.run([["LRANGE", "fb:items", 0, 99], ["LRANGE", "cr:items", 0, 99]]);
     const parse = (list) =>
       list
@@ -63,7 +97,7 @@ module.exports = async function handler(request, response) {
         .filter(Boolean);
     const feedback = parse(fbRaw);
     const crashes = parse(crRaw);
-    return response.status(200).json({ configured: true, active7, active30, series, byOs, byVersion, byCountry, guestsByPlatform, downloads, feedback, crashes });
+    return response.status(200).json({ configured: true, active7, active30, series, byOs, byVersion, byCountry, guestsByPlatform, downloads, feedback, crashes, perfByVersion });
   } catch (err) {
     return response.status(500).json({ message: String(err.message || err) });
   }

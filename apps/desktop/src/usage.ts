@@ -1,3 +1,5 @@
+import type { PerfSummary } from "./perf";
+
 /**
  * The anonymous usage ping: a small count of how LANDrop is used, sent about once a day so its author can see
  * whether it helps people and what to improve. It never contains a message, a file or its name, a device name,
@@ -15,18 +17,23 @@ export interface UsagePing {
   files: number;
   /** Those guest devices by kind of device, as counts only: iPhone or iPad, Android, computer, other. */
   platforms: { ios: number; android: number; desktop: number; other: number };
+  /** How LANDrop itself ran: memory, CPU and disk numbers, once there's about an hour of them (see perf.ts). */
+  perf?: PerfSummary;
 }
 
-export async function sendUsagePing(url: string, ping: UsagePing): Promise<void> {
+/** Returns whether the ping got through. */
+export async function sendUsagePing(url: string, ping: UsagePing): Promise<boolean> {
   try {
-    await fetch(url, {
+    const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(ping),
       signal: AbortSignal.timeout(10_000),
     });
+    return response.ok;
   } catch {
     // Offline, or the service is down. LANDrop works the same, and tomorrow's ping tries again.
+    return false;
   }
 }
 

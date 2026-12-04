@@ -12,6 +12,7 @@ import { BrowserWindow, WebContentsView, Menu, Notification, Tray, app, nativeIm
 import QRCode from "qrcode";
 import { DEFAULT_CLIPBOARD_SETTINGS, cleanSettings, clipboardHistory, type ClipboardSettings } from "./clipboard-history";
 import { describeMessage, isNewer, releaseFrom, type Release } from "./notices";
+import { perfRecorder } from "./perf";
 import { sendFeedback, sendUsagePing, type UsagePing } from "./usage";
 import { canReplaceInPlace, checksumOf, downloadInstaller, fileSha256, installOnMac, installOnWindows, runningBundle } from "./updater";
 
@@ -85,6 +86,8 @@ let downloadAbort: AbortController | undefined;
 let tray: Tray | undefined;
 let qrWindow: BrowserWindow | undefined;
 let chatWindow: BrowserWindow | undefined;
+/** How LANDrop runs on this computer, for the usage ping; started once the app is ready. */
+let perf: ReturnType<typeof perfRecorder> | undefined;
 /** Another computer's LANDrop, shown inside the chat window under a bar that leads back. */
 let guest: { page: WebContentsView; bar: WebContentsView } | undefined;
 let awakeBlocker: number | undefined;
@@ -263,6 +266,7 @@ async function start() {
   }
   // The clipboard history is private to this computer: only its own chat window can read or change it.
   settings.clipboard = cleanSettings(settings.clipboard, DEFAULT_CLIPBOARD_SETTINGS);
+  perf = perfRecorder(join(app.getPath("userData"), "perf.json"), () => settings.usage, () => !!chatWindow);
   const copied = clipboardHistory(join(app.getPath("userData"), "clipboard.json"), settings.clipboard, (state) =>
     chatWindow?.webContents.send("clipboard:state", state),
   );
@@ -395,6 +399,8 @@ function optionItems(): MenuItemConstructorOptions[] {
       click: (item) => {
         settings.usage = item.checked;
         saveSettings();
+        // Turned off: what was measured so far is dropped, never sent later.
+        if (!settings.usage) perf?.reset();
       },
     },
     { label: "What Is Shared…", click: () => void shell.openExternal(`${WEBSITE}/privacy.html`) },
@@ -662,7 +668,8 @@ async function reportUsage() {
   const counts = (await fetch(`http://localhost:${PORT}${routes.usage}`)
     .then((r) => (r.ok ? r.json() : undefined))
     .catch(() => undefined)) as { devices?: number; messages?: number; files?: number; platforms?: Partial<UsagePing["platforms"]> } | undefined;
-  await sendUsagePing(USAGE_URL, {
+  const performance = await perf?.summary(DATA_DIR);
+  const sent = await sendUsagePing(USAGE_URL, {
     id: settings.installId,
     version: app.getVersion(),
     os: process.platform,
@@ -676,7 +683,9 @@ async function reportUsage() {
       desktop: counts?.platforms?.desktop ?? 0,
       other: counts?.platforms?.other ?? 0,
     },
+    ...(performance && { perf: performance }),
   });
+  if (sent && performance) perf?.reset();
 }
 
 /** The menu entry for an update: what's new, progress while downloading, or restart once it's here. */

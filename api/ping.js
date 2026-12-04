@@ -5,6 +5,24 @@ const ARCH = new Set(["arm64", "x64"]);
 const clamp = (n) => (Number.isFinite(n) ? Math.max(0, Math.min(Math.trunc(n), 100_000)) : 0);
 const YEAR = 400 * 86_400;
 const PLATFORMS = ["ios", "android", "desktop", "other"];
+/** Performance numbers summed per version and day (see apps/desktop/src/perf.ts); cpuAvg is kept in tenths. */
+const PERF = ["samples", "memMedian", "memPeak", "serverPeak", "windowPeak", "cpuAvg", "cpuPeak", "windowMinutes", "cacheMB", "dataMB"];
+/** Peak memory bands, in MB, to see how many installs reach the heavy end, not only the average. */
+const PEAK_BANDS = [300, 600, 1000];
+/** Computers with this much memory or less are where LANDrop must stay lightest; they're also counted apart. */
+const LOW_RAM_GB = 8;
+
+/** The perf block, with every number checked; undefined if it's missing or doesn't look like one. */
+function perfOf(body) {
+  const p = body.perf;
+  if (!p || typeof p !== "object") return undefined;
+  const out = {};
+  for (const k of [...PERF, "ramGB"]) {
+    if (!Number.isFinite(p[k]) || p[k] < 0) return undefined;
+    out[k] = clamp(k === "cpuAvg" ? p[k] * 10 : p[k]);
+  }
+  return out.samples > 0 ? out : undefined;
+}
 
 /**
  * The anonymous usage ping from the desktop app. Only counts are stored: for each day, how many distinct installs
@@ -43,6 +61,24 @@ module.exports = async function handler(request, response) {
         ...PLATFORMS.map((k) => ["INCRBY", `sum:${day}:p:${k}`, clamp(body.platforms && body.platforms[k])]),
         ...["installs", "guests", "messages", "files", ...PLATFORMS.map((k) => `p:${k}`)].map((k) => ["EXPIRE", `sum:${day}:${k}`, YEAR]),
       ]);
+    }
+    // How the app ran, counted once per install and day (the first ping that day with enough samples).
+    const perf = perfOf(body);
+    if (perf) {
+      const [first] = await store.run([["PFADD", `perfseen:${day}`, id], ["EXPIRE", `perfseen:${day}`, YEAR]]);
+      if (first === 1) {
+        const band = PEAK_BANDS.filter((b) => perf.memPeak >= b).length;
+        const keys = [`perf:${day}:${version}`, ...(perf.ramGB <= LOW_RAM_GB ? [`perf:${day}:${version}:low`] : [])];
+        await store.run([
+          ["SADD", "set:pv", version],
+          ...keys.flatMap((k) => [
+            ["HINCRBY", k, "installs", 1],
+            ["HINCRBY", k, `band${band}`, 1],
+            ...PERF.map((f) => ["HINCRBY", k, f, perf[f]]),
+            ["EXPIRE", k, YEAR],
+          ]),
+        ]);
+      }
     }
     return response.status(204).end();
   } catch {

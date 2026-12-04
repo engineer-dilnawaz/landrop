@@ -91,6 +91,11 @@
     .rows .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .rows .name span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rows .val { font-weight: 600; }
+    .perf { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    .perf th, .perf td { text-align: right; padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    .perf th:first-child, .perf td:first-child { text-align: left; }
+    .perf th { color: var(--muted); font-weight: 500; font-size: 13px; }
+    .perf-wrap { overflow-x: auto; }
     .rows .track { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--wash); overflow: hidden; }
     .rows .fill { display: block; height: 100%; background: var(--green); border-radius: 3px; }
     .tag { font-size: 12px; background: var(--green-soft); color: var(--green); border-radius: 999px; padding: 1px 9px; font-weight: 600; }
@@ -281,6 +286,23 @@
       }).join("");
     }
 
+    /* ---------- how it runs ---------- */
+    // Averages per install, per version, newest version first; "8 GB or less" rows show the computers it must suit most.
+    function perfTable(byVersion) {
+      var versions = Object.keys(byVersion || {}).sort(function (a, b) { return b.localeCompare(a, undefined, { numeric: true }); });
+      if (!versions.length) return '<div class="empty"><strong>No measurements yet</strong>Installs send these with their daily ping once they have run for about an hour.</div>';
+      var mb = function (n) { return num(Math.round(n)) + " MB"; };
+      var row = function (label, g) {
+        var b = g.peakBands, heavy = b.to1000 + b.over1000;
+        return "<tr><td>" + label + "</td><td>" + num(g.installs) + "</td><td>" + mb(g.memMedian) + "</td><td>" + mb(g.memPeak) + "</td><td>" + mb(g.serverPeak) + "</td><td>" + mb(g.windowPeak) + "</td><td>" + g.cpuAvg + "%</td><td>" + num(g.cpuPeak) + "%</td><td>" + g.windowHours + " h of " + g.hoursMeasured + " h</td><td>" + mb(g.cacheMB) + "</td><td>" + mb(g.dataMB) + "</td><td>" + (g.installs ? Math.round((heavy / g.installs) * 100) : 0) + "%</td></tr>";
+      };
+      return '<div class="perf-wrap"><table class="perf"><thead><tr><th>Version</th><th>Installs</th><th>Typical memory</th><th>Peak memory</th><th>Server peak</th><th>Window peak</th><th>CPU avg</th><th>CPU peak</th><th>Window open</th><th>Cache</th><th>History</th><th>Peaks over 600 MB</th></tr></thead><tbody>' +
+        versions.map(function (v) {
+          var g = byVersion[v];
+          return (g.all ? row(esc(v), g.all) : "") + (g.lowRam ? row(esc(v) + " · 8 GB or less", g.lowRam) : "");
+        }).join("") + "</tbody></table></div>";
+    }
+
     /* ---------- page ---------- */
     function render(d) {
       if (!d.configured) { out.innerHTML = '<div class="empty"><strong>The store is not connected yet</strong>Add the Upstash Redis integration to the Vercel project.</div>'; reveal(); return; }
@@ -329,6 +351,7 @@
         '<section><div class="cols"><div><h2>Downloads by computer</h2><p class="lede">Counts include in-app updates, so they run higher than new people.</p>' + barRows(Object.entries(dl.byAsset || {}).map(function (e) { return [ASSETS[e[0]] || e[0], e[1]]; })) + "</div>" +
           "<div><h2>Downloads by release</h2><p class=\"lede\">How each version has done since it shipped.</p>" + barRows(Object.entries(dl.byRelease || {}).slice(0, 8)) + "</div></div></section>" +
 
+        '<section><h2>How it runs</h2><p class="lede">Memory and CPU of all LANDrop processes on people\'s computers, averaged per install over the last 30 days. Memory is resident memory, which counts shared system libraries too: compare versions, not the absolute size.</p>' + perfTable(d.perfByVersion) + "</section>" +
         '<section><h2>What people are saying</h2><p class="lede">Feedback sent from the app and the website. ' + fb.length + " so far, newest first.</p>" +
           '<div class="tools"><div class="seg" role="group" aria-label="Filter feedback">' + [["all", "All"], ["problem", "Problems"], ["idea", "Ideas"], ["other", "Other"]].map(function (k) { return '<button type="button" data-kind="' + k[0] + '" aria-pressed="' + (state.kind === k[0]) + '">' + k[1] + (k[0] === "all" ? " " + fb.length : " " + fb.filter(function (f) { return f.kind === k[0]; }).length) + "</button>"; }).join("") + '</div><input type="search" id="q" placeholder="Search feedback" aria-label="Search feedback" value="' + esc(state.q) + '"></div>' +
           '<div class="inbox" id="inbox">' + feedbackList(fb) + "</div></section>" +
