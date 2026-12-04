@@ -11,6 +11,7 @@ import { JsonViewer, parseJson } from "./json-viewer";
 import { detectSnippet } from "./snippets";
 import { SnippetViewer } from "./snippet-viewer";
 import { StreamInfo } from "./stream-info";
+import { AlbumTiles, type AlbumTileData } from "./album";
 import {
   AlertIcon,
   ChevronIcon,
@@ -86,7 +87,9 @@ export function Bubble({
   avatar,
   receipt,
   pinned = false,
+  album,
 }: {
+  /** An album's first message; its reply quote and sender show, and swiping replies to it. */
   message: Message;
   nameOf: (id: string | undefined, fallback: string) => string;
   own: boolean;
@@ -113,8 +116,10 @@ export function Bubble({
   receipt?: Receipt;
   /** This is the chat's pinned message: a pin shows beside its time. */
   pinned?: boolean;
+  /** Photos and videos sent together: drawn as tiles, with the last one's time and ticks. */
+  album?: { tiles: AlbumTileData[]; onOpen: (id: string) => void };
 }) {
-  const a = message.attachment;
+  const a = album ? undefined : message.attachment;
   const senderName = nameOf(message.senderId, message.senderName);
   const [dx, setDx] = useState(0);
   const gesture = useRef<Gesture | null>(null);
@@ -144,7 +149,7 @@ export function Bubble({
   const preview = a && (isAvailable(a) || uploading) && !previewFailed ? previewKind(a) : undefined;
   const mediaUrl = localPreview ?? previewUrl;
   /** Photos and videos fill the bubble; voice messages sit inside it like text. */
-  const media = preview === "image" || preview === "video";
+  const media = !!album || preview === "image" || preview === "video";
   const meta = <Meta at={message.createdAt} own={own} status={a?.status} receipt={receipt} pinned={pinned} />;
 
   // Swipe right to reply; swipe left, or press and hold, for the actions. Vertical drags stay with the page scroll.
@@ -260,6 +265,7 @@ export function Bubble({
             <span className="line-clamp-2 opacity-70">{message.replyTo.preview}</span>
           </button>
         )}
+        {album && <AlbumBody tiles={album.tiles} own={own} receipt={receipt} pinned={pinned} onOpen={(id) => !gestureConsumedClick.current && album.onOpen(id)} />}
         {message.text && (
           // WhatsApp-style time: floated into the last line when it fits, otherwise wrapped onto its own line.
           <p className={`whitespace-pre-wrap wrap-break-word ${media ? "px-1.5 pt-1" : ""} ${emojiSize}`}>
@@ -444,6 +450,22 @@ export function Bubble({
       {/* Outside the bubble: React passes a portal's events up through its parents, and the bubble's would start a long press. */}
       {viewingJson && json !== undefined && <JsonViewer json={json} onClose={() => setViewingJson(false)} />}
       {viewingSnippet && snippet && <SnippetViewer snippet={snippet} onClose={() => setViewingSnippet(false)} />}
+    </div>
+  );
+}
+
+/** An album's tiles, with the time and ticks of its last item over the bottom corner. */
+function AlbumBody({ tiles, own, receipt, pinned, onOpen }: { tiles: AlbumTileData[]; own: boolean; receipt?: Receipt; pinned: boolean; onOpen: (id: string) => void }) {
+  const last = tiles[tiles.length - 1]!.message;
+  const statuses = tiles.map((t) => t.message.attachment!.status);
+  // Still sending while any is; a failed one shows, like a single photo's.
+  const status = statuses.includes("uploading") ? "uploading" : statuses.includes("failed") ? "failed" : last.attachment!.status;
+  return (
+    <div className="relative">
+      <AlbumTiles tiles={tiles} onOpen={onOpen} />
+      <span className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-end justify-end rounded-b-(--media-radius) bg-linear-to-b from-transparent to-black/45 px-2 pb-1 text-white">
+        <Meta at={last.createdAt} own={own} status={status} receipt={receipt} pinned={pinned} onMedia />
+      </span>
     </div>
   );
 }

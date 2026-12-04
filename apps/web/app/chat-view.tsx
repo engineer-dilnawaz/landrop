@@ -1,8 +1,10 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message } from "@landrop/protocol";
 import { Bubble, TIME_GAP_MS } from "./bubble";
+import type { AlbumTileData } from "./album";
+import { groupAlbums } from "./albums";
 import { ChatAvatar, type ChatKind } from "./chat-list";
 import { canOpenFile } from "./file-viewer";
 import { FolderArchive } from "./folder";
@@ -121,6 +123,8 @@ export function ChatView({
   receiptOf,
   onReply,
   onLongPress,
+  onOpenAlbum,
+  onLongPressAlbum,
   selection,
   pinned,
   chatPinned,
@@ -186,6 +190,10 @@ export function ChatView({
   receiptOf: (message: Message) => Receipt;
   onReply: (message: Message) => void;
   onLongPress: (message: Message) => void;
+  /** Opens an album's view at one of its items. */
+  onOpenAlbum: (messages: Message[], startId: string) => void;
+  /** Press and hold on an album: the album's actions. */
+  onLongPressAlbum: (messages: Message[]) => void;
   /** The chat's pinned message, shown as a banner under the header. */
   pinned?: { id: string; sender: string; preview: string; onUnpin: () => void };
   /** This chat is pinned to the top of the list. */
@@ -201,6 +209,8 @@ export function ChatView({
     canForward: boolean;
     canDelete: boolean;
     onToggle: (message: Message) => void;
+    /** An album's one checkbox: picks all of it, or, when all are picked, none. */
+    onToggleMany: (messages: Message[]) => void;
     onCopy: () => void;
     onDownload: () => void;
     onForward: () => void;
@@ -290,7 +300,7 @@ export function ChatView({
   const handlers = useRef<RowActions>(undefined!);
   const loadOlder = useRef<() => void>(undefined);
   useLayoutEffect(() => {
-    handlers.current = { onOpenMedia, onOpenFolder, onOpenFile, onShareAgain, onReply, onLongPress, onOpenSender, onToggle: (m) => selection?.onToggle(m), showMessage };
+    handlers.current = { onOpenMedia, onOpenFolder, onOpenFile, onShareAgain, onReply, onLongPress, onOpenSender, onToggle: (m) => selection?.onToggle(m), onOpenAlbum, onLongPressAlbum, onToggleMany: (ms) => selection?.onToggleMany(ms), showMessage };
     loadOlder.current = () => {
       const top = messages[first];
       const el = top && document.getElementById(`message-${top.id}`);
@@ -308,8 +318,14 @@ export function ChatView({
     onLongPress: (m) => handlers.current.onLongPress(m),
     onOpenSender: (id) => handlers.current.onOpenSender(id),
     onToggle: (m) => handlers.current.onToggle(m),
+    onOpenAlbum: (ms, id) => handlers.current.onOpenAlbum(ms, id),
+    onLongPressAlbum: (ms) => handlers.current.onLongPressAlbum(ms),
+    onToggleMany: (ms) => handlers.current.onToggleMany(ms),
     showMessage: (id) => handlers.current.showMessage(id),
   }));
+
+  // Photos and videos sent together are drawn as one album; regrouped only when the drawn messages change.
+  const items = useMemo(() => groupAlbums(messages.slice(first)), [messages, first]);
 
   // Each match shown is brought to the middle of the chat.
   useEffect(() => {
@@ -516,9 +532,38 @@ export function ChatView({
               </div>
             </div>
             )}
-            {messages.slice(first).map((m, j) => {
-              const i = first + j;
+            {items.map((item) => {
+              const i = first + item.index;
               const prev = messages[i - 1];
+              if (item.kind === "album") {
+                const m = item.messages[0]!;
+                const last = item.messages[item.messages.length - 1]!;
+                const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString();
+                const own = m.senderId === selfId;
+                const ids = item.messages.map((x) => x.id);
+                return (
+                  <AlbumRow
+                    key={m.id}
+                    messages={item.messages}
+                    newDay={newDay}
+                    startsRun={newDay || prev.senderId !== m.senderId || m.createdAt - prev.createdAt > TIME_GAP_MS}
+                    recent={i + item.messages.length - 1 >= messages.length - 6}
+                    own={own}
+                    groupLike={chat.kind !== "private"}
+                    selecting={!!selection}
+                    selected={ids.every((id) => selection?.ids.has(id))}
+                    highlighted={!!currentMatch && ids.includes(currentMatch)}
+                    nameOf={nameOf}
+                    progress={item.messages.map((x) => progress[x.id])}
+                    pinned={!!pinned && ids.includes(pinned.id)}
+                    previewUrls={ids.map((id) => urls(id).preview)}
+                    localPreviews={ids.map((id) => localPreviews[id])}
+                    receipt={own ? receiptOf(last) : undefined}
+                    actions={rowActions}
+                  />
+                );
+              }
+              const m = item.message;
               const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString();
               const own = m.senderId === selfId;
               const { download, preview } = urls(m.id);
@@ -923,6 +968,9 @@ interface RowActions {
   onLongPress: (message: Message) => void;
   onOpenSender: (deviceId: string) => void;
   onToggle: (message: Message) => void;
+  onOpenAlbum: (messages: Message[], startId: string) => void;
+  onLongPressAlbum: (messages: Message[]) => void;
+  onToggleMany: (messages: Message[]) => void;
   showMessage: (id: string) => boolean;
 }
 
@@ -948,8 +996,143 @@ const MessageRow = memo(function MessageRow({
   localPreview,
   receipt,
   actions,
-}: {
+}: RowLook & {
   message: Message;
+  progress?: Progress;
+  pinned: boolean;
+  downloadUrl: string;
+  previewUrl: string;
+  localPreview?: string;
+  receipt?: Receipt;
+}) {
+  return (
+    <RowShell
+      at={m.createdAt}
+      newDay={newDay}
+      startsRun={startsRun}
+      recent={recent}
+      selecting={selecting}
+      selected={selected}
+      highlighted={highlighted}
+      onToggle={() => actions.onToggle(m)}
+      label={`Select message from ${nameOf(m.senderId, m.senderName)}`}
+    >
+      <Bubble
+        message={m}
+        nameOf={nameOf}
+        own={own}
+        showSender={groupLike && !own && startsRun}
+        progress={progress}
+        pinned={pinned}
+        downloadUrl={downloadUrl}
+        previewUrl={previewUrl}
+        localPreview={localPreview}
+        onOpenMedia={() => actions.onOpenMedia(m)}
+        onOpenFolder={() => actions.onOpenFolder(m)}
+        onOpenFile={m.attachment && canOpenFile(m.attachment.name, m.attachment.mimeType) ? () => actions.onOpenFile(m) : undefined}
+        onShareAgain={own && m.attachment?.status === "offline" && !m.attachment.folder ? () => actions.onShareAgain(m) : undefined}
+        onReply={() => actions.onReply(m)}
+        onLongPress={() => {
+          // iOS may already have started selecting under the finger; clear it before the menu opens.
+          window.getSelection()?.removeAllRanges();
+          actions.onLongPress(m);
+        }}
+        onQuoteTap={actions.showMessage}
+        receipt={receipt}
+        avatar={rowAvatar(m, own, startsRun, groupLike, nameOf, actions)}
+      />
+    </RowShell>
+  );
+});
+
+/**
+ * Photos and videos sent together, drawn as one album. Memoized like MessageRow; its lists are compared
+ * item by item, since they're rebuilt on every draw of the chat.
+ */
+const AlbumRow = memo(
+  function AlbumRow({
+    messages,
+    newDay,
+    startsRun,
+    recent,
+    own,
+    groupLike,
+    selecting,
+    selected,
+    highlighted,
+    nameOf,
+    progress,
+    pinned,
+    previewUrls,
+    localPreviews,
+    receipt,
+    actions,
+  }: RowLook & {
+    messages: Message[];
+    progress: (Progress | undefined)[];
+    pinned: boolean;
+    previewUrls: string[];
+    localPreviews: (string | undefined)[];
+    receipt?: Receipt;
+  }) {
+    const m = messages[0]!;
+    const senderName = nameOf(m.senderId, m.senderName);
+    const tiles = messages.map(
+      (x, i): AlbumTileData => ({
+        message: x,
+        src: localPreviews[i] ?? previewUrls[i]!,
+        kind: previewKind(x.attachment!) === "video" ? "video" : "image",
+        progress: progress[i],
+        local: !!localPreviews[i],
+        own,
+        senderName,
+      }),
+    );
+    return (
+      <RowShell
+        at={m.createdAt}
+        newDay={newDay}
+        startsRun={startsRun}
+        recent={recent}
+        selecting={selecting}
+        selected={selected}
+        highlighted={highlighted}
+        onToggle={() => actions.onToggleMany(messages)}
+        label={`Select ${messages.length} photos and videos from ${senderName}`}
+      >
+        <Bubble
+          message={m}
+          nameOf={nameOf}
+          own={own}
+          showSender={groupLike && !own && startsRun}
+          pinned={pinned}
+          downloadUrl=""
+          previewUrl=""
+          album={{ tiles, onOpen: (id) => actions.onOpenAlbum(messages, id) }}
+          onOpenMedia={() => actions.onOpenAlbum(messages, m.id)}
+          onOpenFolder={() => {}}
+          onReply={() => actions.onReply(m)}
+          onLongPress={() => {
+            window.getSelection()?.removeAllRanges();
+            actions.onLongPressAlbum(messages);
+          }}
+          onQuoteTap={actions.showMessage}
+          receipt={receipt}
+          avatar={rowAvatar(m, own, startsRun, groupLike, nameOf, actions)}
+        />
+      </RowShell>
+    );
+  },
+  (a, b) =>
+    (Object.keys(a) as (keyof typeof a)[]).every((k) => {
+      const x = a[k];
+      const y = b[k];
+      return Array.isArray(x) && Array.isArray(y) ? x.length === y.length && x.every((v, i) => Object.is(v, y[i])) : Object.is(x, y);
+    }),
+);
+
+/** What every row is told about how to look. */
+interface RowLook {
   newDay: boolean;
   startsRun: boolean;
   /** One of the last few: it animates in. */
@@ -962,19 +1145,38 @@ const MessageRow = memo(function MessageRow({
   /** The current search match. */
   highlighted: boolean;
   nameOf: (id: string | undefined, fallback: string) => string;
-  progress?: Progress;
-  pinned: boolean;
-  downloadUrl: string;
-  previewUrl: string;
-  localPreview?: string;
-  receipt?: Receipt;
   actions: RowActions;
+}
+
+/** A row's spacing, its day divider, and while picking, its checkbox over the whole row. */
+function RowShell({
+  at,
+  newDay,
+  startsRun,
+  recent,
+  selecting,
+  selected,
+  highlighted,
+  onToggle,
+  label,
+  children,
+}: {
+  at: number;
+  newDay: boolean;
+  startsRun: boolean;
+  recent: boolean;
+  selecting: boolean;
+  selected: boolean;
+  highlighted: boolean;
+  onToggle: () => void;
+  label: string;
+  children: ReactNode;
 }) {
   return (
     <div className={`${startsRun ? "mt-4" : "mt-1.5"} ${recent ? "message-in" : ""}`}>
       {newDay && (
         <p className="mx-auto mb-3 mt-1 w-fit rounded-full bg-panel/85 px-3 py-1 text-center text-[11px] font-medium tracking-wider text-muted uppercase backdrop-blur">
-          {formatDay(m.createdAt)}
+          {formatDay(at)}
         </p>
       )}
       <div className={`relative rounded-lg transition-colors ${selecting ? "cursor-pointer pl-8" : ""} ${selected || highlighted ? "bg-accent/15" : ""}`}>
@@ -988,58 +1190,38 @@ const MessageRow = memo(function MessageRow({
             >
               {selected && <TickIcon />}
             </span>
-            <button
-              onClick={() => actions.onToggle(m)}
-              aria-pressed={selected}
-              aria-label={`Select message from ${nameOf(m.senderId, m.senderName)}`}
-              className="absolute inset-0 z-20"
-            />
+            <button onClick={onToggle} aria-pressed={selected} aria-label={label} className="absolute inset-0 z-20" />
           </>
         )}
-        <Bubble
-          message={m}
-          nameOf={nameOf}
-          own={own}
-          showSender={groupLike && !own && startsRun}
-          progress={progress}
-          pinned={pinned}
-          downloadUrl={downloadUrl}
-          previewUrl={previewUrl}
-          localPreview={localPreview}
-          onOpenMedia={() => actions.onOpenMedia(m)}
-          onOpenFolder={() => actions.onOpenFolder(m)}
-          onOpenFile={m.attachment && canOpenFile(m.attachment.name, m.attachment.mimeType) ? () => actions.onOpenFile(m) : undefined}
-          onShareAgain={own && m.attachment?.status === "offline" && !m.attachment.folder ? () => actions.onShareAgain(m) : undefined}
-          onReply={() => actions.onReply(m)}
-          onLongPress={() => {
-            // iOS may already have started selecting under the finger; clear it before the menu opens.
-            window.getSelection()?.removeAllRanges();
-            actions.onLongPress(m);
-          }}
-          onQuoteTap={actions.showMessage}
-          receipt={receipt}
-          // Like WhatsApp: the sender's picture beside the first message of their run, the rest lined up under it.
-          avatar={
-            own ? undefined : startsRun ? (
-              // In a group it opens a private chat with them; in a private chat you're already there.
-              groupLike && m.senderId ? (
-                <button
-                  onClick={() => actions.onOpenSender(m.senderId!)}
-                  aria-label={`Message ${nameOf(m.senderId, m.senderName)}`}
-                  title={`Message ${nameOf(m.senderId, m.senderName)}`}
-                  className="block shrink-0 rounded-full transition-opacity hover:opacity-80"
-                >
-                  <Avatar name={nameOf(m.senderId, m.senderName)} seed={m.senderId} />
-                </button>
-              ) : (
-                <Avatar name={nameOf(m.senderId, m.senderName)} seed={m.senderId ?? m.senderName} />
-              )
-            ) : (
-              <span className="block size-8 shrink-0" />
-            )
-          }
-        />
+        {children}
       </div>
     </div>
   );
-});
+}
+
+/** Like WhatsApp: the sender's picture beside the first message of their run, the rest lined up under it. */
+function rowAvatar(
+  m: Message,
+  own: boolean,
+  startsRun: boolean,
+  groupLike: boolean,
+  nameOf: (id: string | undefined, fallback: string) => string,
+  actions: RowActions,
+) {
+  if (own) return undefined;
+  if (!startsRun) return <span className="block size-8 shrink-0" />;
+  const name = nameOf(m.senderId, m.senderName);
+  // In a group it opens a private chat with them; in a private chat you're already there.
+  return groupLike && m.senderId ? (
+    <button
+      onClick={() => actions.onOpenSender(m.senderId!)}
+      aria-label={`Message ${name}`}
+      title={`Message ${name}`}
+      className="block shrink-0 rounded-full transition-opacity hover:opacity-80"
+    >
+      <Avatar name={name} seed={m.senderId} />
+    </button>
+  ) : (
+    <Avatar name={name} seed={m.senderId ?? m.senderName} />
+  );
+}

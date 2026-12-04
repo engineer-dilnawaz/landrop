@@ -168,9 +168,12 @@ export function MessageSheet({
   onInfo,
   onRemove,
   onClose,
+  album,
 }: {
   message: Message;
   saveUrl: string;
+  /** Held an album: its actions act on all of it; Pin and Info are for single items, in the album view. */
+  album?: { count: number; onSaveAll: () => void };
   canRemove: boolean;
   onReply: () => void;
   /** Starts picking several messages, beginning with this one. */
@@ -201,8 +204,8 @@ export function MessageSheet({
           },
         ]
       : []),
-    ...(onForward ? [{ label: "Forward", icon: <ForwardIcon size={22} />, onClick: onForward }] : []),
-    { label: pinned ? "Unpin" : "Pin", icon: <PinIcon size={22} />, onClick: onPin },
+    ...(onForward ? [{ label: album ? "Forward all" : "Forward", icon: <ForwardIcon size={22} />, onClick: onForward }] : []),
+    ...(album ? [] : [{ label: pinned ? "Unpin" : "Pin", icon: <PinIcon size={22} />, onClick: onPin }]),
   ];
   return (
     <Sheet label="Message actions" onClose={onClose}>
@@ -210,7 +213,7 @@ export function MessageSheet({
         {/* Which message this is: its text or file, and when it was sent. */}
         <div className="flex items-end gap-3 rounded-2xl bg-field px-4 py-3">
           <p className="line-clamp-3 min-w-0 flex-1 whitespace-pre-wrap break-words text-[14px] leading-5">
-            {message.text ?? (a ? `📄 ${a.name}` : "")}
+            {album ? `${album.count} photos and videos` : (message.text ?? (a ? `📄 ${a.name}` : ""))}
           </p>
           <time className="shrink-0 text-[12px] text-muted">{formatTime(message.createdAt)}</time>
         </div>
@@ -225,7 +228,13 @@ export function MessageSheet({
         </div>
 
         <div className="overflow-hidden rounded-2xl bg-field">
-          {a && isAvailable(a) && (
+          {album && (
+            <button onClick={album.onSaveAll} className={GROUP_ROW}>
+              <SaveIcon size={20} />
+              Download all
+            </button>
+          )}
+          {!album && a && isAvailable(a) && (
             <a href={saveUrl} download={a.name} onClick={onClose} className={GROUP_ROW} title={a.sha256 ? `SHA-256 ${a.sha256}` : "Streamed live from the sender"}>
               <SaveIcon size={20} />
               Save
@@ -235,7 +244,7 @@ export function MessageSheet({
             <SelectIcon />
             Select
           </button>
-          {onInfo && (
+          {onInfo && !album && (
             <button onClick={onInfo} className={GROUP_ROW}>
               <InfoIcon />
               Info
@@ -246,7 +255,7 @@ export function MessageSheet({
         {canRemove && (
           <button onClick={onRemove} className={`${GROUP_ROW} rounded-2xl bg-field text-danger`}>
             <TrashIcon size={20} />
-            Remove for everyone
+            {album ? `Remove ${album.count} for everyone` : "Remove for everyone"}
           </button>
         )}
       </div>

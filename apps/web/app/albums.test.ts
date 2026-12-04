@@ -42,6 +42,11 @@ describe("grouping photos and videos into albums", () => {
     ]);
   });
 
+  // Albums show no captions, so a photo with words keeps its own bubble and nothing goes unseen.
+  it("keeps a photo with text as its own bubble", () => {
+    expect(kinds(groupAlbums([p("a", 0), p("a", 1, { text: "us" }), p("a", 2), p("a", 3)]))).toEqual([["message"], ["message"], ["album", 2]]);
+  });
+
   it("lets only the first carry a reply quote", () => {
     expect(kinds(groupAlbums([p("a", 0, reply), p("a", 1)]))).toEqual([["album", 2]]);
     expect(kinds(groupAlbums([p("a", 0), p("a", 1), p("a", 2, reply), p("a", 3)]))).toEqual([["album", 2], ["album", 2]]);

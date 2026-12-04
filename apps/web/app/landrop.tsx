@@ -397,6 +397,8 @@ export default function LanDrop() {
   const chatIdRef = useRef<string | undefined>(undefined);
   /** The message whose press-and-hold menu is open. */
   const [selected, setSelected] = useState<Message>();
+  /** Set with `selected` when the held message is an album: all of its items. */
+  const [selectedAlbum, setSelectedAlbum] = useState<Message[]>();
   /** Messages picked for copying, saving, forwarding or removing together, in the chat they were picked in. */
   const [selection, setSelection] = useState<{ chatId: string; ids: string[] }>();
   /** Picking where to forward: the picked messages, or the one whose menu was open (nothing stays picked after). */
@@ -1333,15 +1335,30 @@ export default function LanDrop() {
     });
   }
 
+  function toggleManySelected(ms: Message[]) {
+    if (!activeChat) return;
+    setSelection((current) => {
+      const ids = current?.chatId === activeChat.id ? current.ids : [];
+      const all = ms.every((m) => ids.includes(m.id));
+      const next = all ? ids.filter((id) => !ms.some((m) => m.id === id)) : [...ids, ...ms.map((m) => m.id).filter((id) => !ids.includes(id))];
+      return next.length ? { chatId: activeChat.id, ids: next } : undefined;
+    });
+  }
+
   function copyPicked() {
     const lines = picked.filter((m) => m.text).map((m) => (picked.length > 1 ? `${m.senderId === selfId ? "You" : nameOf(m.senderId, m.senderName)}: ${m.text}` : m.text!));
     if (lines.length && copyText(lines.join("\n"))) showCopied(lines.length === 1 ? "Copied" : `Copied ${lines.length} messages`);
     setSelection(undefined);
   }
 
-  /** One download after another: browsers drop several started in the same instant. */
   function savePicked() {
-    picked.filter(canSaveMessage).forEach((m, i) =>
+    saveMessages(picked);
+    setSelection(undefined);
+  }
+
+  /** One download after another: browsers drop several started in the same instant. */
+  function saveMessages(messages: Message[]) {
+    messages.filter(canSaveMessage).forEach((m, i) =>
       setTimeout(() => {
         const link = document.createElement("a");
         link.href = urls(m.id).download;
@@ -1351,7 +1368,6 @@ export default function LanDrop() {
         link.remove();
       }, i * 500),
     );
-    setSelection(undefined);
   }
 
   async function forwardPicked(target: ChatSummary) {
@@ -1627,7 +1643,15 @@ export default function LanDrop() {
                 openChat(people.find((p) => p.deviceIds.includes(deviceId))?.id ?? privateChatId(selfId, deviceId));
               }}
               onReply={setReplyTo}
-              onLongPress={setSelected}
+              onLongPress={(m) => {
+                setSelectedAlbum(undefined);
+                setSelected(m);
+              }}
+              onOpenAlbum={(_, id) => setViewing(id)}
+              onLongPressAlbum={(ms) => {
+                setSelectedAlbum(ms);
+                setSelected(ms[0]);
+              }}
               chatPinned={pins.chats.includes(activeChat.id)}
               onRename={() => setRenamingLounge(true)}
               onTogglePinChat={() => togglePinChat(activeChat.id)}
@@ -1648,6 +1672,7 @@ export default function LanDrop() {
                       canForward: picked.some(canForwardMessage),
                       canDelete: picked.every(canRemoveMessage),
                       onToggle: toggleSelected,
+                      onToggleMany: toggleManySelected,
                       onCopy: copyPicked,
                       onDownload: savePicked,
                       onForward: () => setForwarding("picked"),
@@ -1864,7 +1889,47 @@ export default function LanDrop() {
             onClose={() => setGroupInfo(false)}
           />
         )}
-        {selected && (
+        {selected && selectedAlbum && (
+          <MessageSheet
+            message={selected}
+            saveUrl=""
+            album={{
+              count: selectedAlbum.length,
+              onSaveAll: () => {
+                saveMessages(selectedAlbum);
+                setSelected(undefined);
+              },
+            }}
+            canRemove={selectedAlbum.every(canRemoveMessage)}
+            onReply={() => {
+              setReplyTo(selected);
+              setSelected(undefined);
+            }}
+            pinned={false}
+            onPin={() => {}}
+            onSelect={() => {
+              if (activeChat) setSelection({ chatId: activeChat.id, ids: selectedAlbum.map((m) => m.id) });
+              setSelected(undefined);
+            }}
+            onForward={
+              selectedAlbum.some(canForwardMessage)
+                ? () => {
+                    if (activeChat) setSelection({ chatId: activeChat.id, ids: selectedAlbum.map((m) => m.id) });
+                    setSelected(undefined);
+                    setForwarding("single");
+                  }
+                : undefined
+            }
+            // Asks first, like removing several picked messages.
+            onRemove={() => {
+              if (activeChat) setSelection({ chatId: activeChat.id, ids: selectedAlbum.map((m) => m.id) });
+              setSelected(undefined);
+              setConfirmingRemove(true);
+            }}
+            onClose={() => setSelected(undefined)}
+          />
+        )}
+        {selected && !selectedAlbum && (
           <MessageSheet
             message={selected}
             saveUrl={urls(selected.id).download}

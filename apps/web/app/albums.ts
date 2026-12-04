@@ -3,10 +3,10 @@ import { previewKind, type Message } from "@landrop/protocol";
 /** Photos and videos sent within this long of the previous one join its album. */
 export const ALBUM_GAP_MS = 60_000;
 
-/** A photo or video that can sit in an album: not a folder, and one the chat can show as a picture. */
+/** A photo or video that can sit in an album: not a folder, one the chat can show as a picture, and with no text of its own to lose. */
 export function isAlbumMedia(m: Message): boolean {
   const a = m.attachment;
-  if (!a || a.folder) return false;
+  if (!a || a.folder || m.text) return false;
   const kind = previewKind(a);
   return kind === "image" || kind === "video";
 }
