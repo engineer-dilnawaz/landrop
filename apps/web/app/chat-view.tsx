@@ -2,14 +2,14 @@
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message } from "@landrop/protocol";
-import { Bubble, TIME_GAP_MS } from "./bubble";
+import { Bubble, LONG_PRESS_MS, TIME_GAP_MS } from "./bubble";
 import type { AlbumTileData } from "./album";
 import { groupAlbums } from "./albums";
 import { ChatAvatar, type ChatKind } from "./chat-list";
 import { canOpenFile } from "./file-viewer";
-import { FolderArchive } from "./folder";
+import { PickedTray } from "./picked-tray";
 import type { Receipt } from "./receipts";
-import { SelectionBar } from "./selection";
+import { SelectionBar, type SelectionActions } from "./selection";
 import type { Progress, ReadingFolder } from "./landrop";
 import {
   Avatar,
@@ -17,7 +17,6 @@ import {
   CameraIcon,
   ChevronIcon,
   CloseIcon,
-  StreamIcon,
   DropdownMenu,
   FILLED_BUTTON,
   FileIcon,
@@ -201,20 +200,12 @@ export function ChatView({
   onTogglePinChat: () => void;
   /** Names the shared chat; only that chat has it. */
   onRename: () => void;
-  /** Set while several messages are being picked: which are, and what can be done with them. */
-  selection?: {
+  /** Set while messages are picked: which are, and what can be done with them. */
+  selection?: SelectionActions & {
     ids: ReadonlySet<string>;
-    canCopy: boolean;
-    canDownload: boolean;
-    canForward: boolean;
-    canDelete: boolean;
     onToggle: (message: Message) => void;
     /** An album's one checkbox: picks all of it, or, when all are picked, none. */
     onToggleMany: (messages: Message[]) => void;
-    onCopy: () => void;
-    onDownload: () => void;
-    onForward: () => void;
-    onDelete: () => void;
     onCancel: () => void;
   };
 }) {
@@ -401,14 +392,14 @@ export function ChatView({
       {selection ? (
         <SelectionBar
           count={selection.ids.size}
-          canCopy={selection.canCopy}
           canDownload={selection.canDownload}
           canForward={selection.canForward}
           canDelete={selection.canDelete}
-          onCopy={selection.onCopy}
+          onReply={selection.onReply}
           onDownload={selection.onDownload}
           onForward={selection.onForward}
           onDelete={selection.onDelete}
+          menu={selection.menu}
           onCancel={selection.onCancel}
         />
       ) : search ? (
@@ -510,7 +501,7 @@ export function ChatView({
       )}
 
       <div className="wallpaper flex min-h-0 flex-1 flex-col">
-        <main ref={scrollerRef} className="flex-1 overflow-y-auto px-3 pb-2 pt-2 md:px-[7%]" aria-live="polite">
+        <main ref={scrollerRef} className="flex-1 overflow-y-auto pb-2 pl-3 pr-8 pt-2 md:pl-[7%] md:pr-[max(7%,2rem)]" aria-live="polite">
           <div ref={contentRef} className="mx-auto flex max-w-4xl flex-col">
             {first > 0 && <div ref={topRef} aria-hidden className="h-px" />}
             {first === 0 && (
@@ -624,7 +615,7 @@ export function ChatView({
 
       <footer className="z-10 bg-bar px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] md:px-4">
         <div className="flex flex-col gap-1.5">
-          {(files.length > 0 || composer.readingFolders.length > 0) && (
+          {composer.readingFolders.length > 0 && (
             <ul className="flex flex-wrap gap-1.5 md:mx-24">
               {composer.readingFolders.map((r) => (
                 <li key={r.id} className="flex min-w-60 flex-col gap-1.5 rounded-lg bg-panel py-2 pl-3 pr-1.5 text-[13px]" aria-live="polite">
@@ -649,51 +640,12 @@ export function ChatView({
                   </span>
                 </li>
               ))}
-              {files.map((f, i) => (
-                <li key={`${f.name}-${i}`} className="flex items-center gap-2 rounded-lg bg-panel py-1.5 pl-3 pr-1.5 text-[13px]">
-                  {f instanceof FolderArchive ? (
-                    <span className="text-[#ffbc38]">
-                      <FolderIcon size={16} />
-                    </span>
-                  ) : (
-                    <FileIcon size={16} />
-                  )}
-                  <span className="max-w-44 truncate">{f instanceof FolderArchive ? f.name.replace(/\.zip$/, "") : f.name}</span>
-                  <span className="text-muted">
-                    {f instanceof FolderArchive && `${f.files.length.toLocaleString()} ${f.files.length === 1 ? "file" : "files"} · `}
-                    {formatBytes(f.size)}
-                    {composer.streams(f) && " · streams"}
-                  </span>
-                  {/* Stream this one from here instead of uploading it, or the other way round. */}
-                  <button
-                    role="switch"
-                    aria-checked={composer.streams(f)}
-                    aria-label={`Stream ${f.name} instead of uploading it`}
-                    title={
-                      composer.mustStream(f)
-                        ? "Too big to upload, so it streams from this device"
-                        : composer.streams(f)
-                          ? "Streams from this device. Press to upload it instead"
-                          : "Uploads. Press to stream it from this device instead"
-                    }
-                    disabled={composer.mustStream(f)}
-                    onClick={() => composer.setStreams(f, !composer.streams(f))}
-                    className={`flex size-6 items-center justify-center rounded-full ${
-                      composer.streams(f) ? "bg-accent-fill text-white" : "text-muted hover:bg-hover"
-                    } disabled:opacity-60`}
-                  >
-                    <StreamIcon size={14} />
-                  </button>
-                  <button
-                    aria-label={`Remove ${f.name}`}
-                    className="flex size-6 items-center justify-center rounded-full text-muted hover:bg-hover"
-                    onClick={() => composer.removeFile(i)}
-                  >
-                    <CloseIcon size={16} />
-                  </button>
-                </li>
-              ))}
             </ul>
+          )}
+          {files.length > 0 && (
+            <div className="md:mx-24">
+              <PickedTray files={files} streams={composer.streams} mustStream={composer.mustStream} setStreams={composer.setStreams} removeFile={composer.removeFile} />
+            </div>
           )}
           <div className="flex items-end gap-1.5">
                 <AttachMenu onFiles={composer.chooseFiles} onFolder={composer.pickFolder} onDropFolder={composer.dropFolder} />
@@ -1015,6 +967,7 @@ const MessageRow = memo(function MessageRow({
       selected={selected}
       highlighted={highlighted}
       onToggle={() => actions.onToggle(m)}
+      onHold={() => actions.onLongPress(m)}
       label={`Select message from ${nameOf(m.senderId, m.senderName)}`}
     >
       <Bubble
@@ -1098,6 +1051,7 @@ const AlbumRow = memo(
         selected={selected}
         highlighted={highlighted}
         onToggle={() => actions.onToggleMany(messages)}
+        onHold={() => actions.onLongPressAlbum(messages)}
         label={`Select ${messages.length} photos and videos from ${senderName}`}
       >
         <Bubble
@@ -1158,6 +1112,7 @@ function RowShell({
   selected,
   highlighted,
   onToggle,
+  onHold,
   label,
   children,
 }: {
@@ -1169,9 +1124,38 @@ function RowShell({
   selected: boolean;
   highlighted: boolean;
   onToggle: () => void;
+  /** Press and hold the empty space beside the bubble: picks it, like holding the bubble. */
+  onHold: () => void;
   label: string;
   children: ReactNode;
 }) {
+  const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>(undefined);
+  /** Holding the bubble itself is the bubble's own gesture; while picking, a tap already picks. */
+  const onRowSpace = (e: React.SyntheticEvent) => !selecting && !(e.target as Element).closest("[data-bubble], button, a, input");
+  const hold = {
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.button !== 0 || !onRowSpace(e)) return;
+      press.current = {
+        x: e.clientX,
+        y: e.clientY,
+        timer: setTimeout(() => {
+          navigator.vibrate?.(10);
+          onHold();
+        }, LONG_PRESS_MS),
+      };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const p = press.current;
+      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) clearTimeout(p.timer);
+    },
+    onPointerUp: () => clearTimeout(press.current?.timer),
+    onPointerCancel: () => clearTimeout(press.current?.timer),
+    onContextMenu: (e: React.MouseEvent) => {
+      if (!onRowSpace(e)) return;
+      e.preventDefault();
+      onHold();
+    },
+  };
   return (
     <div className={`${startsRun ? "mt-4" : "mt-1.5"} ${recent ? "message-in" : ""}`}>
       {newDay && (
@@ -1179,18 +1163,18 @@ function RowShell({
           {formatDay(at)}
         </p>
       )}
-      <div className={`relative rounded-lg transition-colors ${selecting ? "cursor-pointer pl-8" : ""} ${selected || highlighted ? "bg-accent/15" : ""}`}>
+      <div {...hold} className={`relative rounded-lg transition-colors ${selecting ? "cursor-pointer" : ""} ${selected || highlighted ? "bg-accent/15" : ""}`}>
         {selecting && (
           <>
             <span
               aria-hidden
-              className={`absolute left-1.5 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full ${
+              className={`absolute -right-6.5 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full ${
                 selected ? "bg-accent-fill text-white" : "bg-muted/35"
               }`}
             >
               {selected && <TickIcon />}
             </span>
-            <button onClick={onToggle} aria-pressed={selected} aria-label={label} className="absolute inset-0 z-20" />
+            <button onClick={onToggle} aria-pressed={selected} aria-label={label} className="absolute inset-y-0 left-0 -right-7 z-20" />
           </>
         )}
         {children}

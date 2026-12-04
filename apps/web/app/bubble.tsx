@@ -229,6 +229,7 @@ export function Bubble({
       {avatar && <span className="shrink-0 self-start">{avatar}</span>}
       <div
         {...handlers}
+        data-bubble
         aria-label={own ? undefined : `${senderName}:`}
         style={{ transform: dx ? `translateX(${dx}px)` : undefined }}
         // "isolate" lets a live file's sparkles (see SparkleField below) sit between the bubble colour and its content.

@@ -4,7 +4,7 @@ import { AvatarArt, defaultAvatar } from "./avatars";
 import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickSquare, Trash, Wifi } from "iconsax-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { MAX_DEVICE_NAME_LENGTH, isAvailable, type Message } from "@landrop/protocol";
+import { MAX_DEVICE_NAME_LENGTH } from "@landrop/protocol";
 import type { Progress } from "./landrop";
 
 /** Open dialogs, oldest first: Escape closes only the newest, the one on top. */
@@ -142,123 +142,6 @@ export function RenameDialog({
           </button>
         </div>
       </form>
-    </Sheet>
-  );
-}
-
-/** A big tile in the message sheet's top row, for the actions used most. */
-const QUICK_ACTION =
-  "pop-in flex flex-1 flex-col items-center gap-1.5 rounded-2xl bg-field px-1 py-3 text-[12.5px] font-medium transition-all hover:brightness-95 active:scale-[0.96] dark:hover:brightness-125";
-/** A row in one of the message sheet's grouped lists. */
-const GROUP_ROW = "flex w-full items-center gap-3.5 px-4 py-3 text-left text-[15px] transition-colors hover:bg-hover active:bg-hover";
-
-/**
- * Message actions, laid out like the action menus in chat apps: the message itself on top so it's clear which
- * one this is, the everyday actions as a row of tiles, the rest in a grouped list, and removing it on its own.
- */
-export function MessageSheet({
-  message,
-  saveUrl,
-  canRemove,
-  onReply,
-  onSelect,
-  onForward,
-  pinned,
-  onPin,
-  onInfo,
-  onRemove,
-  onClose,
-  album,
-}: {
-  message: Message;
-  saveUrl: string;
-  /** Held an album: its actions act on all of it; Pin and Info are for single items, in the album view. */
-  album?: { count: number; onSaveAll: () => void };
-  canRemove: boolean;
-  onReply: () => void;
-  /** Starts picking several messages, beginning with this one. */
-  onSelect: () => void;
-  /** Sends a copy to another chat; absent when the message can't be copied (a live or unfinished file). */
-  onForward?: () => void;
-  /** This is the chat's pinned message. */
-  pinned: boolean;
-  /** Pins this message to the top of the chat, or unpins it. */
-  onPin: () => void;
-  /** Your own messages: who has read them. */
-  onInfo?: () => void;
-  onRemove: () => void;
-  onClose: () => void;
-}) {
-  const a = message.attachment;
-  const quick: { label: string; icon: ReactNode; onClick: () => void }[] = [
-    { label: "Reply", icon: <ReplyIcon size={22} />, onClick: onReply },
-    ...(message.text
-      ? [
-          {
-            label: "Copy",
-            icon: <CopyIcon size={22} />,
-            onClick: () => {
-              copyText(message.text!);
-              onClose();
-            },
-          },
-        ]
-      : []),
-    ...(onForward ? [{ label: album ? "Forward all" : "Forward", icon: <ForwardIcon size={22} />, onClick: onForward }] : []),
-    ...(album ? [] : [{ label: pinned ? "Unpin" : "Pin", icon: <PinIcon size={22} />, onClick: onPin }]),
-  ];
-  return (
-    <Sheet label="Message actions" onClose={onClose}>
-      <div className="flex flex-col gap-3 px-4 pt-2">
-        {/* Which message this is: its text or file, and when it was sent. */}
-        <div className="flex items-end gap-3 rounded-2xl bg-field px-4 py-3">
-          <p className="line-clamp-3 min-w-0 flex-1 whitespace-pre-wrap break-words text-[14px] leading-5">
-            {album ? `${album.count} photos and videos` : (message.text ?? (a ? `📄 ${a.name}` : ""))}
-          </p>
-          <time className="shrink-0 text-[12px] text-muted">{formatTime(message.createdAt)}</time>
-        </div>
-
-        <div className="flex gap-2">
-          {quick.map((q, i) => (
-            <button key={q.label} onClick={q.onClick} className={QUICK_ACTION} style={{ animationDelay: `${i * 40}ms` }} autoFocus={i === 0}>
-              <span className="text-chip-on-ink">{q.icon}</span>
-              {q.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="overflow-hidden rounded-2xl bg-field">
-          {album && (
-            <button onClick={album.onSaveAll} className={GROUP_ROW}>
-              <SaveIcon size={20} />
-              Download all
-            </button>
-          )}
-          {!album && a && isAvailable(a) && (
-            <a href={saveUrl} download={a.name} onClick={onClose} className={GROUP_ROW} title={a.sha256 ? `SHA-256 ${a.sha256}` : "Streamed live from the sender"}>
-              <SaveIcon size={20} />
-              Save
-            </a>
-          )}
-          <button onClick={onSelect} className={GROUP_ROW}>
-            <SelectIcon />
-            Select
-          </button>
-          {onInfo && !album && (
-            <button onClick={onInfo} className={GROUP_ROW}>
-              <InfoIcon />
-              Info
-            </button>
-          )}
-        </div>
-
-        {canRemove && (
-          <button onClick={onRemove} className={`${GROUP_ROW} rounded-2xl bg-field text-danger`}>
-            <TrashIcon size={20} />
-            {album ? `Remove ${album.count} for everyone` : "Remove for everyone"}
-          </button>
-        )}
-      </div>
     </Sheet>
   );
 }

@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { isAvailable, type Message } from "@landrop/protocol";
 import { LONG_PRESS_MS } from "./bubble";
 import type { Progress } from "./landrop";
 import { StreamInfo } from "./stream-info";
-import { BackIcon, CloseIcon, FILLED_BUTTON, PlayIcon, TEXT_BUTTON, TickIcon, useEscape } from "./ui";
+import { BackIcon, FILLED_BUTTON, GridViewIcon, ListViewIcon, PlayIcon, TEXT_BUTTON, TickIcon, useEscape } from "./ui";
 
 /** One photo or video in an album, with what it needs to be drawn. */
 export interface AlbumTileData {
@@ -25,27 +25,47 @@ export interface AlbumTileData {
 /** Tiles drawn in the chat: the rest of a big album shows as "+N" on the last. */
 const SHOWN = 4;
 
+/** Your own items still uploading from this device: how many of how many are sent, and how far the batch has got. */
+export function batchProgress(tiles: AlbumTileData[]): { sent: number; total: number; fraction: number } | undefined {
+  const sending = tiles.filter((t) => t.local && t.message.attachment!.status === "uploading");
+  if (!sending.length) return undefined;
+  const size = sending.reduce((sum, t) => sum + t.message.attachment!.size, 0);
+  const done = sending.reduce((sum, t) => sum + Math.min(t.progress?.bytesReceived ?? 0, t.message.attachment!.size), 0);
+  return { sent: tiles.length - sending.length, total: tiles.length, fraction: size ? done / size : 0 };
+}
+
 /**
  * An album's tiles inside its bubble, like WhatsApp: two side by side, three as one large and two small,
- * four or more as a 2×2 grid with "+N" over the fourth. Pressing any tile opens the album at it.
+ * four or more as a 2×2 grid with "+N" over the fourth. While your batch uploads, one ring on the last tile
+ * shows it all. Pressing any tile opens the album at it.
  */
 export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: (id: string) => void }) {
   const shown = tiles.slice(0, SHOWN);
   const more = tiles.length - SHOWN;
+  const batch = batchProgress(tiles);
   return (
     <div className="relative grid w-[min(330px,70vw)] grid-cols-2 gap-[2px] overflow-hidden rounded-(--media-radius)">
-      {shown.map((tile, i) => (
-        <Tile
-          key={tile.message.id}
-          tile={tile}
-          // Three: the first runs down the left, beside the other two.
-          className={tiles.length === 3 && i === 0 ? "row-span-2 aspect-[1/2]" : "aspect-square"}
-          more={i === SHOWN - 1 && more > 0 ? more : 0}
-          onOpen={() => onOpen(tile.message.id)}
-          // The first is where the bubble itself is.
-          anchor={i > 0}
-        />
-      ))}
+      {shown.map((tile, i) => {
+        const last = i === shown.length - 1;
+        return (
+          <Tile
+            key={tile.message.id}
+            tile={tile}
+            // Three: the first runs down the left, beside the other two.
+            className={tiles.length === 3 && i === 0 ? "row-span-2 aspect-[1/2]" : "aspect-square"}
+            onOpen={() => onOpen(tile.message.id)}
+            // The first is where the bubble itself is.
+            anchor={i > 0}
+            overlay={
+              last && batch ? (
+                <BatchRing fraction={batch.fraction} label={more > 0 ? `+${more}` : `${Math.floor(batch.fraction * 100)}%`} />
+              ) : last && more > 0 ? (
+                <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/55 text-[28px] font-medium text-white">+{more}</span>
+              ) : undefined
+            }
+          />
+        );
+      })}
       {/* Those not drawn still have a place to scroll to, for search and quotes. */}
       {tiles.slice(SHOWN).map((t) => (
         <span key={t.message.id} id={`message-${t.message.id}`} aria-hidden className="pointer-events-none absolute bottom-0 right-0 size-px" />
@@ -54,71 +74,131 @@ export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: 
   );
 }
 
-function Tile({ tile, className, more, onOpen, anchor = false }: { tile: AlbumTileData; className: string; more: number; onOpen: () => void; anchor?: boolean }) {
-  const a = tile.message.attachment!;
-  const showable = isAvailable(a) || tile.local;
-  return (
-    // In the chat, each tile is where search and quotes scroll to.
-    <div id={anchor ? `message-${tile.message.id}` : undefined} className={`relative min-h-0 overflow-hidden bg-black/20 ${className}`}>
-      {showable ? (
-        <button onClick={onOpen} aria-label={`Open ${a.name}`} className="block size-full cursor-zoom-in">
-          {tile.kind === "image" ? (
-            // eslint-disable-next-line @next/next/no-img-element -- served by the LAN host, not optimisable by Next
-            <img src={tile.src} alt={a.name} loading="lazy" draggable={false} className="size-full object-cover" />
-          ) : (
-            <>
-              {/* A still frame; "#t=0.1" makes iOS Safari show it instead of a blank box. */}
-              <video src={`${tile.src}#t=0.1`} muted playsInline preload="metadata" className="pointer-events-none size-full object-cover" />
-              <span className="absolute inset-0 flex items-center justify-center">
-                <span className="flex size-10 items-center justify-center rounded-full bg-black/45 pl-0.5 text-white backdrop-blur-sm">
-                  <PlayIcon size={22} />
-                </span>
-              </span>
-            </>
-          )}
-        </button>
-      ) : (
-        <span className="flex size-full items-center justify-center p-2 text-center text-[12px] leading-4 text-white">
-          {a.status === "offline" ? "Offline" : a.status === "failed" ? "Didn't finish sending" : "Sending…"}
-        </span>
-      )}
-      {more > 0 && (
-        <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/55 text-[28px] font-medium text-white">+{more}</span>
-      )}
-      {a.status === "live" && <StreamInfo name={a.name} own={tile.own} senderName={tile.senderName} look="media" />}
-      {a.status === "uploading" && tile.local && <TileProgress size={a.size} progress={tile.progress} />}
-    </div>
-  );
-}
-
-/** How much of your own photo or video the host has, along the tile's bottom. */
-function TileProgress({ size, progress }: { size: number; progress?: Progress }) {
-  const percent = size > 0 ? Math.min(100, Math.floor(((progress?.bytesReceived ?? 0) / size) * 100)) : 0;
+/** The whole batch's upload as one ring around "+N" (or the percentage), over the last tile. */
+function BatchRing({ fraction, label }: { fraction: number; label: string }) {
+  const r = 26;
+  const around = 2 * Math.PI * r;
+  const percent = Math.floor(fraction * 100);
   return (
     <span
       role="progressbar"
-      aria-label="Uploading"
+      aria-label="Sending"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent}
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/40"
+      className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/55 text-white"
     >
-      <span className="block h-full bg-white transition-[width] duration-300" style={{ width: `${percent}%` }} />
+      <span className="relative flex size-16 items-center justify-center">
+        <svg viewBox="0 0 64 64" className="absolute inset-0 -rotate-90" aria-hidden>
+          <circle cx="32" cy="32" r={r} fill="none" strokeWidth="3.5" className="stroke-white/25" />
+          <circle
+            cx="32"
+            cy="32"
+            r={r}
+            fill="none"
+            strokeWidth="3.5"
+            strokeLinecap="round"
+            strokeDasharray={around}
+            strokeDashoffset={around * (1 - fraction)}
+            className="stroke-white transition-[stroke-dashoffset] duration-300"
+          />
+        </svg>
+        <span className="text-[17px] font-medium tabular-nums">{label}</span>
+      </span>
     </span>
   );
 }
 
+function Tile({
+  tile,
+  className,
+  onOpen,
+  anchor = false,
+  overlay,
+  natural = false,
+}: {
+  tile: AlbumTileData;
+  className: string;
+  onOpen: () => void;
+  anchor?: boolean;
+  overlay?: ReactNode;
+  /** Full width at the photo's own shape, as in the album view, instead of a cropped square. */
+  natural?: boolean;
+}) {
+  const a = tile.message.attachment!;
+  const showable = isAvailable(a) || tile.local;
+  const fit = natural ? "block h-auto w-full" : "size-full object-cover";
+  return (
+    // In the chat, each tile is where search and quotes scroll to.
+    <div id={anchor ? `message-${tile.message.id}` : undefined} className={`relative min-h-0 overflow-hidden bg-black/20 ${className}`}>
+      {showable ? (
+        <button onClick={onOpen} aria-label={`Open ${a.name}`} className={`block w-full cursor-zoom-in ${natural ? "" : "h-full"}`}>
+          {tile.kind === "image" ? (
+            // eslint-disable-next-line @next/next/no-img-element -- served by the LAN host, not optimisable by Next
+            <img src={tile.src} alt={a.name} loading="lazy" draggable={false} className={fit} />
+          ) : (
+            <>
+              {/* A still frame; "#t=0.1" makes iOS Safari show it instead of a blank box. */}
+              <video src={`${tile.src}#t=0.1`} muted playsInline preload="metadata" className={`pointer-events-none ${fit}`} />
+              {!overlay && <span className="absolute inset-0 flex items-center justify-center">
+                <span className="flex size-10 items-center justify-center rounded-full bg-black/45 pl-0.5 text-white backdrop-blur-sm">
+                  <PlayIcon size={22} />
+                </span>
+              </span>}
+            </>
+          )}
+        </button>
+      ) : (
+        <span className={`flex w-full items-center justify-center p-2 text-center text-[12px] leading-4 text-white ${natural ? "h-48" : "h-full"}`}>
+          {a.status === "offline" ? "Offline" : a.status === "failed" ? "Didn't finish sending" : "Sending…"}
+        </span>
+      )}
+      {overlay}
+      {a.status === "live" && <StreamInfo name={a.name} own={tile.own} senderName={tile.senderName} look="media" />}
+    </div>
+  );
+}
+
+type Layout = "stack" | "grid";
+const LAYOUT_KEY = "landrop.album.layout";
+
+/** One below the other, or a grid: the last choice on this device. */
+function useLayout(): [Layout, (layout: Layout) => void] {
+  const [layout, setLayout] = useState<Layout>(() => {
+    try {
+      return localStorage.getItem(LAYOUT_KEY) === "grid" ? "grid" : "stack";
+    } catch {
+      return "stack";
+    }
+  });
+  return [
+    layout,
+    (next) => {
+      setLayout(next);
+      try {
+        localStorage.setItem(LAYOUT_KEY, next);
+      } catch {
+        // Private browsing: the choice lasts until reload.
+      }
+    },
+  ];
+}
+
 /**
- * An album full screen: every item in a grid. Tapping one opens it in the photo viewer; holding one gives
- * its own menu. Select picks some to download; Download all saves the lot.
+ * An album full screen, like WhatsApp: its photos and videos one below the other at their own shape. Tapping
+ * one opens it in the photo viewer; holding one picks it, and the header becomes the same action bar as the
+ * chat's. While your batch is sending, the header says how many are sent.
  */
 export function AlbumView({
   title,
   subtitle,
   tiles,
   startId,
+  picked,
+  bar,
+  onPick,
+  onToggle,
   onOpenItem,
-  onItemMenu,
   onSave,
   onClose,
 }: {
@@ -127,66 +207,73 @@ export function AlbumView({
   tiles: AlbumTileData[];
   /** Scrolled into view on opening: the tile pressed in the chat. */
   startId: string;
+  /** Picked items, while picking. */
+  picked?: ReadonlySet<string>;
+  /** The action bar shown instead of the header while picking. */
+  bar?: ReactNode;
+  /** Starts picking, with these. */
+  onPick: (ids: string[]) => void;
+  onToggle: (message: Message) => void;
   onOpenItem: (id: string) => void;
-  onItemMenu: (message: Message) => void;
   onSave: (messages: Message[]) => void;
   onClose: () => void;
 }) {
-  const [picked, setPicked] = useState<ReadonlySet<string>>();
-  const grid = useRef<HTMLUListElement>(null);
-  const press = useRef<{ timer: ReturnType<typeof setTimeout>; held: boolean }>(undefined);
-  // Escape leaves picking first, then the album.
-  useEscape(() => (picked ? setPicked(undefined) : onClose()));
+  const list = useRef<HTMLUListElement>(null);
+  const [layout, setLayout] = useLayout();
+  const grid = layout === "grid";
+  const press = useRef<{ timer: ReturnType<typeof setTimeout>; held: boolean; x: number; y: number }>(undefined);
+  // While picking, the action bar's own Escape stops picking first.
+  useEscape(onClose);
   useEffect(() => {
-    grid.current?.querySelector(`[data-id="${CSS.escape(startId)}"]`)?.scrollIntoView({ block: "center" });
+    list.current?.querySelector(`[data-id="${CSS.escape(startId)}"]`)?.scrollIntoView({ block: "center" });
   }, [startId]);
 
-  const savable = tiles.filter((t) => isAvailable(t.message.attachment!)).map((t) => t.message);
-  const toggle = (id: string) =>
-    setPicked((current) => {
-      const next = new Set(current);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-  const allPicked = !!picked && picked.size === tiles.length;
-  const chosen = tiles.filter((t) => picked?.has(t.message.id)).map((t) => t.message);
+  const savable = tiles.filter((t) => isAvailable(t.message.attachment!));
+  const batch = batchProgress(tiles);
 
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label={`Album: ${title}`} className="fixed inset-0 z-50 flex flex-col bg-panel text-foreground">
-      <header className="flex items-center gap-1 bg-bar px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-6 md:pb-3 md:pt-3">
-        {picked ? (
-          <>
-            <button onClick={() => setPicked(undefined)} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label="Stop selecting" title="Cancel">
-              <CloseIcon />
-            </button>
-            <p className="min-w-0 flex-1 truncate px-1 text-[17px] font-medium">{picked.size} selected</p>
-            <button onClick={() => setPicked(allPicked ? new Set() : new Set(tiles.map((t) => t.message.id)))} className={TEXT_BUTTON}>
-              {allPicked ? "Select none" : "Select all"}
-            </button>
-            <button onClick={() => onSave(chosen)} disabled={!chosen.some((m) => isAvailable(m.attachment!))} className={FILLED_BUTTON}>
-              Download {picked.size}
-            </button>
-          </>
-        ) : (
-          <>
-            <button onClick={onClose} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label="Back to the chat" title="Back">
-              <BackIcon />
-            </button>
-            <div className="min-w-0 flex-1 px-1">
-              <p className="truncate text-[17px] font-medium">{title}</p>
-              <p className="truncate text-[13px] text-muted">{subtitle}</p>
-            </div>
-            <button onClick={() => setPicked(new Set())} className={TEXT_BUTTON}>
-              Select
-            </button>
-            {/* Every item goes to the popup, so it can say which aren't available yet. */}
-            <button onClick={() => onSave(tiles.map((t) => t.message))} disabled={!savable.length} className={FILLED_BUTTON}>
-              Download all
-            </button>
-          </>
-        )}
-      </header>
-      <ul ref={grid} className="grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-0.5 overflow-y-auto p-0.5 pb-[env(safe-area-inset-bottom)] sm:grid-cols-4 md:grid-cols-5">
+    <div role="dialog" aria-modal="true" aria-label={`Album: ${title}`} className="album-in fixed inset-0 z-50 flex flex-col bg-panel text-foreground">
+      {picked && bar ? (
+        bar
+      ) : (
+        <header className="flex items-center gap-1 bg-bar px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-6 md:pb-3 md:pt-3">
+          <button onClick={onClose} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label="Back to the chat" title="Back">
+            <BackIcon />
+          </button>
+          <div className="min-w-0 flex-1 px-1">
+            <p className="truncate text-[17px] font-medium">{title}</p>
+            <p className="truncate text-[13px] text-muted">{batch ? `${batch.sent}/${batch.total} sent` : subtitle}</p>
+          </div>
+          <button
+            onClick={() => setLayout(grid ? "stack" : "grid")}
+            className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-foreground"
+            aria-label={grid ? "Show one below the other" : "Show as a grid"}
+            title={grid ? "One below the other" : "Grid"}
+          >
+            {grid ? <ListViewIcon /> : <GridViewIcon />}
+          </button>
+          <button onClick={() => onPick([])} className={TEXT_BUTTON}>
+            Select
+          </button>
+          {/* Every item goes to the popup, so it can say which aren't available yet. */}
+          <button onClick={() => onSave(tiles.map((t) => t.message))} disabled={!savable.length} className={FILLED_BUTTON}>
+            Download all
+          </button>
+        </header>
+      )}
+      {batch && (
+        <div role="progressbar" aria-label="Sending" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(batch.fraction * 100)} className="h-1 shrink-0 bg-field">
+          <span className="block h-full bg-accent transition-[width] duration-300" style={{ width: `${batch.fraction * 100}%` }} />
+        </div>
+      )}
+      <ul
+        ref={list}
+        className={`min-h-0 flex-1 overflow-y-auto ${
+          grid
+            ? "grid auto-rows-min grid-cols-3 gap-0.5 p-0.5 pb-[env(safe-area-inset-bottom)] sm:grid-cols-4 md:grid-cols-5"
+            : "flex flex-col items-center gap-1 px-2 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        }`}
+      >
         {tiles.map((tile) => {
           const id = tile.message.id;
           const on = !!picked?.has(id);
@@ -194,21 +281,33 @@ export function AlbumView({
             <li
               key={id}
               data-id={id}
-              className="relative aspect-square select-none [-webkit-touch-callout:none]"
-              // Press and hold, or right-click: this item's own menu (reply, forward, pin, info, delete).
-              onPointerDown={() => {
-                const p = { held: false, timer: setTimeout(() => {
-                  p.held = true;
-                  navigator.vibrate?.(10);
-                  onItemMenu(tile.message);
-                }, LONG_PRESS_MS) };
+              className={`relative select-none transition-colors [-webkit-touch-callout:none] ${grid ? "" : "w-full max-w-xl rounded-lg p-1"} ${on ? (grid ? "opacity-80" : "bg-accent/15") : ""}`}
+              // Press and hold, or right-click: pick this one, like WhatsApp.
+              onPointerDown={(e) => {
+                const p = {
+                  held: false,
+                  x: e.clientX,
+                  y: e.clientY,
+                  timer: setTimeout(() => {
+                    p.held = true;
+                    navigator.vibrate?.(10);
+                    if (picked) onToggle(tile.message);
+                    else onPick([id]);
+                  }, LONG_PRESS_MS),
+                };
                 press.current = p;
+              }}
+              onPointerMove={(e) => {
+                const p = press.current;
+                if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) clearTimeout(p.timer);
               }}
               onPointerUp={() => clearTimeout(press.current?.timer)}
               onPointerLeave={() => clearTimeout(press.current?.timer)}
               onContextMenu={(e) => {
                 e.preventDefault();
-                if (!press.current?.held) onItemMenu(tile.message);
+                if (press.current?.held) return;
+                if (picked) onToggle(tile.message);
+                else onPick([id]);
               }}
               onClickCapture={(e) => {
                 // The end of a long press isn't also a tap.
@@ -221,17 +320,15 @@ export function AlbumView({
                 if (picked) {
                   e.stopPropagation();
                   e.preventDefault();
-                  toggle(id);
+                  onToggle(tile.message);
                 }
               }}
             >
-              <div className={`size-full transition-transform ${on ? "scale-[0.88]" : ""}`}>
-                <Tile tile={tile} className="size-full" more={0} onOpen={() => onOpenItem(id)} />
-              </div>
+              <Tile tile={tile} className={grid ? "aspect-square" : "w-full rounded-md"} natural={!grid} onOpen={() => onOpenItem(id)} />
               {picked && (
                 <span
                   aria-hidden
-                  className={`pointer-events-none absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full ${on ? "bg-accent-fill text-white" : "bg-black/40 text-transparent"}`}
+                  className={`pointer-events-none absolute ${grid ? "right-1.5 top-1.5" : "right-3 top-3"} flex size-6 items-center justify-center rounded-full ${on ? "bg-accent-fill text-white" : "bg-black/40 text-transparent"}`}
                 >
                   <TickIcon />
                 </span>

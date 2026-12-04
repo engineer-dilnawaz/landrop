@@ -64,7 +64,8 @@ import { UpdateBar, WhatsNew } from "./host-update";
 import { DEFAULT_LOUNGE_NAME } from "./lounge";
 import { RenameChatSheet } from "./rename-chat";
 import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
-import { ConfirmRemoveSheet, ForwardSheet } from "./selection";
+import { ConfirmRemoveSheet, ForwardSheet, SelectionBar, type SelectionActions } from "./selection";
+import { groupAlbums } from "./albums";
 import { Settings, SettingsDetail, liveTyping, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
 import { TYPING_SHOWS_MS, typingLabel, useTypingSender, type Typist } from "./typing";
 import { Sidebar } from "./sidebar";
@@ -81,7 +82,6 @@ import {
   type CopiedNotice,
   LockIcon,
   Logo,
-  MessageSheet,
   PlusIcon,
   RenameDialog,
   copyText,
@@ -398,15 +398,12 @@ export default function LanDrop() {
   /** Mirrors chatId for socket and visibility handlers, which outlive a render. */
   const chatIdRef = useRef<string | undefined>(undefined);
   /** The message whose press-and-hold menu is open. */
-  const [selected, setSelected] = useState<Message>();
   /** Files being saved: the save popup is open for them. */
   const [saving, setSaving] = useState<Message[]>();
   /** An album open full screen: its items, and the one pressed. */
   const [openAlbum, setOpenAlbum] = useState<{ ids: string[]; startId: string }>();
   /** The photo viewer was opened from an album: it moves between that album's items only. */
   const [viewingWithin, setViewingWithin] = useState<string[]>();
-  /** Set with `selected` when the held message is an album: all of its items. */
-  const [selectedAlbum, setSelectedAlbum] = useState<Message[]>();
   /** Messages picked for copying, saving, forwarding or removing together, in the chat they were picked in. */
   const [selection, setSelection] = useState<{ chatId: string; ids: string[] }>();
   /** Picking where to forward: the picked messages, or the one whose menu was open (nothing stays picked after). */
@@ -1118,7 +1115,6 @@ export default function LanDrop() {
   }
 
   async function removeMessage(message: Message) {
-    setSelected(undefined);
     const upload = uploadsRef.current.get(message.id);
     if (upload) {
       upload.stopped = true;
@@ -1333,8 +1329,47 @@ export default function LanDrop() {
   /** Only files the host holds can be copied to another chat; live or still-uploading ones aren't there to copy. */
   const canForwardMessage = (m: Message) => !m.attachment || m.attachment.status === "ready";
   const canSaveMessage = (m: Message) => !!m.attachment && isAvailable(m.attachment);
+  /** One message picked, or one whole album: what Reply, Info and Pin act on. */
+  const pickedOne =
+    picked.length === 1
+      ? picked[0]
+      : picked.length > 1 && groupAlbums(chatMessages).some((i) => i.kind === "album" && i.messages.length === picked.length && i.messages.every((m) => picked.includes(m)))
+        ? picked[0]
+        : undefined;
+  const pickedAlbum = picked.length > 1 && !!pickedOne;
+  /** The picked messages' actions: the bar's icons, and ⋮ for the rest. */
+  const pickedActions: SelectionActions = {
+    canDownload: picked.some(canSaveMessage),
+    canForward: picked.some(canForwardMessage),
+    canDelete: picked.length > 0 && picked.every(canRemoveMessage),
+    onReply: pickedOne
+      ? () => {
+          setReplyTo(pickedOne);
+          setSelection(undefined);
+          setOpenAlbum(undefined);
+        }
+      : undefined,
+    onDownload: savePicked,
+    onForward: () => {
+      setOpenAlbum(undefined);
+      setForwarding("picked");
+    },
+    onDelete: () => setConfirmingRemove(true),
+    menu: [
+      // Your own messages anywhere; in groups anyone's, to see who has read them.
+      ...(pickedOne && !pickedAlbum && (pickedOne.senderId === selfId || !Array.isArray(chatMembers(pickedOne.chatId)))
+        ? [{ label: "Info", onSelect: () => { setInfoFor(pickedOne.id); setSelection(undefined); } }]
+        : []),
+      ...(pickedOne && !pickedAlbum && activeChat
+        ? [{ label: pinnedId === pickedOne.id ? "Unpin" : "Pin", onSelect: () => { void pinMessage(activeChat.id, pinnedId === pickedOne.id ? null : pickedOne.id); setSelection(undefined); } }]
+        : []),
+      ...(picked.some((m) => m.text) ? [{ label: "Copy", onSelect: copyPicked }] : []),
+    ],
+  };
   /** The open album's items still in the chat; it closes when they're all removed. */
   const albumMessages = openAlbum ? chatMessages.filter((m) => openAlbum.ids.includes(m.id)) : [];
+  /** Picking inside the open album: the chat's own selection, kept to the album (it may be empty while picking starts). */
+  const albumPicked = openAlbum && selection && selection.chatId === activeChat?.id ? new Set(selection.ids.filter((id) => openAlbum.ids.includes(id))) : undefined;
 
   function toggleSelected(m: Message) {
     if (!activeChat) return;
@@ -1353,6 +1388,13 @@ export default function LanDrop() {
       const next = all ? ids.filter((id) => !ms.some((m) => m.id === id)) : [...ids, ...ms.map((m) => m.id).filter((id) => !ids.includes(id))];
       return next.length ? { chatId: activeChat.id, ids: next } : undefined;
     });
+  }
+
+  /** Press and hold, like WhatsApp: picks the message (or the album), or adds it to those already picked. */
+  function holdMessages(ms: Message[]) {
+    if (!activeChat) return;
+    if (selection?.chatId === activeChat.id && selection.ids.length) return toggleManySelected(ms);
+    setSelection({ chatId: activeChat.id, ids: ms.map((m) => m.id) });
   }
 
   function copyPicked() {
@@ -1644,15 +1686,9 @@ export default function LanDrop() {
                 openChat(people.find((p) => p.deviceIds.includes(deviceId))?.id ?? privateChatId(selfId, deviceId));
               }}
               onReply={setReplyTo}
-              onLongPress={(m) => {
-                setSelectedAlbum(undefined);
-                setSelected(m);
-              }}
+              onLongPress={(m) => holdMessages([m])}
               onOpenAlbum={(ms, id) => setOpenAlbum({ ids: ms.map((m) => m.id), startId: id })}
-              onLongPressAlbum={(ms) => {
-                setSelectedAlbum(ms);
-                setSelected(ms[0]);
-              }}
+              onLongPressAlbum={holdMessages}
               chatPinned={pins.chats.includes(activeChat.id)}
               onRename={() => setRenamingLounge(true)}
               onTogglePinChat={() => togglePinChat(activeChat.id)}
@@ -1665,19 +1701,12 @@ export default function LanDrop() {
                 }
               }
               selection={
-                picked.length
+                picked.length && !openAlbum
                   ? {
+                      ...pickedActions,
                       ids: new Set(picked.map((m) => m.id)),
-                      canCopy: picked.some((m) => m.text),
-                      canDownload: picked.some(canSaveMessage),
-                      canForward: picked.some(canForwardMessage),
-                      canDelete: picked.every(canRemoveMessage),
                       onToggle: toggleSelected,
                       onToggleMany: toggleManySelected,
-                      onCopy: copyPicked,
-                      onDownload: savePicked,
-                      onForward: () => setForwarding("picked"),
-                      onDelete: () => setConfirmingRemove(true),
                       onCancel: () => setSelection(undefined),
                     }
                   : undefined
@@ -1760,16 +1789,39 @@ export default function LanDrop() {
               senderName: nameOf(m.senderId, m.senderName),
             }))}
             startId={openAlbum.startId}
+            picked={albumPicked}
+            bar={
+              albumPicked && (
+                <SelectionBar
+                  {...pickedActions}
+                  count={albumPicked.size}
+                  menu={[
+                    ...pickedActions.menu,
+                    albumPicked.size === albumMessages.length
+                      ? { label: "Select none", onSelect: () => activeChat && setSelection({ chatId: activeChat.id, ids: [] }) }
+                      : { label: "Select all", onSelect: () => activeChat && setSelection({ chatId: activeChat.id, ids: albumMessages.map((m) => m.id) }) },
+                  ]}
+                  onCancel={() => setSelection(undefined)}
+                />
+              )
+            }
+            onPick={(ids) => activeChat && setSelection({ chatId: activeChat.id, ids })}
+            onToggle={(m) =>
+              activeChat &&
+              setSelection((current) => {
+                const ids = current?.chatId === activeChat.id ? current.ids : [];
+                return { chatId: activeChat.id, ids: ids.includes(m.id) ? ids.filter((id) => id !== m.id) : [...ids, m.id] };
+              })
+            }
             onOpenItem={(id) => {
               setViewingWithin(openAlbum.ids);
               setViewing(id);
             }}
-            onItemMenu={(m) => {
-              setSelectedAlbum(undefined);
-              setSelected(m);
-            }}
             onSave={saveMessages}
-            onClose={() => setOpenAlbum(undefined)}
+            onClose={() => {
+              setOpenAlbum(undefined);
+              setSelection(undefined);
+            }}
           />
         )}
         {saving && (
@@ -1930,93 +1982,6 @@ export default function LanDrop() {
             onAdd={() => setGroupPicker("add")}
             onLeave={() => setLeaving(openGroup)}
             onClose={() => setGroupInfo(false)}
-          />
-        )}
-        {selected && selectedAlbum && (
-          <MessageSheet
-            message={selected}
-            saveUrl=""
-            album={{
-              count: selectedAlbum.length,
-              onSaveAll: () => {
-                saveMessages(selectedAlbum);
-                setSelected(undefined);
-              },
-            }}
-            canRemove={selectedAlbum.every(canRemoveMessage)}
-            onReply={() => {
-              setReplyTo(selected);
-              setSelected(undefined);
-            }}
-            pinned={false}
-            onPin={() => {}}
-            onSelect={() => {
-              if (activeChat) setSelection({ chatId: activeChat.id, ids: selectedAlbum.map((m) => m.id) });
-              setSelected(undefined);
-            }}
-            onForward={
-              selectedAlbum.some(canForwardMessage)
-                ? () => {
-                    if (activeChat) setSelection({ chatId: activeChat.id, ids: selectedAlbum.map((m) => m.id) });
-                    setSelected(undefined);
-                    setForwarding("single");
-                  }
-                : undefined
-            }
-            // Asks first, like removing several picked messages.
-            onRemove={() => {
-              if (activeChat) setSelection({ chatId: activeChat.id, ids: selectedAlbum.map((m) => m.id) });
-              setSelected(undefined);
-              setConfirmingRemove(true);
-            }}
-            onClose={() => setSelected(undefined)}
-          />
-        )}
-        {selected && !selectedAlbum && (
-          <MessageSheet
-            message={selected}
-            saveUrl={urls(selected.id).download}
-            // Senders can remove their own messages; the host can moderate the group only (enforced again by the server).
-            canRemove={selected.senderId === selfId || (state.isHost && selected.chatId === GROUP_CHAT_ID)}
-            // Reply, Select and Forward go on in the chat: an album open over it closes.
-            onReply={() => {
-              setReplyTo(selected);
-              setSelected(undefined);
-              setOpenAlbum(undefined);
-            }}
-            pinned={!!activeChat && pinnedId === selected.id}
-            onPin={() => {
-              if (activeChat) {
-                void pinMessage(activeChat.id, pinnedId === selected.id ? null : selected.id);
-              }
-              setSelected(undefined);
-            }}
-            onSelect={() => {
-              if (activeChat) setSelection({ chatId: activeChat.id, ids: [selected.id] });
-              setSelected(undefined);
-              setOpenAlbum(undefined);
-            }}
-            onForward={
-              canForwardMessage(selected)
-                ? () => {
-                    if (activeChat) setSelection({ chatId: activeChat.id, ids: [selected.id] });
-                    setSelected(undefined);
-                    setOpenAlbum(undefined);
-                    setForwarding("single");
-                  }
-                : undefined
-            }
-            // Your own messages anywhere; in groups anyone's, to see who has read them.
-            onInfo={
-              selected.senderId === selfId || !Array.isArray(chatMembers(selected.chatId))
-                ? () => {
-                    setInfoFor(selected.id);
-                    setSelected(undefined);
-                  }
-                : undefined
-            }
-            onRemove={() => removeMessage(selected)}
-            onClose={() => setSelected(undefined)}
           />
         )}
         {forwarding && picked.length > 0 && (

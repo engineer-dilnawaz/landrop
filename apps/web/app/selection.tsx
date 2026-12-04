@@ -1,33 +1,36 @@
 "use client";
 
 import { ChatAvatar, type ChatSummary } from "./chat-list";
-import { CloseIcon, CopyIcon, ForwardIcon, ICON_BUTTON, SHEET_ITEM, SaveIcon, Sheet, TrashIcon, TEXT_BUTTON, FILLED_BUTTON, useEscape } from "./ui";
+import { CloseIcon, DropdownMenu, ForwardIcon, ICON_BUTTON, ReplyIcon, SHEET_ITEM, SaveIcon, Sheet, TrashIcon, TEXT_BUTTON, FILLED_BUTTON, useEscape } from "./ui";
 
-/** Replaces the chat header while messages are being picked: how many, and what can be done with them all. */
-export function SelectionBar({
-  count,
-  canCopy,
-  canDownload,
-  canForward,
-  canDelete,
-  onCopy,
-  onDownload,
-  onForward,
-  onDelete,
-  onCancel,
-}: {
-  count: number;
-  canCopy: boolean;
+/** What can be done with the picked messages: the bar's icons, and the rest under ⋮. */
+export interface SelectionActions {
   canDownload: boolean;
   canForward: boolean;
   /** Only when every picked message is yours to remove. */
   canDelete: boolean;
-  onCopy: () => void;
+  /** One message (or one album) picked: answer it. */
+  onReply?: () => void;
   onDownload: () => void;
   onForward: () => void;
   onDelete: () => void;
-  onCancel: () => void;
-}) {
+  /** Under ⋮, like WhatsApp: Info, Pin, Copy… */
+  menu: { label: string; onSelect: () => void; danger?: boolean }[];
+}
+
+/** Replaces the header while messages are picked, like WhatsApp: how many, the main actions, and ⋮ for the rest. */
+export function SelectionBar({
+  count,
+  canDownload,
+  canForward,
+  canDelete,
+  onReply,
+  onDownload,
+  onForward,
+  onDelete,
+  menu,
+  onCancel,
+}: SelectionActions & { count: number; onCancel: () => void }) {
   useEscape(onCancel);
   const action = (label: string, icon: React.ReactNode, enabled: boolean, onClick: () => void, danger = false) => (
     <button
@@ -46,12 +49,13 @@ export function SelectionBar({
         <CloseIcon />
       </button>
       <p className="min-w-0 flex-1 truncate pl-1 text-[17px] font-medium" aria-live="polite">
-        {count} selected
+        {count}
       </p>
-      {action("Copy", <CopyIcon size={22} />, canCopy, onCopy)}
-      {action("Save files", <SaveIcon size={22} />, canDownload, onDownload)}
+      {onReply && action("Reply", <ReplyIcon size={22} />, true, onReply)}
       {action("Forward", <ForwardIcon size={22} />, canForward, onForward)}
+      {action("Save files", <SaveIcon size={22} />, canDownload, onDownload)}
       {action("Remove for everyone", <TrashIcon />, canDelete, onDelete, true)}
+      {menu.length > 0 && <DropdownMenu label="More actions" items={menu} />}
     </header>
   );
 }
