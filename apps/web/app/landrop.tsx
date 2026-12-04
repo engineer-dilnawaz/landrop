@@ -52,6 +52,7 @@ import {
 import { FolderBrowser } from "./folder-browser";
 import { MediaViewer, type MediaItem } from "./media-viewer";
 import { AlbumView } from "./album";
+import { SaveSheet } from "./save-sheet";
 import { FileViewer } from "./file-viewer";
 import { ChatFiles } from "./chat-files";
 import { MessageInfoSheet } from "./message-info";
@@ -398,6 +399,8 @@ export default function LanDrop() {
   const chatIdRef = useRef<string | undefined>(undefined);
   /** The message whose press-and-hold menu is open. */
   const [selected, setSelected] = useState<Message>();
+  /** Files being saved: the save popup is open for them. */
+  const [saving, setSaving] = useState<Message[]>();
   /** An album open full screen: its items, and the one pressed. */
   const [openAlbum, setOpenAlbum] = useState<{ ids: string[]; startId: string }>();
   /** The photo viewer was opened from an album: it moves between that album's items only. */
@@ -1363,18 +1366,9 @@ export default function LanDrop() {
     setSelection(undefined);
   }
 
-  /** One download after another: browsers drop several started in the same instant. */
+  /** Asks how to save them: separate files, a folder or a zip, and where. */
   function saveMessages(messages: Message[]) {
-    messages.filter(canSaveMessage).forEach((m, i) =>
-      setTimeout(() => {
-        const link = document.createElement("a");
-        link.href = urls(m.id).download;
-        link.download = m.attachment!.name;
-        document.body.append(link);
-        link.click();
-        link.remove();
-      }, i * 500),
-    );
+    if (messages.some((m) => m.attachment)) setSaving(messages);
   }
 
   async function forwardPicked(target: ChatSummary) {
@@ -1776,6 +1770,19 @@ export default function LanDrop() {
             }}
             onSave={saveMessages}
             onClose={() => setOpenAlbum(undefined)}
+          />
+        )}
+        {saving && (
+          <SaveSheet
+            messages={saving}
+            nameOf={(id, fallback) => (id === selfId ? "You" : nameOf(id, fallback))}
+            downloadUrl={(id) => urls(id).download}
+            zipUrl={(ids, name) => `${serverBase()}${routes.zip}?ids=${ids.join(",")}${name ? `&name=${encodeURIComponent(name)}` : ""}&token=${state.token}`}
+            onDone={(notice) => {
+              setSaving(undefined);
+              dispatch({ type: "notice", notice });
+            }}
+            onClose={() => setSaving(undefined)}
           />
         )}
         {viewing && (
