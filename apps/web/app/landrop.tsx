@@ -1016,28 +1016,36 @@ export default function LanDrop() {
     }
 
     async function sendFiles(chatId: string) {
-      for (const file of toUpload) {
-        // Over the cap, the file isn't uploaded: it stays on this device and is streamed to whoever opens it.
-        // Folders have a higher cap, and their sender serves them while they upload, so they open at once.
-        const folder = file instanceof FolderArchive ? file : undefined;
-        const live = streams(file, chatId);
-        const request = { chatId, replyToId, attachment: { name: file.name, size: file.size, mimeType: file.type || "application/octet-stream", live } };
-        // A folder's list of files can be huge, so it's written out without freezing the page.
-        const announcement = folder
-          ? folderAnnouncement(request, folder.files).then((body) => api<Message>(routes.messages, "POST", body))
-          : api<Message>(routes.messages, "POST", request);
-        if (live || folder) liveAnnouncementsRef.current.add(announcement);
-        const message = await announcement.finally(() => liveAnnouncementsRef.current.delete(announcement));
-        replyToId = undefined;
-        if (live || folder) liveFilesRef.current.set(message.id, file);
-        // Your own photos show from the file here at once, streamed or not, instead of loading back.
-        const kind = !folder && message.attachment ? previewKind(message.attachment) : undefined;
-        if (kind === "image" || kind === "video") {
-          const url = URL.createObjectURL(file);
-          setLocalPreviews((all) => ({ ...all, [message.id]: url }));
+      // Every file is announced before any uploads, so a batch shows as one whole album at once and its
+      // progress only goes forward, instead of shrinking each time another file joins.
+      const uploads: [string, File][] = [];
+      try {
+        for (const file of toUpload) {
+          // Over the cap, the file isn't uploaded: it stays on this device and is streamed to whoever opens it.
+          // Folders have a higher cap, and their sender serves them while they upload, so they open at once.
+          const folder = file instanceof FolderArchive ? file : undefined;
+          const live = streams(file, chatId);
+          const request = { chatId, replyToId, attachment: { name: file.name, size: file.size, mimeType: file.type || "application/octet-stream", live } };
+          // A folder's list of files can be huge, so it's written out without freezing the page.
+          const announcement = folder
+            ? folderAnnouncement(request, folder.files).then((body) => api<Message>(routes.messages, "POST", body))
+            : api<Message>(routes.messages, "POST", request);
+          if (live || folder) liveAnnouncementsRef.current.add(announcement);
+          const message = await announcement.finally(() => liveAnnouncementsRef.current.delete(announcement));
+          replyToId = undefined;
+          if (live || folder) liveFilesRef.current.set(message.id, file);
+          // Your own photos show from the file here at once, streamed or not, instead of loading back.
+          const kind = !folder && message.attachment ? previewKind(message.attachment) : undefined;
+          if (kind === "image" || kind === "video") {
+            const url = URL.createObjectURL(file);
+            setLocalPreviews((all) => ({ ...all, [message.id]: url }));
+          }
+          // A live file needs no word here: its stream icon says so, and explains when pressed.
+          if (!live) uploads.push([message.id, file]);
         }
-        // A live file needs no word here: its stream icon says so, and explains when pressed.
-        if (!live) void uploadAttachment(message.id, file);
+      } finally {
+        // Even if a later file couldn't be announced, the ones that were still go.
+        for (const [id, file] of uploads) void uploadAttachment(id, file);
       }
     }
   }

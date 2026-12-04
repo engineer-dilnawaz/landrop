@@ -646,7 +646,8 @@ export function ChatView({
             </ul>
           )}
           {files.length > 0 && (
-            <div className="md:mx-24">
+            // In line with the message box: the attach and send buttons' width in from either side.
+            <div className="mx-12">
               <PickedTray files={files} streams={composer.streams} mustStream={composer.mustStream} setStreams={composer.setStreams} removeFile={composer.removeFile} />
             </div>
           )}

@@ -34,7 +34,7 @@ export function PickedTray({
   const total = files.reduce((sum, f) => sum + f.size, 0);
   const streaming = files.filter(streams).length;
   return (
-    <section aria-label="Picked to send" className="rounded-xl bg-panel px-2 pb-2 pt-1">
+    <section aria-label="Picked to send" className="@container rounded-xl bg-panel px-2 pb-2 pt-1">
       <div className="flex items-center gap-2 pl-1 text-[13px]">
         <span className="min-w-0 flex-1 truncate text-muted">
           {files.length} {files.length === 1 ? "item" : "items"} · {formatBytes(total)}
@@ -47,15 +47,15 @@ export function PickedTray({
           </button>
         )}
       </div>
-      {/* Centred while they fit; past that, it scrolls a whole card at a time, so none is left cut in half. */}
-      <ul className="flex snap-x snap-mandatory scroll-px-1 gap-2 overflow-x-auto px-1 pt-1 [scrollbar-width:thin]">
+      {/* As many equal cards as the tray's width holds; it scrolls a card at a time and always stops on whole ones. */}
+      <ul className="grid snap-x snap-mandatory auto-cols-[calc((100%-(var(--n)-1)*0.5rem)/var(--n))] grid-flow-col gap-2 overflow-x-auto pt-1 [--n:4] [scrollbar-width:thin] @sm:[--n:5] @lg:[--n:6] @2xl:[--n:8] @4xl:[--n:10]">
         {files.map((f, i) => {
           const folder = f instanceof FolderArchive;
           const name = folder ? f.name.replace(/\.zip$/, "") : f.name;
           const on = streams(f);
           return (
-            <li key={`${f.name}-${f.size}-${i}`} className="flex w-20 shrink-0 snap-start flex-col gap-0.5 first:ms-auto last:me-auto">
-              <div className="relative size-20 overflow-hidden rounded-lg bg-field">
+            <li key={`${f.name}-${f.size}-${i}`} className="flex min-w-0 snap-start flex-col gap-0.5">
+              <div className="relative aspect-square overflow-hidden rounded-lg bg-field">
                 {viewable(f) ? (
                   <button onClick={() => setViewing(i)} aria-label={`Look at ${name}`} className="block size-full cursor-zoom-in">
                     <Thumb file={f} folder={folder} />
