@@ -78,6 +78,13 @@ import {
   CloseIcon,
   CopiedToast,
   COPIED_TOAST_MS,
+  CopyIcon,
+  ForwardIcon,
+  InfoIcon,
+  ReplyIcon,
+  SaveIcon,
+  SelectIcon,
+  TrashIcon,
   useToast,
   type CopiedNotice,
   LockIcon,
@@ -414,7 +421,8 @@ export default function LanDrop() {
   /** The open chat's Media and files screen is showing. */
   const [showingFiles, setShowingFiles] = useState(false);
   /** The message whose info (who has read it) is open. */
-  const [infoFor, setInfoFor] = useState<string>();
+  /** The message whose info is open, and the album it stands for when it's one. */
+  const [infoFor, setInfoFor] = useState<{ id: string; album?: string[] }>();
   /** The chat whose press-and-hold menu is open in the list. */
   const [heldChat, setHeldChat] = useState<ChatSummary>();
   /** The chat whose actions (pin, clear or delete) are open; "Clear" or "Delete" then asks via heldChat. */
@@ -1164,7 +1172,7 @@ export default function LanDrop() {
     return withPhoto && `${serverBase()}${routes.deviceAvatar(withPhoto.id)}?token=${state.token}&v=${withPhoto.avatarAt}`;
   };
   const receiptContext: ReceiptContext = { devices: state.devices, isOnline, groups: state.groups, reads: state.reads };
-  const infoMessage = infoFor ? state.messages.find((m) => m.id === infoFor) : undefined;
+  const infoMessage = infoFor ? state.messages.find((m) => m.id === infoFor.id) : undefined;
   // Closes by itself if the folder is removed, or its live sender goes offline.
   const folderMessage = openFolder ? state.messages.find((m) => m.id === openFolder && m.attachment?.folder) : undefined;
   const urls = (messageId: string) => ({
@@ -1352,31 +1360,51 @@ export default function LanDrop() {
   const pickedAlbum = picked.length > 1 && !!pickedOne;
   /** The picked messages' actions: the bar's icons, and ⋮ for the rest. */
   const pickedActions: SelectionActions = {
-    canDownload: picked.some(canSaveMessage),
-    canForward: picked.some(canForwardMessage),
-    canDelete: picked.length > 0 && picked.every(canRemoveMessage),
-    onReply: pickedOne
-      ? () => {
-          setReplyTo(pickedOne);
-          setSelection(undefined);
-          setOpenAlbum(undefined);
-        }
-      : undefined,
-    onDownload: savePicked,
-    onForward: () => {
-      setOpenAlbum(undefined);
-      setForwarding("picked");
-    },
-    onDelete: () => setConfirmingRemove(true),
+    pin:
+      pickedOne && activeChat
+        ? {
+            // An album pins as its first item, which the chat shows as the whole album.
+            pinned: !!pinnedId && picked.some((m) => m.id === pinnedId),
+            onToggle: () => {
+              const pinnedHere = !!pinnedId && picked.some((m) => m.id === pinnedId);
+              void pinMessage(activeChat.id, pinnedHere ? null : pickedOne.id);
+              setSelection(undefined);
+            },
+          }
+        : undefined,
     menu: [
-      // Your own messages anywhere; in groups anyone's, to see who has read them.
-      ...(pickedOne && !pickedAlbum && (pickedOne.senderId === selfId || !Array.isArray(chatMembers(pickedOne.chatId)))
-        ? [{ label: "Info", onSelect: () => { setInfoFor(pickedOne.id); setSelection(undefined); } }]
+      ...(pickedOne
+        ? [
+            {
+              label: "Info",
+              icon: <InfoIcon size={22} />,
+              onSelect: () => {
+                setInfoFor({ id: pickedOne.id, album: pickedAlbum ? picked.filter((m) => m.attachment).map((m) => m.id) : undefined });
+                setSelection(undefined);
+              },
+            },
+            {
+              label: "Reply",
+              icon: <ReplyIcon size={22} />,
+              onSelect: () => {
+                setReplyTo(pickedOne);
+                setSelection(undefined);
+                setOpenAlbum(undefined);
+              },
+            },
+          ]
         : []),
-      ...(pickedOne && !pickedAlbum && activeChat
-        ? [{ label: pinnedId === pickedOne.id ? "Unpin" : "Pin", onSelect: () => { void pinMessage(activeChat.id, pinnedId === pickedOne.id ? null : pickedOne.id); setSelection(undefined); } }]
+      ...(picked.some(canForwardMessage)
+        ? [{ label: "Forward", icon: <ForwardIcon size={22} />, onSelect: () => {
+              setOpenAlbum(undefined);
+              setForwarding("picked");
+            } }]
         : []),
-      ...(picked.some((m) => m.text) ? [{ label: "Copy", onSelect: copyPicked }] : []),
+      ...(picked.some(canSaveMessage) ? [{ label: picked.filter(canSaveMessage).length === 1 ? "Save" : "Save all", icon: <SaveIcon size={22} />, onSelect: savePicked }] : []),
+      ...(picked.some((m) => m.text) ? [{ label: "Copy", icon: <CopyIcon size={22} />, onSelect: copyPicked }] : []),
+      ...(picked.length > 0 && picked.every(canRemoveMessage)
+        ? [{ label: "Remove for everyone", icon: <TrashIcon />, danger: true, onSelect: () => setConfirmingRemove(true) }]
+        : []),
     ],
   };
   /** The open album's items still in the chat; it closes when they're all removed. */
@@ -1813,8 +1841,8 @@ export default function LanDrop() {
                   menu={[
                     ...pickedActions.menu,
                     albumPicked.size === albumMessages.length
-                      ? { label: "Select none", onSelect: () => activeChat && setSelection({ chatId: activeChat.id, ids: [] }) }
-                      : { label: "Select all", onSelect: () => activeChat && setSelection({ chatId: activeChat.id, ids: albumMessages.map((m) => m.id) }) },
+                      ? { label: "Select none", icon: <SelectIcon size={22} />, onSelect: () => activeChat && setSelection({ chatId: activeChat.id, ids: [] }) }
+                      : { label: "Select all", icon: <SelectIcon size={22} />, onSelect: () => activeChat && setSelection({ chatId: activeChat.id, ids: albumMessages.map((m) => m.id) }) },
                   ]}
                   onCancel={() => setSelection(undefined)}
                 />
@@ -2014,6 +2042,10 @@ export default function LanDrop() {
         {infoMessage && (
           <MessageInfoSheet
             message={infoMessage}
+            album={infoFor?.album && state.messages.filter((m) => infoFor.album!.includes(m.id))}
+            previewUrl={infoMessage.attachment && (localPreviews[infoMessage.id] ?? (isAvailable(infoMessage.attachment) ? urls(infoMessage.id).preview : undefined))}
+            // Your own messages anywhere; in groups anyone's, to see who has read them.
+            showReads={infoMessage.senderId === selfId || !Array.isArray(chatMembers(infoMessage.chatId))}
             recipients={recipientsOf(infoMessage, receiptContext)}
             selfId={selfId}
             senderName={infoMessage.senderId === selfId ? undefined : nameOf(infoMessage.senderId, infoMessage.senderName)}

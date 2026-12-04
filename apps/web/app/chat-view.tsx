@@ -31,7 +31,7 @@ import {
   SendIcon,
   Sheet,
   Spinner,
-  TickIcon,
+  PickMark,
   colourFor,
   formatBytes,
   formatDay,
@@ -392,13 +392,7 @@ export function ChatView({
       {selection ? (
         <SelectionBar
           count={selection.ids.size}
-          canDownload={selection.canDownload}
-          canForward={selection.canForward}
-          canDelete={selection.canDelete}
-          onReply={selection.onReply}
-          onDownload={selection.onDownload}
-          onForward={selection.onForward}
-          onDelete={selection.onDelete}
+          pin={selection.pin}
           menu={selection.menu}
           onCancel={selection.onCancel}
         />
@@ -1175,13 +1169,8 @@ function RowShell({
       <div {...hold} className={`relative rounded-lg transition-colors ${selecting ? "cursor-pointer" : ""} ${selected || highlighted ? "bg-accent/15" : ""}`}>
         {selecting && (
           <>
-            <span
-              aria-hidden
-              className={`absolute -right-6.5 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full ${
-                selected ? "bg-accent-fill text-white" : "bg-muted/35"
-              }`}
-            >
-              {selected && <TickIcon />}
+            <span className="absolute -right-7 top-1/2 z-10 -translate-y-1/2">
+              <PickMark on={selected} />
             </span>
             <button onClick={onToggle} aria-pressed={selected} aria-label={label} className="absolute inset-y-0 left-0 -right-7 z-20" />
           </>

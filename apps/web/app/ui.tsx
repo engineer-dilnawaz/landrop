@@ -1,7 +1,7 @@
 "use client";
 
 import { AvatarArt, defaultAvatar } from "./avatars";
-import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickSquare, Trash, Video, Wifi } from "iconsax-react";
+import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickCircle, TickSquare, Trash, Video, Wifi } from "iconsax-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MAX_DEVICE_NAME_LENGTH } from "@landrop/protocol";
@@ -451,6 +451,26 @@ export const TickIcon = () => (
   </svg>
 );
 
+/**
+ * Whether a message or photo is picked, like WhatsApp: an empty circle, or the accent tick-circle popping in.
+ * The icon's tick is cut out of it, so a white disc behind it makes the tick white on any background.
+ */
+export function PickMark({ on, size = 24, off = "bg-muted/35" }: { on: boolean; size?: number; off?: string }) {
+  return (
+    <span aria-hidden className="relative flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+      {on ? (
+        <span key="on" className="pop-in relative flex text-accent-fill">
+          <span className="absolute inset-[25%] rounded-full bg-white" />
+          <TickCircle size={size} color="currentColor" variant="Bold" className="relative" />
+        </span>
+      ) : (
+        // The same circle the icon draws: 20 of its 24 units across.
+        <span className={`rounded-full ${off}`} style={{ width: (size * 20) / 24, height: (size * 20) / 24 }} />
+      )}
+    </span>
+  );
+}
+
 /** Two ticks: delivered, or (in blue) read. */
 export const DoubleTickIcon = () => (
   <svg width={18} height={11} viewBox="0 0 18 11" aria-hidden>
@@ -583,7 +603,7 @@ export function DropdownMenu({
   items,
 }: {
   label: string;
-  items: { label: string; onSelect: () => void; danger?: boolean }[];
+  items: { label: string; onSelect: () => void; danger?: boolean; icon?: ReactNode }[];
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -609,6 +629,7 @@ export function DropdownMenu({
               }}
               className={`${SHEET_ITEM} ${item.danger ? "text-danger" : ""}`}
             >
+              {item.icon && <span className={`flex size-6 shrink-0 items-center justify-center ${item.danger ? "" : "text-muted"}`}>{item.icon}</span>}
               {item.label}
             </button>
           ))}

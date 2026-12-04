@@ -7,7 +7,7 @@ import type { TileKind } from "./albums";
 import { LONG_PRESS_MS, extension } from "./bubble";
 import type { Progress } from "./landrop";
 import { StreamInfo } from "./stream-info";
-import { BackIcon, FILLED_BUTTON, formatBytes, GridViewIcon, ImageIcon, ListViewIcon, PlayIcon, TEXT_BUTTON, TickIcon, VideoIcon, useEscape } from "./ui";
+import { BackIcon, FILLED_BUTTON, formatBytes, GridViewIcon, ImageIcon, ListViewIcon, PlayIcon, PickMark, TEXT_BUTTON, VideoIcon, useEscape } from "./ui";
 
 /** One photo, video or file in an album, with what it needs to be drawn. */
 export interface AlbumTileData {
@@ -397,11 +397,8 @@ export function AlbumView({
             >
               <Tile tile={tile} className={grid ? "aspect-square" : "w-full rounded-md"} natural={!grid} onOpen={() => onOpenItem(id)} />
               {picked && (
-                <span
-                  aria-hidden
-                  className={`pointer-events-none absolute ${grid ? "right-1.5 top-1.5" : "right-3 top-3"} flex size-6 items-center justify-center rounded-full ${on ? "bg-accent-fill text-white" : "bg-black/40 text-transparent"}`}
-                >
-                  <TickIcon />
+                <span className={`pointer-events-none absolute ${grid ? "right-1 top-1" : "right-2.5 top-2.5"}`}>
+                  <PickMark on={on} size={28} off="bg-black/40" />
                 </span>
               )}
             </li>

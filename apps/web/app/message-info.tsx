@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import type { Message, MessageInfo } from "@landrop/protocol";
+import { previewKind, type Attachment, type Message, type MessageInfo } from "@landrop/protocol";
+import { extension } from "./bubble";
 import type { Recipient } from "./receipts";
-import { Avatar, DoubleTickIcon, Sheet, formatDay, formatTime } from "./ui";
+import { Avatar, DoubleTickIcon, Sheet, formatBytes, formatDay, formatTime } from "./ui";
 
 /**
  * WhatsApp's message info: who has read one of your messages and when, who has it but hasn't read
@@ -11,6 +12,9 @@ import { Avatar, DoubleTickIcon, Sheet, formatDay, formatTime } from "./ui";
  */
 export function MessageInfoSheet({
   message,
+  album,
+  previewUrl,
+  showReads,
   recipients,
   selfId,
   senderName,
@@ -18,6 +22,12 @@ export function MessageInfoSheet({
   onClose,
 }: {
   message: Message;
+  /** The album the message stands for, when the info is for a whole album. */
+  album?: Message[];
+  /** Where its photo or video can be read for its size and length. */
+  previewUrl?: string;
+  /** Who has seen it: for your own messages, and anyone's in a group. */
+  showReads: boolean;
   selfId?: string;
   /** Someone else's message in a group; undefined for your own. */
   senderName?: string;
@@ -88,7 +98,7 @@ export function MessageInfoSheet({
 
   const shownWaiting = showAllWaiting ? waiting : waiting.slice(0, WAITING_SHOWN);
   const hidden = waiting.length - shownWaiting.length;
-  const text = message.text ?? `📄 ${message.attachment?.name ?? "Attachment"}`;
+  const text = album ? `🖼️ Album · ${album.length} items` : (message.text ?? `📄 ${message.attachment?.name ?? "Attachment"}`);
   const mine = !senderName;
   return (
     <Sheet labelledBy="message-info-title" onClose={onClose}>
@@ -108,7 +118,8 @@ export function MessageInfoSheet({
           {senderName ? `Sent by ${senderName}, ` : "Sent "}
           {when(message.createdAt)}
         </p>
-        {recipients.length > 0 && (
+        {album ? <AlbumDetails album={album} /> : message.attachment && <FileDetails attachment={message.attachment} previewUrl={previewUrl} />}
+        {showReads && recipients.length > 0 && (
           <div className="mt-4 grid grid-cols-3 gap-2" aria-label="Summary">
             {tile(read.length, "Read", read.length ? "text-[#0e7fb5] dark:text-[#53bdeb]" : "")}
             {tile(delivered.length, "Delivered")}
@@ -116,6 +127,7 @@ export function MessageInfoSheet({
           </div>
         )}
       </div>
+      {showReads && (
       <div className="max-h-[46dvh] overflow-y-auto pb-1">
         {section("Read by", undefined, read, "read", read.map((r) => row(r, info ? when(readAt(r)) : failed ? "" : "…")))}
         {section("Delivered to", "Has it, hasn’t opened the chat yet.", delivered, "delivered", delivered.map((r) => row(r, "")))}
@@ -142,6 +154,114 @@ export function MessageInfoSheet({
           <p className="px-6 py-8 text-center text-[14px] text-muted">Nobody else is in this chat, apart from your own devices.</p>
         )}
       </div>
+      )}
     </Sheet>
   );
+}
+
+/** A label and its value, one per line, like a file's Get Info. */
+function Details({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-2xl bg-field px-4 py-3 text-[14px]">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="text-muted">{label}</dt>
+          <dd className="min-w-0 break-words">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** "JPG image", "PDF document", "MP4 video": what kind of file it is, in words. */
+function typeName(a: Attachment): string {
+  if (a.folder) return "Folder";
+  if (a.mimeType === "application/pdf") return "PDF document";
+  const ext = extension(a.name);
+  const kind = { image: "image", video: "video", audio: "audio", text: "text file" }[a.mimeType.split("/")[0]!] ?? "file";
+  return ext === "file" ? kind[0]!.toUpperCase() + kind.slice(1) : `${ext.toUpperCase()} ${kind}`;
+}
+
+/** Where the file is: kept by the host, streamed from its sender, or not there yet. */
+function whereItIs(a: Attachment): string {
+  switch (a.status) {
+    case "ready":
+      return "Kept on the host, checked against the sender's copy";
+    case "live":
+      return "Streams from the sender's device while it's online";
+    case "uploading":
+      return "Still sending";
+    case "offline":
+      return "Its sender is offline";
+    default:
+      return "Didn't finish sending";
+  }
+}
+
+const duration = (seconds: number) => {
+  const s = Math.round(seconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+function FileDetails({ attachment: a, previewUrl }: { attachment: Attachment; previewUrl?: string }) {
+  const kind = previewKind(a);
+  // A photo's or video's size, and a video's length, read from the file itself.
+  const [media, setMedia] = useState<{ width: number; height: number; seconds?: number }>();
+  useEffect(() => {
+    if (!previewUrl || (kind !== "image" && kind !== "video")) return;
+    let live = true;
+    if (kind === "image") {
+      const img = new Image();
+      img.onload = () => live && setMedia({ width: img.naturalWidth, height: img.naturalHeight });
+      img.src = previewUrl;
+    } else {
+      const video = document.createElement("video");
+      video.preload = "metadata";
+      video.onloadedmetadata = () => live && setMedia({ width: video.videoWidth, height: video.videoHeight, seconds: Number.isFinite(video.duration) ? video.duration : undefined });
+      video.src = previewUrl;
+      return () => {
+        live = false;
+        video.removeAttribute("src");
+        video.load();
+      };
+    }
+    return () => {
+      live = false;
+    };
+  }, [previewUrl, kind]);
+
+  const rows: [string, ReactNode][] = [
+    ["Name", a.folder ? a.name.replace(/\.zip$/, "") : a.name],
+    ["Type", typeName(a)],
+    [
+      "Size",
+      <>
+        {formatBytes(a.size)} <span className="text-muted">({a.size.toLocaleString()} bytes)</span>
+      </>,
+    ],
+  ];
+  if (a.folder) rows.push(["Files", a.folder.files.toLocaleString()]);
+  if (media?.width) rows.push(["Dimensions", `${media.width} × ${media.height}`]);
+  if (media?.seconds !== undefined) rows.push(["Length", duration(media.seconds)]);
+  rows.push(["Where", whereItIs(a)]);
+  return <Details rows={rows} />;
+}
+
+function AlbumDetails({ album }: { album: Message[] }) {
+  const count = (kind: string) => album.filter((m) => (previewKind(m.attachment!) ?? "file") === kind || (kind === "file" && !["image", "video"].includes(previewKind(m.attachment!) ?? ""))).length;
+  const parts = [
+    [count("image"), "photo"],
+    [count("video"), "video"],
+    [count("file"), "file"],
+  ]
+    .filter(([n]) => n)
+    .map(([n, word]) => `${n} ${word}${n === 1 ? "" : "s"}`);
+  const total = album.reduce((sum, m) => sum + m.attachment!.size, 0);
+  const streamed = album.filter((m) => m.attachment!.status === "live").length;
+  const rows: [string, ReactNode][] = [
+    ["Items", parts.join(", ")],
+    ["Size", formatBytes(total)],
+    ["Where", streamed === album.length ? "Streams from the sender's device while it's online" : streamed ? `${album.length - streamed} kept on the host, ${streamed} streamed` : "Kept on the host"],
+  ];
+  return <Details rows={rows} />;
 }

@@ -1,48 +1,26 @@
 "use client";
 
 import { ChatAvatar, type ChatSummary } from "./chat-list";
-import { CloseIcon, DropdownMenu, ForwardIcon, ICON_BUTTON, ReplyIcon, SHEET_ITEM, SaveIcon, Sheet, TrashIcon, TEXT_BUTTON, FILLED_BUTTON, useEscape } from "./ui";
+import { CloseIcon, DropdownMenu, ICON_BUTTON, PinIcon, SHEET_ITEM, Sheet, TEXT_BUTTON, FILLED_BUTTON, useEscape } from "./ui";
 
-/** What can be done with the picked messages: the bar's icons, and the rest under ⋮. */
+/** What can be done with the picked messages: everything under ⋮, with Pin beside it, like WhatsApp. */
 export interface SelectionActions {
-  canDownload: boolean;
-  canForward: boolean;
-  /** Only when every picked message is yours to remove. */
-  canDelete: boolean;
-  /** One message (or one album) picked: answer it. */
-  onReply?: () => void;
-  onDownload: () => void;
-  onForward: () => void;
-  onDelete: () => void;
-  /** Under ⋮, like WhatsApp: Info, Pin, Copy… */
-  menu: { label: string; onSelect: () => void; danger?: boolean }[];
+  /** One message (or one album) picked: pin it, or unpin it if it's the pinned one. */
+  pin?: { pinned: boolean; onToggle: () => void };
+  /** Every action, in the order the ⋮ sheet lists them. */
+  menu: MenuItem[];
 }
 
-/** Replaces the header while messages are picked, like WhatsApp: how many, the main actions, and ⋮ for the rest. */
-export function SelectionBar({
-  count,
-  canDownload,
-  canForward,
-  canDelete,
-  onReply,
-  onDownload,
-  onForward,
-  onDelete,
-  menu,
-  onCancel,
-}: SelectionActions & { count: number; onCancel: () => void }) {
+export interface MenuItem {
+  label: string;
+  onSelect: () => void;
+  icon?: React.ReactNode;
+  danger?: boolean;
+}
+
+/** Replaces the header while messages are picked: how many, Pin, and ⋮ for everything else. */
+export function SelectionBar({ count, pin, menu, onCancel }: SelectionActions & { count: number; onCancel: () => void }) {
   useEscape(onCancel);
-  const action = (label: string, icon: React.ReactNode, enabled: boolean, onClick: () => void, danger = false) => (
-    <button
-      onClick={onClick}
-      disabled={!enabled}
-      aria-label={label}
-      title={label}
-      className={`${ICON_BUTTON} disabled:opacity-30 disabled:hover:bg-transparent ${danger ? "text-danger" : "text-foreground"}`}
-    >
-      {icon}
-    </button>
-  );
   return (
     <header className="z-10 flex h-16 shrink-0 items-center gap-1 bg-bar px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:gap-2 md:px-4 md:pt-0">
       <button onClick={onCancel} className={`${ICON_BUTTON} text-foreground`} aria-label="Cancel selection">
@@ -51,10 +29,17 @@ export function SelectionBar({
       <p className="min-w-0 flex-1 truncate pl-1 text-[17px] font-medium" aria-live="polite">
         {count}
       </p>
-      {onReply && action("Reply", <ReplyIcon size={22} />, true, onReply)}
-      {action("Forward", <ForwardIcon size={22} />, canForward, onForward)}
-      {action("Save files", <SaveIcon size={22} />, canDownload, onDownload)}
-      {action("Remove for everyone", <TrashIcon />, canDelete, onDelete, true)}
+      {pin && (
+        <button
+          onClick={pin.onToggle}
+          aria-label={pin.pinned ? "Unpin" : "Pin"}
+          aria-pressed={pin.pinned}
+          title={pin.pinned ? "Unpin" : "Pin"}
+          className={`${ICON_BUTTON} ${pin.pinned ? "text-accent" : "text-foreground"}`}
+        >
+          <PinIcon size={22} />
+        </button>
+      )}
       {menu.length > 0 && <DropdownMenu label="More actions" items={menu} />}
     </header>
   );
