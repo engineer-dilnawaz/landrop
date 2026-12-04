@@ -41,6 +41,7 @@ import {
   FeedbackRequestSchema,
   type Feedback,
   UpdateGroupRequestSchema,
+  MAX_ZIP_ITEMS,
   previewKind,
   privateChatId,
   routes,
@@ -1075,6 +1076,32 @@ export async function buildApp({
     return sendFile(request, reply, request.params.id, attachment);
   });
 
+  app.get<{ Querystring: { ids?: string; name?: string } }>(routes.zip, async (request, reply) => {
+    const { device } = authenticate(request, true);
+    const ids = [...new Set((request.query.ids ?? "").split(",").filter(Boolean))];
+    if (!ids.length || ids.length > MAX_ZIP_ITEMS) throw new HttpError(400, `Choose 1 to ${MAX_ZIP_ITEMS} files`);
+    // Every file must be readable now: one left out silently would make a zip that looks complete but isn't.
+    const chosen = ids.map((id) => ({ id, attachment: store.availableAttachment(id, device.id) }));
+    const folder = zipName(request.query.name ?? "");
+    const taken = new Set<string>();
+    const files = chosen.map(({ attachment }) => {
+      const name = uniqueName(zipName(attachment.name) || "file", taken);
+      return { path: folder ? `${folder}/${name}` : name, size: attachment.size };
+    });
+    // The chosen files back to back, as zipFolder reads a folder's bytes.
+    async function* everything() {
+      for (const { id, attachment } of chosen) yield* await readBytes(id, attachment, 0, attachment.size - 1);
+    }
+    const { size, stream } = zipFolder(files, async () => everything());
+    reply
+      .header("content-type", "application/zip")
+      .header("content-disposition", contentDisposition(`${folder || "LANDrop"}.zip`))
+      .header("x-content-type-options", "nosniff")
+      .header("content-length", size);
+    if (isHost(request.socket.remoteAddress)) reply.header("cache-control", "no-store");
+    return reply.send(stream);
+  });
+
   app.get<{ Params: MessageParams }>(routes.attachmentPreview(":id"), async (request, reply) => {
     const { device } = authenticate(request, true);
     const attachment = store.availableAttachment(request.params.id, device.id);
@@ -1298,6 +1325,22 @@ function normalizeAddress(address: string | undefined): string {
 }
 
 /** Builds an attachment header that can't smuggle paths, quotes or header breaks. */
+/** A name usable as one part of a path inside a zip: no folders, no climbing out, no control characters. */
+function zipName(name: string): string {
+  const safe = name.replace(/[\\/]/g, "_").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  return safe === "." || safe === ".." ? "" : safe;
+}
+
+/** `name`, or `name (2)`, `name (3)`… before its extension if already taken (ignoring case); records the one returned. */
+function uniqueName(name: string, taken: Set<string>): string {
+  const dot = name.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  let candidate = name;
+  for (let n = 2; taken.has(candidate.toLowerCase()); n++) candidate = `${stem} (${n})${ext}`;
+  taken.add(candidate.toLowerCase());
+  return candidate;
+}
+
 export function contentDisposition(name: string): string {
   const safe = name.replace(/[\\/]/g, "_").replace(/[\u0000-\u001f\u007f]/g, "").trim() || "download";
   const ascii = safe.replace(/[^\x20-\x7e]/g, "_").replace(/["%]/g, "_");

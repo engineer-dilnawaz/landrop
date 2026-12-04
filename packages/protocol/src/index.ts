@@ -37,6 +37,8 @@ export const MAX_TEXT_LENGTH = 64 * 1024;
 export const MAX_ATTACHMENT_BYTES = 500 * 1024 * 1024;
 /** Folders up to this size are uploaded to the host; bigger ones are shared live from the sender. */
 export const MAX_FOLDER_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+/** The most files one zip of chosen messages may hold: their ids must fit in one download link. */
+export const MAX_ZIP_ITEMS = 300;
 /**
  * Folders can hold any number of files. This only bounds the size of their list of files (about
  * 130 bytes a file, so millions of files) so one request can't exhaust the host's memory.
@@ -698,6 +700,8 @@ export const routes = {
   attachmentChecksum: (id: string) => `${API_PREFIX}/messages/${id}/attachment/checksum`,
   attachment: (id: string) => `${API_PREFIX}/messages/${id}/attachment`,
   attachmentPreview: (id: string) => `${API_PREFIX}/messages/${id}/attachment/preview`,
+  /** GET ?ids=<id>,<id>…&name=<folder>&token=… → the chosen files' originals as one stored zip, inside `name` if given. */
+  zip: `${API_PREFIX}/messages/zip`,
   streamData: (requestId: string) => `${API_PREFIX}/streams/${requestId}`,
   /** POST from the sender's tab, which holds the file again → 204: an offline streamed file is live again. */
   rehost: (id: string) => `${API_PREFIX}/messages/${id}/rehost`,

@@ -13,6 +13,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_FOLDER_LIST_BYTES,
   MAX_FOLDER_UPLOAD_BYTES,
+  MAX_ZIP_ITEMS,
   privateChatId,
   MAX_IMAGE_PREVIEW_BYTES,
   previewKind,
@@ -2697,6 +2698,134 @@ describe("browser caching of shared files", () => {
     fromHost = true;
     expect((await preview()).headers.get("cache-control")).toBe("no-store");
     expect((await download(phone, photo.id)).headers.get("cache-control")).toBe("no-store");
+    phone.socket.close();
+  });
+});
+
+describe("zip of chosen files", () => {
+  const shared = async (client: Client, data: Buffer, name: string, chatId = GROUP_CHAT_ID) => {
+    const m = await attach(client, data, name, "image/jpeg", chatId);
+    await upload(client, m.id, data);
+    await api(client, "POST", routes.attachmentChecksum(m.id), { sha256: sha256(data) });
+    return m;
+  };
+  const zipOf = (client: Client, ids: string[], name?: string) =>
+    fetch(`${base}${routes.zip}?ids=${ids.join(",")}${name ? `&name=${encodeURIComponent(name)}` : ""}&token=${client.token}`);
+
+  /** Unzips with macOS's own tools, checking every CRC; returns every file by its path inside the zip. */
+  async function contents(zip: Buffer): Promise<Record<string, Buffer>> {
+    const dir = await mkdtemp(join(tmpdir(), "landrop-zip-"));
+    try {
+      await writeFile(join(dir, "a.zip"), zip);
+      execFileSync("unzip", ["-tq", join(dir, "a.zip")]);
+      execFileSync("ditto", ["-x", "-k", join(dir, "a.zip"), join(dir, "out")]);
+      const out: Record<string, Buffer> = {};
+      for (const e of await readdir(join(dir, "out"), { recursive: true, withFileTypes: true })) {
+        if (e.isFile()) out[join(e.parentPath, e.name).slice(join(dir, "out").length + 1)] = await readFile(join(e.parentPath, e.name));
+      }
+      return out;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Why: two phones both name photos IMG_0001.jpg; saving both must keep both, byte for byte (no quality loss).
+  it("zips the chosen files byte for byte, inside the named folder, with duplicate names kept apart", async () => {
+    const phone = await join_("Phone");
+    const a = randomBytes(3000);
+    const b = randomBytes(5000);
+    const m1 = await shared(phone, a, "IMG_0001.jpg");
+    const m2 = await shared(phone, b, "IMG_0001.jpg");
+    const res = await zipOf(phone, [m1.id, m2.id], "Sam · 4 Dec 2026");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toContain("Sam");
+    const zip = Buffer.from(await res.arrayBuffer());
+    expect(Number(res.headers.get("content-length"))).toBe(zip.length);
+    expect(await contents(zip)).toEqual({ "Sam · 4 Dec 2026/IMG_0001.jpg": a, "Sam · 4 Dec 2026/IMG_0001 (2).jpg": b });
+    phone.socket.close();
+  });
+
+  it("puts loose files at the zip's root when no folder is named, and a folder name can't climb out", async () => {
+    const phone = await join_("Phone");
+    const a = randomBytes(100);
+    const m = await shared(phone, a, "a.jpg");
+    expect(await contents(Buffer.from(await (await zipOf(phone, [m.id])).arrayBuffer()))).toEqual({ "a.jpg": a });
+    const climbing = await contents(Buffer.from(await (await zipOf(phone, [m.id], "../..")).arrayBuffer()));
+    // Unpacked where it was asked to be: the name becomes one harmless folder, never "../..".
+    expect(Object.keys(climbing)).toEqual([".._../a.jpg"]);
+    phone.socket.close();
+  });
+
+  // Why: leaving a file out silently would hand someone a zip that looks complete but isn't.
+  it("refuses a file the device can't see instead of leaving it out silently", async () => {
+    const a = newIdentity();
+    const b = newIdentity();
+    const alice = await join_("Alice", a);
+    const bob = await join_("Bob", b);
+    const eve = await join_("Eve");
+    const secret = await shared(alice, randomBytes(100), "secret.jpg", privateChatId(a.deviceId, b.deviceId));
+    const open = await shared(alice, randomBytes(100), "open.jpg");
+    expect((await zipOf(eve, [open.id, secret.id])).status).toBe(404);
+    expect((await zipOf(bob, [open.id, secret.id])).status).toBe(200);
+    for (const c of [alice, bob, eve]) c.socket.close();
+  });
+
+  it("refuses an empty list and more than 300 files in one zip", async () => {
+    const phone = await join_("Phone");
+    const m = await shared(phone, randomBytes(10), "a.jpg");
+    expect((await zipOf(phone, [])).status).toBe(400);
+    expect((await zipOf(phone, Array.from({ length: MAX_ZIP_ITEMS + 1 }, (_, i) => (i ? `x${i}` : m.id)))).status).toBe(400);
+    phone.socket.close();
+  });
+
+  it("includes a live file while its sender is online", async () => {
+    const mac = await join_("Mac");
+    const phone = await join_("iPhone");
+    serveLive(mac);
+    const size = 3 * 1024 * 1024 + 5;
+    const message = await goLive(mac, size);
+    const stored = await shared(mac, randomBytes(50), "b.jpg");
+    const res = await zipOf(phone, [message.id, stored.id]);
+    expect(res.status).toBe(200);
+    const out = await contents(Buffer.from(await res.arrayBuffer()));
+    expect(out["movie.mp4"]!.equals(liveBytes(0, size - 1))).toBe(true);
+    for (const c of [mac, phone]) c.socket.close();
+  });
+
+  // Why: a zip that ends short but looks finished would lose files without anyone noticing.
+  it("fails the download, never a short zip, when a live sender disconnects part-way", async () => {
+    const mac = await join_("Mac");
+    const phone = await join_("iPhone");
+    let served = 0;
+    mac.socket.on("message", (raw) => {
+      const event = JSON.parse(raw.toString()) as ServerEvent;
+      if (event.type !== "stream:request") return;
+      // Answers the first piece, then the sender's page goes away.
+      if (served++ > 0) return mac.socket.close();
+      void fetch(base + routes.streamData(event.requestId), {
+        method: "PUT",
+        headers: { authorization: `Bearer ${mac.token}`, "content-type": "application/octet-stream" },
+        body: new Uint8Array(liveBytes(event.start, event.end)),
+      });
+    });
+    const message = await goLive(mac, 50 * 1024 * 1024);
+    const res = await zipOf(phone, [message.id]);
+    expect(res.status).toBe(200);
+    await expect(res.arrayBuffer()).rejects.toThrow();
+    phone.socket.close();
+  });
+
+  it("tells this computer's own window not to keep a copy", async () => {
+    let fromHost = false;
+    await app.close();
+    app = await buildApp({ dataDir, isHost: () => fromHost });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+    const phone = await join_("Phone");
+    const m = await shared(phone, randomBytes(10), "a.jpg");
+    expect((await zipOf(phone, [m.id])).headers.get("cache-control")).toBeNull();
+    fromHost = true;
+    expect((await zipOf(phone, [m.id])).headers.get("cache-control")).toBe("no-store");
     phone.socket.close();
   });
 });
