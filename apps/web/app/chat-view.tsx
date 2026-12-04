@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message } from "@landrop/protocol";
 import { Bubble, TIME_GAP_MS } from "./bubble";
 import { ChatAvatar, type ChatKind } from "./chat-list";
@@ -230,10 +230,24 @@ export function ChatView({
     : [];
   const at = search ? Math.min(search.at, matches.length - 1) : -1;
   const currentMatch = at >= 0 ? matches[at] : undefined;
-  // Each match shown is brought to the middle of the chat.
-  useEffect(() => {
-    if (currentMatch) document.getElementById(`message-${currentMatch}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [currentMatch]);
+
+  // Only the newest messages are drawn, and older ones a page at a time as the user scrolls up: a long chat
+  // full of photos would otherwise keep every one of them in memory. Until older ones are asked for, the
+  // newest page follows new messages, so a chat left open doesn't grow without end.
+  const [paging, setPaging] = useState<{ chatId: string; fromId: string }>();
+  const anchored = paging?.chatId === chat.id ? messages.findIndex((m) => m.id === paging.fromId) : -1;
+  const first = anchored >= 0 ? anchored : Math.max(0, messages.length - PAGE);
+  /** Draws messages from `index` on, so older ones can be scrolled to. */
+  const showFrom = (index: number) => {
+    const from = messages[Math.max(0, index)];
+    if (from) setPaging({ chatId: chat.id, fromId: from.id });
+  };
+  const topRef = useRef<HTMLDivElement>(null);
+  /** The message at the top before older ones were added above it, and where it was, to keep it there. */
+  const keepPlace = useRef<{ id: string; top: number }>(undefined);
+  /** A message asked for before it was drawn: shown once it is. */
+  const pendingJump = useRef<{ id: string; smooth: boolean }>(undefined);
+
   /** Searches for what's typed, starting on the newest match as WhatsApp does; older ones are up. */
   const runSearch = () => {
     if (!search) return;
@@ -272,10 +286,79 @@ export function ChatView({
     };
   }, []);
 
+  // Rows only redraw when their own message changes, so their handlers are read at call time, never stale.
+  const handlers = useRef<RowActions>(undefined!);
+  const loadOlder = useRef<() => void>(undefined);
+  useLayoutEffect(() => {
+    handlers.current = { onOpenMedia, onOpenFolder, onOpenFile, onShareAgain, onReply, onLongPress, onOpenSender, onToggle: (m) => selection?.onToggle(m), showMessage };
+    loadOlder.current = () => {
+      const top = messages[first];
+      const el = top && document.getElementById(`message-${top.id}`);
+      if (el) keepPlace.current = { id: top.id, top: el.getBoundingClientRect().top };
+      showFrom(first - PAGE);
+    };
+  });
+
+  const [rowActions] = useState<RowActions>(() => ({
+    onOpenMedia: (m) => handlers.current.onOpenMedia(m),
+    onOpenFolder: (m) => handlers.current.onOpenFolder(m),
+    onOpenFile: (m) => handlers.current.onOpenFile(m),
+    onShareAgain: (m) => handlers.current.onShareAgain(m),
+    onReply: (m) => handlers.current.onReply(m),
+    onLongPress: (m) => handlers.current.onLongPress(m),
+    onOpenSender: (id) => handlers.current.onOpenSender(id),
+    onToggle: (m) => handlers.current.onToggle(m),
+    showMessage: (id) => handlers.current.showMessage(id),
+  }));
+
+  // Each match shown is brought to the middle of the chat.
+  useEffect(() => {
+    if (!currentMatch) return;
+    const el = document.getElementById(`message-${currentMatch}`);
+    if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    else rowActions.showMessage(currentMatch);
+  }, [currentMatch, rowActions]);
+
+  // Near the top of what's drawn, the next older page is added above.
+  useEffect(() => {
+    if (first === 0) return;
+    const observer = new IntersectionObserver((entries) => entries[0]?.isIntersecting && loadOlder.current?.(), {
+      root: scrollerRef.current,
+      rootMargin: "800px 0px 0px 0px",
+    });
+    observer.observe(topRef.current!);
+    return () => observer.disconnect();
+  }, [first, chat.id]);
+
+  // What was on screen stays put as older messages appear above it (where the browser doesn't already do this).
+  useLayoutEffect(() => {
+    const kept = keepPlace.current;
+    keepPlace.current = undefined;
+    const el = kept && document.getElementById(`message-${kept.id}`);
+    if (el) scrollerRef.current!.scrollTop += el.getBoundingClientRect().top - kept.top;
+  }, [first]);
+
+  // A message asked for before it was drawn is shown once it is.
+  useEffect(() => {
+    const jump = pendingJump.current;
+    if (jump && document.getElementById(`message-${jump.id}`)) {
+      pendingJump.current = undefined;
+      showMessage(jump.id, jump.smooth);
+    }
+  });
+
   /** `smooth: false` jumps straight there: a chat still loading its photos would cut a smooth scroll short. */
   function showMessage(id: string, smooth = true) {
     const el = document.getElementById(`message-${id}`);
-    if (!el) return false;
+    if (!el) {
+      // Older than what's drawn: draw from a little before it, then jump straight there (a long smooth
+      // scroll is cut short while the newly drawn messages settle).
+      const index = messages.findIndex((m) => m.id === id);
+      if (index < 0 || index >= first) return false;
+      pendingJump.current = { id, smooth: false };
+      showFrom(index - 10);
+      return true;
+    }
     // Stay on it: photos loading below mustn't pull the chat back down to the newest message.
     atBottomRef.current = false;
     el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "instant" });
@@ -413,6 +496,8 @@ export function ChatView({
       <div className="wallpaper flex min-h-0 flex-1 flex-col">
         <main ref={scrollerRef} className="flex-1 overflow-y-auto px-3 pb-2 pt-2 md:px-[7%]" aria-live="polite">
           <div ref={contentRef} className="mx-auto flex max-w-4xl flex-col">
+            {first > 0 && <div ref={topRef} aria-hidden className="h-px" />}
+            {first === 0 && (
             <div className="page-in mx-auto mb-3 mt-2 flex w-full max-w-md items-start gap-3 rounded-xl bg-panel/85 p-3 backdrop-blur">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                 <LockIcon />
@@ -430,85 +515,34 @@ export function ChatView({
                 </p>
               </div>
             </div>
-            {messages.map((m, i) => {
+            )}
+            {messages.slice(first).map((m, j) => {
+              const i = first + j;
               const prev = messages[i - 1];
               const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString();
-              const startsRun = newDay || prev.senderId !== m.senderId || m.createdAt - prev.createdAt > TIME_GAP_MS;
               const own = m.senderId === selfId;
               const { download, preview } = urls(m.id);
               return (
-                <div key={m.id} className={`${startsRun ? "mt-4" : "mt-1.5"} ${i >= messages.length - 6 ? "message-in" : ""}`}>
-                  {newDay && (
-                    <p className="mx-auto mb-3 mt-1 w-fit rounded-full bg-panel/85 px-3 py-1 text-center text-[11px] font-medium tracking-wider text-muted uppercase backdrop-blur">
-                      {formatDay(m.createdAt)}
-                    </p>
-                  )}
-                  <div
-                    className={`relative rounded-lg transition-colors ${selection ? "cursor-pointer pl-8" : ""} ${selection?.ids.has(m.id) || currentMatch === m.id ? "bg-accent/15" : ""}`}
-                  >
-                  {selection && (
-                    <>
-                      <span
-                        aria-hidden
-                        className={`absolute left-1.5 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full ${
-                          selection.ids.has(m.id) ? "bg-accent-fill text-white" : "bg-muted/35"
-                        }`}
-                      >
-                        {selection.ids.has(m.id) && <TickIcon />}
-                      </span>
-                      <button
-                        onClick={() => selection.onToggle(m)}
-                        aria-pressed={selection.ids.has(m.id)}
-                        aria-label={`Select message from ${nameOf(m.senderId, m.senderName)}`}
-                        className="absolute inset-0 z-20"
-                      />
-                    </>
-                  )}
-                  <Bubble
-                    message={m}
-                    nameOf={nameOf}
-                    own={own}
-                    showSender={chat.kind !== "private" && !own && startsRun}
-                    progress={progress[m.id]}
-                    pinned={pinned?.id === m.id}
-                    downloadUrl={download}
-                    previewUrl={preview}
-                    localPreview={localPreviews[m.id]}
-                    onOpenMedia={() => onOpenMedia(m)}
-                    onOpenFolder={() => onOpenFolder(m)}
-                    onOpenFile={m.attachment && canOpenFile(m.attachment.name, m.attachment.mimeType) ? () => onOpenFile(m) : undefined}
-                    onShareAgain={own && m.attachment?.status === "offline" && !m.attachment.folder ? () => onShareAgain(m) : undefined}
-                    onReply={() => onReply(m)}
-                    onLongPress={() => {
-                      // iOS may already have started selecting under the finger; clear it before the menu opens.
-                      window.getSelection()?.removeAllRanges();
-                      onLongPress(m);
-                    }}
-                    onQuoteTap={showMessage}
-                    receipt={own ? receiptOf(m) : undefined}
-                    // Like WhatsApp: the sender's picture beside the first message of their run, the rest lined up under it.
-                    avatar={
-                      own ? undefined : startsRun ? (
-                        // In a group it opens a private chat with them; in a private chat you're already there.
-                        chat.kind !== "private" && m.senderId ? (
-                          <button
-                            onClick={() => onOpenSender(m.senderId!)}
-                            aria-label={`Message ${nameOf(m.senderId, m.senderName)}`}
-                            title={`Message ${nameOf(m.senderId, m.senderName)}`}
-                            className="block shrink-0 rounded-full transition-opacity hover:opacity-80"
-                          >
-                            <Avatar name={nameOf(m.senderId, m.senderName)} seed={m.senderId} />
-                          </button>
-                        ) : (
-                          <Avatar name={nameOf(m.senderId, m.senderName)} seed={m.senderId ?? m.senderName} />
-                        )
-                      ) : (
-                        <span className="block size-8 shrink-0" />
-                      )
-                    }
-                  />
-                  </div>
-                </div>
+                <MessageRow
+                  key={m.id}
+                  message={m}
+                  newDay={newDay}
+                  startsRun={newDay || prev.senderId !== m.senderId || m.createdAt - prev.createdAt > TIME_GAP_MS}
+                  recent={i >= messages.length - 6}
+                  own={own}
+                  groupLike={chat.kind !== "private"}
+                  selecting={!!selection}
+                  selected={!!selection?.ids.has(m.id)}
+                  highlighted={currentMatch === m.id}
+                  nameOf={nameOf}
+                  progress={progress[m.id]}
+                  pinned={pinned?.id === m.id}
+                  downloadUrl={download}
+                  previewUrl={preview}
+                  localPreview={localPreviews[m.id]}
+                  receipt={own ? receiptOf(m) : undefined}
+                  actions={rowActions}
+                />
               );
             })}
             <div ref={bottomRef} />
@@ -876,3 +910,136 @@ function AttachMenu({
     </>
   );
 }
+
+/** How many messages are drawn at first, and how many more each time the user scrolls near the top. */
+const PAGE = 60;
+
+interface RowActions {
+  onOpenMedia: (message: Message) => void;
+  onOpenFolder: (message: Message) => void;
+  onOpenFile: (message: Message) => void;
+  onShareAgain: (message: Message) => void;
+  onReply: (message: Message) => void;
+  onLongPress: (message: Message) => void;
+  onOpenSender: (deviceId: string) => void;
+  onToggle: (message: Message) => void;
+  showMessage: (id: string) => boolean;
+}
+
+/**
+ * One message in the chat. Memoized: someone typing, or any other change elsewhere, doesn't redraw the
+ * hundreds of messages already shown, only the ones whose own props changed.
+ */
+const MessageRow = memo(function MessageRow({
+  message: m,
+  newDay,
+  startsRun,
+  recent,
+  own,
+  groupLike,
+  selecting,
+  selected,
+  highlighted,
+  nameOf,
+  progress,
+  pinned,
+  downloadUrl,
+  previewUrl,
+  localPreview,
+  receipt,
+  actions,
+}: {
+  message: Message;
+  newDay: boolean;
+  startsRun: boolean;
+  /** One of the last few: it animates in. */
+  recent: boolean;
+  own: boolean;
+  /** A group or the shared chat: senders are named, and their pictures open a private chat. */
+  groupLike: boolean;
+  selecting: boolean;
+  selected: boolean;
+  /** The current search match. */
+  highlighted: boolean;
+  nameOf: (id: string | undefined, fallback: string) => string;
+  progress?: Progress;
+  pinned: boolean;
+  downloadUrl: string;
+  previewUrl: string;
+  localPreview?: string;
+  receipt?: Receipt;
+  actions: RowActions;
+}) {
+  return (
+    <div className={`${startsRun ? "mt-4" : "mt-1.5"} ${recent ? "message-in" : ""}`}>
+      {newDay && (
+        <p className="mx-auto mb-3 mt-1 w-fit rounded-full bg-panel/85 px-3 py-1 text-center text-[11px] font-medium tracking-wider text-muted uppercase backdrop-blur">
+          {formatDay(m.createdAt)}
+        </p>
+      )}
+      <div className={`relative rounded-lg transition-colors ${selecting ? "cursor-pointer pl-8" : ""} ${selected || highlighted ? "bg-accent/15" : ""}`}>
+        {selecting && (
+          <>
+            <span
+              aria-hidden
+              className={`absolute left-1.5 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full ${
+                selected ? "bg-accent-fill text-white" : "bg-muted/35"
+              }`}
+            >
+              {selected && <TickIcon />}
+            </span>
+            <button
+              onClick={() => actions.onToggle(m)}
+              aria-pressed={selected}
+              aria-label={`Select message from ${nameOf(m.senderId, m.senderName)}`}
+              className="absolute inset-0 z-20"
+            />
+          </>
+        )}
+        <Bubble
+          message={m}
+          nameOf={nameOf}
+          own={own}
+          showSender={groupLike && !own && startsRun}
+          progress={progress}
+          pinned={pinned}
+          downloadUrl={downloadUrl}
+          previewUrl={previewUrl}
+          localPreview={localPreview}
+          onOpenMedia={() => actions.onOpenMedia(m)}
+          onOpenFolder={() => actions.onOpenFolder(m)}
+          onOpenFile={m.attachment && canOpenFile(m.attachment.name, m.attachment.mimeType) ? () => actions.onOpenFile(m) : undefined}
+          onShareAgain={own && m.attachment?.status === "offline" && !m.attachment.folder ? () => actions.onShareAgain(m) : undefined}
+          onReply={() => actions.onReply(m)}
+          onLongPress={() => {
+            // iOS may already have started selecting under the finger; clear it before the menu opens.
+            window.getSelection()?.removeAllRanges();
+            actions.onLongPress(m);
+          }}
+          onQuoteTap={actions.showMessage}
+          receipt={receipt}
+          // Like WhatsApp: the sender's picture beside the first message of their run, the rest lined up under it.
+          avatar={
+            own ? undefined : startsRun ? (
+              // In a group it opens a private chat with them; in a private chat you're already there.
+              groupLike && m.senderId ? (
+                <button
+                  onClick={() => actions.onOpenSender(m.senderId!)}
+                  aria-label={`Message ${nameOf(m.senderId, m.senderName)}`}
+                  title={`Message ${nameOf(m.senderId, m.senderName)}`}
+                  className="block shrink-0 rounded-full transition-opacity hover:opacity-80"
+                >
+                  <Avatar name={nameOf(m.senderId, m.senderName)} seed={m.senderId} />
+                </button>
+              ) : (
+                <Avatar name={nameOf(m.senderId, m.senderName)} seed={m.senderId ?? m.senderName} />
+              )
+            ) : (
+              <span className="block size-8 shrink-0" />
+            )
+          }
+        />
+      </div>
+    </div>
+  );
+});

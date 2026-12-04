@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { clipboard } from "electron";
+import { clipboard, powerMonitor } from "electron";
 
 /** One thing copied on this computer. Kept on this computer only; nothing here is sent anywhere. */
 export interface Copied {
@@ -101,6 +101,12 @@ export function cleanSettings(change: unknown, current: ClipboardSettings): Clip
 
 /** Electron can't tell when the clipboard changes, so it's read this often. Reading text is cheap. */
 const POLL_MS = 1000;
+/**
+ * Copying takes a key press or a click, so with no input for this long nothing new was copied here and the
+ * clipboard isn't read: a computer left on all day does no work for it. Something copied without input (from
+ * an iPhone, by a script) is recorded once the user is back.
+ */
+const IDLE_SECONDS = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Kept by days, a busy month of copying could grow without end; this quiet cap keeps the file and list fast. */
 const MAX_ENTRIES = 5000;
@@ -153,7 +159,7 @@ export function clipboardHistory(file: string, initial: ClipboardSettings, onCha
   };
 
   const poll = async () => {
-    if (reading) return;
+    if (reading || powerMonitor.getSystemIdleTime() >= IDLE_SECONDS) return;
     reading = true;
     try {
       const text = await clipboard.readText().catch(() => "");

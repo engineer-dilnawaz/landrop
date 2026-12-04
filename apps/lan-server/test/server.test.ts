@@ -2673,3 +2673,30 @@ describe("when the history folder gets in the way", () => {
     }
   });
 });
+
+describe("browser caching of shared files", () => {
+  it("tells this computer's own window not to keep a copy, since the file is already on its disk, while phones keep theirs", async () => {
+    // A second copy in the chat window's cache doubled the disk a photo used on the host Mac.
+    let fromHost = false;
+    await app.close();
+    app = await buildApp({ dataDir, isHost: () => fromHost });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+
+    const phone = await join_("Phone");
+    const data = randomBytes(500);
+    const photo = await attach(phone, data, "photo.jpg", "image/jpeg");
+    await upload(phone, photo.id, data);
+    await api(phone, "POST", routes.attachmentChecksum(photo.id), { sha256: sha256(data) });
+    const preview = () => fetch(base + routes.attachmentPreview(photo.id) + `?token=${phone.token}`);
+
+    // Phones keep it for a while, so scrolling back doesn't fetch it over the Wi-Fi again.
+    expect((await preview()).headers.get("cache-control")).toBe("private, max-age=3600");
+    expect((await download(phone, photo.id)).headers.get("cache-control")).toBeNull();
+
+    fromHost = true;
+    expect((await preview()).headers.get("cache-control")).toBe("no-store");
+    expect((await download(phone, photo.id)).headers.get("cache-control")).toBe("no-store");
+    phone.socket.close();
+  });
+});

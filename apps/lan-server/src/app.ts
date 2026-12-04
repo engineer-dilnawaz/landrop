@@ -250,6 +250,12 @@ export async function buildApp({
     return session;
   };
 
+  /**
+   * Phones and other computers keep shared files for an hour, so scrolling back doesn't fetch them over the
+   * Wi-Fi again. This computer already has them on disk: a browser copy would only fill it twice.
+   */
+  const cacheFor = (request: FastifyRequest) => (isHost(request.socket.remoteAddress) ? "no-store" : "private, max-age=3600");
+
   const parse = <S extends z.ZodType>(schema: S, data: unknown): z.infer<S> => {
     const result = schema.safeParse(data);
     if (!result.success) throw new HttpError(400, result.error.issues[0]?.message ?? "Invalid request");
@@ -1063,6 +1069,8 @@ export async function buildApp({
     reply
       .header("content-type", "application/octet-stream")
       .header("content-disposition", contentDisposition(attachment.name));
+    // This computer has the file on disk already: don't let its browser keep a second copy.
+    if (isHost(request.socket.remoteAddress)) reply.header("cache-control", "no-store");
     if (attachment.folder) return sendFolderZip(reply, request.params.id, attachment);
     return sendFile(request, reply, request.params.id, attachment);
   });
@@ -1077,7 +1085,7 @@ export async function buildApp({
       .header("content-type", attachment.mimeType.toLowerCase())
       .header("content-disposition", contentDisposition(attachment.name).replace(/^attachment/, "inline"))
       .header("content-security-policy", "default-src 'none'; sandbox")
-      .header("cache-control", "private, max-age=3600");
+      .header("cache-control", cacheFor(request));
     return sendFile(request, reply, request.params.id, attachment);
   });
 
@@ -1160,7 +1168,7 @@ export async function buildApp({
         .header("content-type", mimeType)
         .header("content-disposition", contentDisposition(name).replace(/^attachment/, "inline"))
         .header("content-security-policy", "default-src 'none'; sandbox")
-        .header("cache-control", "private, max-age=3600");
+        .header("cache-control", cacheFor(request));
     } else {
       reply.header("content-type", "application/octet-stream").header("content-disposition", contentDisposition(name));
     }

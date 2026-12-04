@@ -8,7 +8,7 @@ import { joinUrls, type StorageProblem } from "@landrop/lan-server/app";
 import { startHost } from "@landrop/lan-server/host";
 import { isAllowedOrigin } from "@landrop/lan-server/origin";
 import { DEFAULT_LAN_PORT, routes } from "@landrop/protocol";
-import { BrowserWindow, WebContentsView, Menu, Notification, Tray, app, nativeImage, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell, ShareMenu, type MenuItemConstructorOptions } from "electron";
+import { BrowserWindow, WebContentsView, Menu, Notification, Tray, app, nativeImage, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, session, shell, ShareMenu, type MenuItemConstructorOptions } from "electron";
 import QRCode from "qrcode";
 import { DEFAULT_CLIPBOARD_SETTINGS, cleanSettings, clipboardHistory, type ClipboardSettings } from "./clipboard-history";
 import { describeMessage, isNewer, releaseFrom, type Release } from "./notices";
@@ -140,6 +140,10 @@ async function start() {
     // First run: defaults.
   }
   if (await installPendingUpdate()) return;
+  // Shared files used to be cached by the chat window too, a second copy of what the host keeps; the host now
+  // says not to, so this drops what earlier versions left behind. Nothing else is worth keeping: LANDrop's own
+  // pages load from this computer.
+  void session.defaultSession.clearCache();
 
   let server: Awaited<ReturnType<typeof startHost>>;
   try {

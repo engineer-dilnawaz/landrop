@@ -209,6 +209,12 @@ interface Upload {
 
 const PROGRESS_INTERVAL_MS = 250;
 const STREAM_CHUNK_BYTES = 1024 * 1024;
+/**
+ * How far ahead a file being downloaded is read. Each download in progress holds about this much (plus what the
+ * network is still sending), so several phones loading many photos at once don't pile up hundreds of MB on the
+ * host; the Wi-Fi is far slower than reading the disk in steps this size.
+ */
+const READ_CHUNK_BYTES = 64 * 1024;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS devices (
@@ -885,7 +891,7 @@ export class ChatStore {
 
   /** Streams the stored file, or the inclusive byte range [start, end] of it. */
   openFile(id: string, range?: { start: number; end: number }) {
-    return createReadStream(this.filePath(id), { highWaterMark: STREAM_CHUNK_BYTES, ...range });
+    return createReadStream(this.filePath(id), { highWaterMark: READ_CHUNK_BYTES, ...range });
   }
 
   /** A file that can't arrive after all: it shows as failed. */

@@ -1,7 +1,7 @@
 "use client";
 
 import { createSHA256 } from "hash-wasm";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   DEFAULT_LAN_PORT,
   GROUP_CHAT_ID,
@@ -1122,7 +1122,9 @@ export default function LanDrop() {
   }
 
   /** A device's current name; the name stored on the message is only a fallback for devices not in the directory. */
-  const nameOf = (id: string | undefined, fallback: string) => (id && state.devices[id]?.name) || fallback;
+  // Stable while names don't change, so messages in the open chat aren't redrawn when someone types.
+  const devices = state.devices;
+  const nameOf = useCallback((id: string | undefined, fallback: string) => (id && devices[id]?.name) || fallback, [devices]);
   const isOnline = (id: string) => state.online.some((d) => d.id === id);
   /**
    * A device's profile photo, or for a private chat the other person's. A phone or computer shows the
