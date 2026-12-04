@@ -1065,3 +1065,9 @@ body {
     animation: none;
   }
 }
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}

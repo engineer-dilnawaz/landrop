@@ -32,15 +32,22 @@ describe("grouping photos and videos into albums", () => {
     expect(kinds(groupAlbums([p("a", 0), p("a", 1), p("b", 2), p("b", 3)]))).toEqual([["album", 2], ["album", 2]]);
   });
 
-  // Documents, voice notes and folders keep their own bubbles: only photos and videos look right as tiles.
-  it("ends an album at a text, a file or a folder", () => {
-    // From someone else, so it's a message of its own rather than a caption.
+  // A PDF sent with photos sits in their grid as a card; voice notes and folders keep their own bubbles.
+  it("puts files in with the photos, and ends an album at a text, a voice note or a folder", () => {
     const text = message("b", 2, { text: "look" });
-    const pdf = message("a", 5, { attachment: file("a.pdf", "application/pdf") });
-    const folder = message("a", 8, { attachment: file("Trip.zip", "application/zip", 1000, { folder: { files: 3 } }) });
-    expect(kinds(groupAlbums([p("a", 0), p("a", 1), text, p("a", 3), p("a", 4), pdf, p("a", 6), folder, p("a", 9), p("a", 10)]))).toEqual([
-      ["album", 2], ["message"], ["album", 2], ["message"], ["message"], ["message"], ["album", 2],
+    const pdf = message("a", 4, { attachment: file("a.pdf", "application/pdf") });
+    const voice = message("a", 6, { attachment: file("voice.webm", "audio/webm") });
+    const folder = message("a", 9, { attachment: file("Trip.zip", "application/zip", 1000, { folder: { files: 3 } }) });
+    expect(kinds(groupAlbums([p("a", 0), p("a", 1), text, p("a", 3), pdf, p("a", 5), voice, p("a", 7), p("a", 8), folder]))).toEqual([
+      ["album", 2], ["message"], ["album", 3], ["message"], ["album", 2], ["message"],
     ]);
+  });
+
+  // Files on their own stay files: their bubbles show the name, size and a way to open them.
+  it("leaves files with no photo or video among them as their own bubbles", () => {
+    const pdf = (at: number) => message("a", at, { attachment: file("a.pdf", "application/pdf") });
+    expect(kinds(groupAlbums([pdf(0), pdf(1), pdf(2), p("a", 70_000)]))).toEqual([["message"], ["message"], ["message"], ["message"]]);
+    expect(kinds(groupAlbums([pdf(0), pdf(1), p("a", 2)]))).toEqual([["album", 3]]);
   });
 
   // Albums show no captions, so a photo with words keeps its own bubble and nothing goes unseen.

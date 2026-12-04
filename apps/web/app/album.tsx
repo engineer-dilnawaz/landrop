@@ -3,17 +3,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { isAvailable, type Message } from "@landrop/protocol";
-import { LONG_PRESS_MS } from "./bubble";
+import type { TileKind } from "./albums";
+import { LONG_PRESS_MS, extension } from "./bubble";
 import type { Progress } from "./landrop";
 import { StreamInfo } from "./stream-info";
-import { BackIcon, FILLED_BUTTON, GridViewIcon, ListViewIcon, PlayIcon, TEXT_BUTTON, TickIcon, useEscape } from "./ui";
+import { BackIcon, FILLED_BUTTON, formatBytes, GridViewIcon, ImageIcon, ListViewIcon, PlayIcon, TEXT_BUTTON, TickIcon, VideoIcon, useEscape } from "./ui";
 
-/** One photo or video in an album, with what it needs to be drawn. */
+/** One photo, video or file in an album, with what it needs to be drawn. */
 export interface AlbumTileData {
   message: Message;
   /** Its preview: from the host, or from this device while your own uploads. */
   src: string;
-  kind: "image" | "video";
+  kind: TileKind;
   /** Your own, still uploading: how far it has got. */
   progress?: Progress;
   /** Shown from this device while it uploads. */
@@ -22,12 +23,19 @@ export interface AlbumTileData {
   senderName: string;
 }
 
+/**
+ * Photos and videos first, each kind in the order sent, then files: an album leads with its pictures, like
+ * WhatsApp, and a PDF sent first doesn't take their place.
+ */
+export const picturesFirst = (tiles: AlbumTileData[]) => [...tiles.filter((t) => t.kind !== "file"), ...tiles.filter((t) => t.kind === "file")];
+
 /** Tiles drawn in the chat: the rest of a big album shows as "+N" on the last. */
 const SHOWN = 4;
 
 /** Your own items still uploading from this device: how many of how many are sent, and how far the batch has got. */
 export function batchProgress(tiles: AlbumTileData[]): { sent: number; total: number; fraction: number } | undefined {
-  const sending = tiles.filter((t) => t.local && t.message.attachment!.status === "uploading");
+  // Sent from this device: a photo shown from its file here, or anything with upload progress.
+  const sending = tiles.filter((t) => (t.local || t.progress) && t.message.attachment!.status === "uploading");
   if (!sending.length) return undefined;
   const size = sending.reduce((sum, t) => sum + t.message.attachment!.size, 0);
   const done = sending.reduce((sum, t) => sum + Math.min(t.progress?.bytesReceived ?? 0, t.message.attachment!.size), 0);
@@ -39,7 +47,8 @@ export function batchProgress(tiles: AlbumTileData[]): { sent: number; total: nu
  * four or more as a 2×2 grid with "+N" over the fourth. While your batch uploads, one ring on the last tile
  * shows it all. Pressing any tile opens the album at it.
  */
-export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: (id: string) => void }) {
+export function AlbumTiles({ tiles: sent, onOpen }: { tiles: AlbumTileData[]; onOpen: (id: string) => void }) {
+  const tiles = picturesFirst(sent);
   const shown = tiles.slice(0, SHOWN);
   const more = tiles.length - SHOWN;
   const batch = batchProgress(tiles);
@@ -54,8 +63,8 @@ export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: 
             // Three: the first runs down the left, beside the other two.
             className={tiles.length === 3 && i === 0 ? "row-span-2 aspect-[1/2]" : "aspect-square"}
             onOpen={() => onOpen(tile.message.id)}
-            // The first is where the bubble itself is.
-            anchor={i > 0}
+            // The first one sent is where the bubble itself is.
+            anchor={tile !== sent[0]}
             overlay={
               last && batch ? (
                 <BatchRing fraction={batch.fraction} label={more > 0 ? `+${more}` : `${Math.floor(batch.fraction * 100)}%`} />
@@ -67,7 +76,7 @@ export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: 
         );
       })}
       {/* Those not drawn still have a place to scroll to, for search and quotes. */}
-      {tiles.slice(SHOWN).map((t) => (
+      {tiles.slice(SHOWN).filter((t) => t !== sent[0]).map((t) => (
         <span key={t.message.id} id={`message-${t.message.id}`} aria-hidden className="pointer-events-none absolute bottom-0 right-0 size-px" />
       ))}
     </div>
@@ -134,7 +143,21 @@ function Tile({
   const onLoad = () => setSettled({ src: tile.src, failed: false });
   const onError = () => setSettled({ src: tile.src, failed: true });
   // At its own shape it has no height until it arrives: hold a place for it, then let it take its size.
-  const fit = natural ? (loaded ? "block h-auto w-full" : "absolute inset-0 size-full object-cover opacity-0") : "size-full object-cover";
+  // Hidden until it has all arrived, then faded in: a half-loaded photo isn't drawn line by line under the shimmer.
+  const fit = natural
+    ? loaded
+      ? "block h-auto w-full animate-[fade-in_200ms_ease-out] motion-reduce:animate-none"
+      : "absolute inset-0 size-full object-cover opacity-0"
+    : `size-full object-cover transition-opacity duration-200 motion-reduce:transition-none ${loaded ? "" : "opacity-0"}`;
+  if (tile.kind === "file") {
+    return (
+      <div id={anchor ? `message-${tile.message.id}` : undefined} className={`relative min-h-0 overflow-hidden bg-field ${className}`}>
+        <FileTile tile={tile} natural={natural} onOpen={showable ? onOpen : undefined} />
+        {overlay}
+        {a.status === "live" && <StreamInfo name={a.name} own={tile.own} senderName={tile.senderName} look="media" />}
+      </div>
+    );
+  }
   return (
     // In the chat, each tile is where search and quotes scroll to.
     <div id={anchor ? `message-${tile.message.id}` : undefined} className={`relative min-h-0 overflow-hidden bg-black/20 ${className}`}>
@@ -151,7 +174,7 @@ function Tile({
             <>
               {/* A still frame; "#t=0.1" makes iOS Safari show it instead of a blank box. */}
               <video src={`${tile.src}#t=0.1`} muted playsInline preload="metadata" onLoadedData={onLoad} onError={onError} className={`pointer-events-none ${fit}`} />
-              {!overlay && <span className="absolute inset-0 flex items-center justify-center">
+              {!overlay && loaded && <span className="absolute inset-0 flex items-center justify-center">
                 <span className="flex size-10 items-center justify-center rounded-full bg-black/45 pl-0.5 text-white backdrop-blur-sm">
                   <PlayIcon size={22} />
                 </span>
@@ -162,7 +185,12 @@ function Tile({
           {failed ? (
             <span className="absolute inset-0 flex items-center justify-center text-[12px] text-white">Couldn&rsquo;t load</span>
           ) : (
-            !loaded && <span aria-hidden className="shimmer pointer-events-none absolute inset-0" />
+            !loaded && (
+              // Which it is shows in the middle while it comes, so a grid still loading reads at a glance.
+              <span aria-hidden className="shimmer pointer-events-none absolute inset-0 flex items-center justify-center text-black/50 dark:text-white/70">
+                {!overlay && (tile.kind === "video" ? <VideoIcon size={28} /> : <ImageIcon size={28} />)}
+              </span>
+            )
           )}
         </button>
       ) : (
@@ -173,6 +201,32 @@ function Tile({
       {overlay}
       {a.status === "live" && <StreamInfo name={a.name} own={tile.own} senderName={tile.senderName} look="media" />}
     </div>
+  );
+}
+
+/** A PDF or other file in an album: its type, name and size, like its own bubble's card. Pressing it opens it. */
+function FileTile({ tile, natural, onOpen }: { tile: AlbumTileData; natural: boolean; onOpen?: () => void }) {
+  const a = tile.message.attachment!;
+  const status = a.status === "offline" ? "Offline" : a.status === "failed" ? "Didn't finish sending" : a.status === "uploading" ? "Sending…" : formatBytes(a.size);
+  const badge = (
+    <span className="flex h-12 w-10 shrink-0 items-end justify-center rounded-sm bg-[#e5484d] pb-1.5 text-[10px] font-bold uppercase text-white">
+      {extension(a.name)}
+    </span>
+  );
+  const Body = onOpen ? "button" : "div";
+  return (
+    <Body
+      {...(onOpen ? { onClick: onOpen, "aria-label": `Open ${a.name}` } : {})}
+      className={`flex w-full text-foreground ${onOpen ? "cursor-pointer hover:bg-hover" : ""} ${
+        natural ? "items-center gap-3 px-4 py-4 text-left" : "h-full flex-col items-center justify-center gap-1.5 p-2 text-center"
+      }`}
+    >
+      {badge}
+      <span className={`min-w-0 ${natural ? "flex-1" : "w-full"}`}>
+        <span className={`block break-all text-[12.5px] leading-4 ${natural ? "text-[14.5px] leading-5" : "line-clamp-2"}`}>{a.name}</span>
+        <span className="block text-[11.5px] leading-4 text-muted">{status}</span>
+      </span>
+    </Body>
   );
 }
 
@@ -291,7 +345,7 @@ export function AlbumView({
             : "flex flex-col items-center gap-1 px-2 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         }`}
       >
-        {tiles.map((tile) => {
+        {picturesFirst(tiles).map((tile) => {
           const id = tile.message.id;
           const on = !!picked?.has(id);
           return (

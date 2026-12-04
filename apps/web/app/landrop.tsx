@@ -53,7 +53,7 @@ import { FolderBrowser } from "./folder-browser";
 import { MediaViewer, type MediaItem } from "./media-viewer";
 import { AlbumView } from "./album";
 import { SaveSheet } from "./save-sheet";
-import { FileViewer } from "./file-viewer";
+import { FileViewer, canOpenFile } from "./file-viewer";
 import { ChatFiles } from "./chat-files";
 import { MessageInfoSheet } from "./message-info";
 import { receiptOf, recipientsOf, type ReceiptContext, type Reads } from "./receipts";
@@ -65,7 +65,7 @@ import { DEFAULT_LOUNGE_NAME } from "./lounge";
 import { RenameChatSheet } from "./rename-chat";
 import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet, SelectionBar, type SelectionActions } from "./selection";
-import { groupAlbums } from "./albums";
+import { groupAlbums, tileKind } from "./albums";
 import { Settings, SettingsDetail, liveTyping, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
 import { TYPING_SHOWS_MS, typingLabel, useTypingSender, type Typist } from "./typing";
 import { Sidebar } from "./sidebar";
@@ -1791,11 +1791,13 @@ export default function LanDrop() {
         {albumMessages.length > 0 && openAlbum && (
           <AlbumView
             title={albumMessages[0]!.senderId === selfId ? "You" : nameOf(albumMessages[0]!.senderId, albumMessages[0]!.senderName)}
-            subtitle={`${formatDay(albumMessages[0]!.createdAt)} · ${albumMessages.length} ${albumMessages.every((m) => previewKind(m.attachment!) === "image") ? "photos" : "photos and videos"}`}
+            subtitle={`${formatDay(albumMessages[0]!.createdAt)} · ${albumMessages.length} ${
+              albumMessages.every((m) => tileKind(m) === "image") ? "photos" : albumMessages.some((m) => tileKind(m) === "file") ? "items" : "photos and videos"
+            }`}
             tiles={albumMessages.map((m) => ({
               message: m,
               src: localPreviews[m.id] ?? urls(m.id).preview,
-              kind: previewKind(m.attachment!) === "video" ? "video" : "image",
+              kind: tileKind(m)!,
               progress: state.progress[m.id],
               local: !!localPreviews[m.id],
               own: m.senderId === selfId,
@@ -1827,6 +1829,9 @@ export default function LanDrop() {
               })
             }
             onOpenItem={(id) => {
+              const m = albumMessages.find((x) => x.id === id)!;
+              // A PDF or text file opens in its viewer, like its own bubble; any other file is offered for saving.
+              if (tileKind(m) === "file") return canOpenFile(m.attachment!.name, m.attachment!.mimeType) ? setReading(id) : saveMessages([m]);
               setViewingWithin(openAlbum.ids);
               setViewing(id);
             }}

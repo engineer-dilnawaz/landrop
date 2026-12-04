@@ -1,7 +1,7 @@
 "use client";
 
 import { AvatarArt, defaultAvatar } from "./avatars";
-import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickSquare, Trash, Wifi } from "iconsax-react";
+import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickSquare, Trash, Video, Wifi } from "iconsax-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MAX_DEVICE_NAME_LENGTH } from "@landrop/protocol";
@@ -284,6 +284,7 @@ export const PlusIcon = icon(Add, 24);
 export const SendIcon = icon(Send2, 22, "Bold");
 export const FileIcon = icon(DocumentText, 24);
 export const ImageIcon = icon(Gallery, 24);
+export const VideoIcon = icon(Video, 24);
 export const CameraIcon = icon(Camera, 24);
 export const FolderIcon = icon(Folder2, 24);
 export const ChatsIcon = icon(Messages1, 24);

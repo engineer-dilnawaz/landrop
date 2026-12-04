@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type React
 import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message } from "@landrop/protocol";
 import { Bubble, LONG_PRESS_MS, TIME_GAP_MS } from "./bubble";
 import type { AlbumTileData } from "./album";
-import { groupAlbums } from "./albums";
+import { groupAlbums, tileKind } from "./albums";
 import { ChatAvatar, type ChatKind } from "./chat-list";
 import { canOpenFile } from "./file-viewer";
 import { PickedTray } from "./picked-tray";
@@ -1042,7 +1042,7 @@ const AlbumRow = memo(
       (x, i): AlbumTileData => ({
         message: x,
         src: localPreviews[i] ?? previewUrls[i]!,
-        kind: previewKind(x.attachment!) === "video" ? "video" : "image",
+        kind: tileKind(x)!,
         progress: progress[i],
         local: !!localPreviews[i],
         own,

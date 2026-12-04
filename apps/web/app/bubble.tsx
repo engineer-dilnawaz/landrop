@@ -597,7 +597,8 @@ function Meta({
   );
 }
 
-function extension(name: string): string {
+/** A file's type as its card shows it: "pdf", "docx", or "file" when the name doesn't say. */
+export function extension(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot > 0 && name.length - dot <= 5 ? name.slice(dot + 1) : "file";
 }

@@ -1,6 +1,6 @@
 import { previewKind, type Message } from "@landrop/protocol";
 
-/** Photos and videos sent within this long of the previous one join its album. */
+/** Photos, videos and files sent within this long of the previous one join its album. */
 export const ALBUM_GAP_MS = 60_000;
 
 /**
@@ -9,13 +9,23 @@ export const ALBUM_GAP_MS = 60_000;
  */
 export const CAPTION_GAP_MS = 10_000;
 
-/** A photo or video that can sit in an album: not a folder, one the chat can show as a picture, and with no text of its own to lose. */
-export function isAlbumMedia(m: Message): boolean {
+/** How something shows in an album: a photo, a video, or a file's card (a PDF, a document…). */
+export type TileKind = "image" | "video" | "file";
+
+/**
+ * How a message shows as an album tile, or undefined if it keeps its own bubble: folders, voice notes and
+ * audio (played in the chat), and anything with text of its own to lose.
+ */
+export function tileKind(m: Message): TileKind | undefined {
   const a = m.attachment;
-  if (!a || a.folder || m.text) return false;
+  if (!a || a.folder || m.text) return undefined;
   const kind = previewKind(a);
-  return kind === "image" || kind === "video";
+  if (kind === "image" || kind === "video") return kind;
+  return kind === "audio" ? undefined : "file";
 }
+
+export const isAlbumMedia = (m: Message) => tileKind(m) !== undefined;
+const isPicture = (m: Message) => ["image", "video"].includes(tileKind(m) ?? "");
 
 /** One thing drawn in the chat: a message, or an album of consecutive photos and videos. */
 export type ChatItem =
@@ -40,15 +50,16 @@ const isCaption = (last: Message, next: Message) =>
   new Date(last.createdAt).toDateString() === new Date(next.createdAt).toDateString();
 
 /**
- * Groups runs of two or more photos and videos from the same sender, each within a minute of the one
- * before, on the same day; only the first may quote a reply. `index` is where each item starts in `messages`.
+ * Groups runs of two or more photos, videos and files from the same sender, each within a minute of the
+ * one before, on the same day, with at least one photo or video among them; only the first may quote a reply. `index` is where each item starts in `messages`.
  */
 export function groupAlbums(messages: Message[]): ChatItem[] {
   const items: ChatItem[] = [];
   for (let i = 0; i < messages.length; ) {
     let end = i + 1;
     if (isAlbumMedia(messages[i]!)) while (end < messages.length && joins(messages[end - 1]!, messages[end]!)) end++;
-    if (end - i > 1) {
+    // Files join photos and videos sent with them; on their own they keep their bubbles.
+    if (end - i > 1 && messages.slice(i, end).some(isPicture)) {
       const last = messages[end - 1]!;
       const next = messages[end];
       const caption = next && isCaption(last, next) ? next : undefined;
@@ -56,7 +67,7 @@ export function groupAlbums(messages: Message[]): ChatItem[] {
       i = caption ? end + 1 : end;
     } else {
       items.push({ kind: "message", message: messages[i]!, index: i });
-      i = end;
+      i++;
     }
   }
   return items;
