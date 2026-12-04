@@ -51,7 +51,7 @@ export function SaveSheet({
     if (picker) void loadDir().then(setDir);
   }, [picker]);
 
-  const { savable, unavailable } = pickSavable(messages);
+  const { savable, unavailable, folders } = pickSavable(messages);
   const total = savable.reduce((sum, m) => sum + m.attachment!.size, 0);
   const media = savable.every((m) => ["image", "video"].includes(previewKind(m.attachment!) ?? ""));
   const folder = folderNameFor(savable.length ? savable : messages, nameOf);
@@ -135,6 +135,11 @@ export function SaveSheet({
           </div>
         ) : (
           <p className="text-[13px] text-muted">Saved to {onIPhone() ? "Files" : "Downloads"}.</p>
+        )}
+        {folders > 0 && (
+          <p className="-mt-2 text-[13px] text-muted">
+            {folders === 1 ? "A shared folder is" : `${folders} shared folders are`} left out: save {folders === 1 ? "it" : "them"} from {folders === 1 ? "its" : "their"} own message.
+          </p>
         )}
         {tooBig && <p className="text-[13px] text-danger">Pick {MAX_ZIP_ITEMS} or fewer to zip them.</p>}
         {error && <p className="text-[13px] text-danger">{error}</p>}

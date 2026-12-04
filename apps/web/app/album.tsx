@@ -33,7 +33,7 @@ export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: 
   const shown = tiles.slice(0, SHOWN);
   const more = tiles.length - SHOWN;
   return (
-    <div className="grid w-[min(330px,70vw)] grid-cols-2 gap-[2px] overflow-hidden rounded-(--media-radius)">
+    <div className="relative grid w-[min(330px,70vw)] grid-cols-2 gap-[2px] overflow-hidden rounded-(--media-radius)">
       {shown.map((tile, i) => (
         <Tile
           key={tile.message.id}
@@ -48,7 +48,7 @@ export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: 
       ))}
       {/* Those not drawn still have a place to scroll to, for search and quotes. */}
       {tiles.slice(SHOWN).map((t) => (
-        <span key={t.message.id} id={`message-${t.message.id}`} aria-hidden className="hidden" />
+        <span key={t.message.id} id={`message-${t.message.id}`} aria-hidden className="pointer-events-none absolute bottom-0 right-0 size-px" />
       ))}
     </div>
   );
@@ -179,7 +179,8 @@ export function AlbumView({
             <button onClick={() => setPicked(new Set())} className={TEXT_BUTTON}>
               Select
             </button>
-            <button onClick={() => onSave(savable)} disabled={!savable.length} className={FILLED_BUTTON}>
+            {/* Every item goes to the popup, so it can say which aren't available yet. */}
+            <button onClick={() => onSave(tiles.map((t) => t.message))} disabled={!savable.length} className={FILLED_BUTTON}>
               Download all
             </button>
           </>

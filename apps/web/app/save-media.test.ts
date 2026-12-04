@@ -35,10 +35,23 @@ describe("saving several files", () => {
     expect(pickSavable([ready, withFile("uploading"), withFile("offline"), withFile("failed"), live, message("sam", day1, { text: "hi" })])).toEqual({
       savable: [ready, live],
       unavailable: 3,
+      folders: 0,
     });
   });
 
-  it("refuses a zip bigger than the server takes", () => {
+  // A folder is saved from its own bubble; saved here it would come out as one unusable file.
+  it("leaves out shared folders and counts them apart", () => {
+    const ready = withFile("ready");
+    const folder = message("sam", day1, { attachment: { name: "Trip.zip", size: 10, mimeType: "application/zip", status: "ready", folder: { files: 3 } } });
+    expect(pickSavable([ready, folder])).toEqual({ savable: [ready], unavailable: 0, folders: 1 });
+  });
+
+  // A device named "Sam/Work" mustn't make the folder name a path the disk refuses.
+  it("keeps a sender's name from turning the folder name into a path", () => {
+    expect(folderNameFor([message("sam", day1)], () => "Sam/Work: \\home")).toBe("Sam_Work_ _home · 4 Dec 2026");
+  });
+
+    it("refuses a zip bigger than the server takes", () => {
     expect(zipTooBig(MAX_ZIP_ITEMS)).toBe(false);
     expect(zipTooBig(MAX_ZIP_ITEMS + 1)).toBe(true);
   });

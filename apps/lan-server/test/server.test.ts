@@ -904,6 +904,15 @@ describe("shared folders", () => {
     expect((await announce(alice, { name: "Trip", size: tooBig, live: true, folder: one(tooBig) })).status).toBe(201);
   });
 
+  // Why: a folder's bytes are its files back to back; zipped as one entry they'd be one unusable blob.
+  it("won't put a shared folder in a zip of chosen files", async () => {
+    const alice = await join_("Alice");
+    const sent = await share(alice);
+    const res = await fetch(`${base}${routes.zip}?ids=${sent.id}&token=${alice.token}`);
+    expect(res.status).toBe(415);
+    alice.socket.close();
+  });
+
   it("refuses a folder whose list could escape it when unzipped, or doesn't match its bytes", async () => {
     const alice = await join_("Alice");
     const send = (list: FolderFile[], size = list.reduce((sum, f) => sum + f.size, 0)) =>

@@ -1082,6 +1082,8 @@ export async function buildApp({
     if (!ids.length || ids.length > MAX_ZIP_ITEMS) throw new HttpError(400, `Choose 1 to ${MAX_ZIP_ITEMS} files`);
     // Every file must be readable now: one left out silently would make a zip that looks complete but isn't.
     const chosen = ids.map((id) => ({ id, attachment: store.availableAttachment(id, device.id) }));
+    // A folder's bytes are its files back to back: as one entry they'd be one unusable file. Folders are saved from their own bubble.
+    if (chosen.some(({ attachment }) => attachment.folder)) throw new HttpError(415, "Folders are saved from their own message");
     const folder = zipName(request.query.name ?? "");
     const taken = new Set<string>();
     const files = chosen.map(({ attachment }) => {
