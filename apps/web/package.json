@@ -7,7 +7,8 @@
     "build": "next build",
     "postbuild": "node scripts/gzip-out.mjs",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@landrop/protocol": "*",

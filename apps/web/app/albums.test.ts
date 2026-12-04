@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import type { Message } from "@landrop/protocol";
+import { groupAlbums, type ChatItem } from "./albums";
+
+const DAY = new Date(2026, 11, 4, 12).getTime();
+let n = 0;
+function message(sender: string, at: number, extra: Partial<Message> = {}): Message {
+  return { id: `m${n++}`, chatId: "c", senderId: sender, senderName: sender, createdAt: DAY + at, ...extra };
+}
+const file = (name: string, mimeType: string, size = 1000, extra = {}) => ({ name, size, mimeType, status: "ready" as const, ...extra });
+const p = (sender: string, at: number, extra: Partial<Message> = {}) => message(sender, at, { attachment: file("a.jpg", "image/jpeg"), ...extra });
+const v = (sender: string, at: number) => message(sender, at, { attachment: file("a.mp4", "video/mp4") });
+const reply: Partial<Message> = { replyTo: { id: "x", senderId: "b", senderName: "b", preview: "hi" } };
+
+/** Each item as [kind] or ["album", count]: what someone scrolling the chat would see. */
+const kinds = (items: ChatItem[]) => items.map((i) => (i.kind === "album" ? ["album", i.messages.length] : ["message"]));
+
+describe("grouping photos and videos into albums", () => {
+  it("groups photos and videos sent one after another by the same person", () => {
+    expect(kinds(groupAlbums([p("a", 0), v("a", 5_000), p("a", 9_000)]))).toEqual([["album", 3]]);
+  });
+
+  it("leaves a single photo as its own bubble", () => {
+    expect(kinds(groupAlbums([p("a", 0)]))).toEqual([["message"]]);
+  });
+
+  it("starts a new album after more than 60 seconds", () => {
+    expect(kinds(groupAlbums([p("a", 0), p("a", 60_001), p("a", 61_000)]))).toEqual([["message"], ["album", 2]]);
+  });
+
+  it("doesn't mix senders", () => {
+    expect(kinds(groupAlbums([p("a", 0), p("a", 1), p("b", 2), p("b", 3)]))).toEqual([["album", 2], ["album", 2]]);
+  });
+
+  // Documents, voice notes and folders keep their own bubbles: only photos and videos look right as tiles.
+  it("ends an album at a text, a file or a folder", () => {
+    const text = message("a", 2, { text: "look" });
+    const pdf = message("a", 5, { attachment: file("a.pdf", "application/pdf") });
+    const folder = message("a", 8, { attachment: file("Trip.zip", "application/zip", 1000, { folder: { files: 3 } }) });
+    expect(kinds(groupAlbums([p("a", 0), p("a", 1), text, p("a", 3), p("a", 4), pdf, p("a", 6), folder, p("a", 9), p("a", 10)]))).toEqual([
+      ["album", 2], ["message"], ["album", 2], ["message"], ["message"], ["message"], ["album", 2],
+    ]);
+  });
+
+  it("lets only the first carry a reply quote", () => {
+    expect(kinds(groupAlbums([p("a", 0, reply), p("a", 1)]))).toEqual([["album", 2]]);
+    expect(kinds(groupAlbums([p("a", 0), p("a", 1), p("a", 2, reply), p("a", 3)]))).toEqual([["album", 2], ["album", 2]]);
+  });
+
+  it("ends an album at a new day", () => {
+    const late = new Date(2026, 11, 4, 23, 59, 30).getTime() - DAY;
+    const early = new Date(2026, 11, 5, 0, 0, 10).getTime() - DAY;
+    expect(kinds(groupAlbums([p("a", late), p("a", early)]))).toEqual([["message"], ["message"]]);
+  });
+
+  it("groups what is drawn when an album is cut by the page edge, and says where each item starts", () => {
+    const list = [p("a", 0), p("a", 1), p("a", 2)];
+    const items = groupAlbums(list.slice(1));
+    expect(kinds(items)).toEqual([["album", 2]]);
+    expect(groupAlbums([message("a", 0, { text: "hi" }), ...list]).map((i) => i.index)).toEqual([0, 1]);
+  });
+});
