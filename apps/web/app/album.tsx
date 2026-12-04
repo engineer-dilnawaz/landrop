@@ -1,9 +1,12 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { isAvailable, type Message } from "@landrop/protocol";
+import { LONG_PRESS_MS } from "./bubble";
 import type { Progress } from "./landrop";
 import { StreamInfo } from "./stream-info";
-import { PlayIcon } from "./ui";
+import { BackIcon, CloseIcon, FILLED_BUTTON, PlayIcon, TEXT_BUTTON, TickIcon, useEscape } from "./ui";
 
 /** One photo or video in an album, with what it needs to be drawn. */
 export interface AlbumTileData {
@@ -39,6 +42,8 @@ export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: 
           className={tiles.length === 3 && i === 0 ? "row-span-2 aspect-[1/2]" : "aspect-square"}
           more={i === SHOWN - 1 && more > 0 ? more : 0}
           onOpen={() => onOpen(tile.message.id)}
+          // The first is where the bubble itself is.
+          anchor={i > 0}
         />
       ))}
       {/* Those not drawn still have a place to scroll to, for search and quotes. */}
@@ -49,11 +54,12 @@ export function AlbumTiles({ tiles, onOpen }: { tiles: AlbumTileData[]; onOpen: 
   );
 }
 
-function Tile({ tile, className, more, onOpen }: { tile: AlbumTileData; className: string; more: number; onOpen: () => void }) {
+function Tile({ tile, className, more, onOpen, anchor = false }: { tile: AlbumTileData; className: string; more: number; onOpen: () => void; anchor?: boolean }) {
   const a = tile.message.attachment!;
   const showable = isAvailable(a) || tile.local;
   return (
-    <div id={`message-${tile.message.id}`} className={`relative min-h-0 overflow-hidden bg-black/20 ${className}`}>
+    // In the chat, each tile is where search and quotes scroll to.
+    <div id={anchor ? `message-${tile.message.id}` : undefined} className={`relative min-h-0 overflow-hidden bg-black/20 ${className}`}>
       {showable ? (
         <button onClick={onOpen} aria-label={`Open ${a.name}`} className="block size-full cursor-zoom-in">
           {tile.kind === "image" ? (
@@ -99,5 +105,141 @@ function TileProgress({ size, progress }: { size: number; progress?: Progress })
     >
       <span className="block h-full bg-white transition-[width] duration-300" style={{ width: `${percent}%` }} />
     </span>
+  );
+}
+
+/**
+ * An album full screen: every item in a grid. Tapping one opens it in the photo viewer; holding one gives
+ * its own menu. Select picks some to download; Download all saves the lot.
+ */
+export function AlbumView({
+  title,
+  subtitle,
+  tiles,
+  startId,
+  onOpenItem,
+  onItemMenu,
+  onSave,
+  onClose,
+}: {
+  title: string;
+  subtitle: string;
+  tiles: AlbumTileData[];
+  /** Scrolled into view on opening: the tile pressed in the chat. */
+  startId: string;
+  onOpenItem: (id: string) => void;
+  onItemMenu: (message: Message) => void;
+  onSave: (messages: Message[]) => void;
+  onClose: () => void;
+}) {
+  const [picked, setPicked] = useState<ReadonlySet<string>>();
+  const grid = useRef<HTMLUListElement>(null);
+  const press = useRef<{ timer: ReturnType<typeof setTimeout>; held: boolean }>(undefined);
+  // Escape leaves picking first, then the album.
+  useEscape(() => (picked ? setPicked(undefined) : onClose()));
+  useEffect(() => {
+    grid.current?.querySelector(`[data-id="${CSS.escape(startId)}"]`)?.scrollIntoView({ block: "center" });
+  }, [startId]);
+
+  const savable = tiles.filter((t) => isAvailable(t.message.attachment!)).map((t) => t.message);
+  const toggle = (id: string) =>
+    setPicked((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  const allPicked = !!picked && picked.size === tiles.length;
+  const chosen = tiles.filter((t) => picked?.has(t.message.id)).map((t) => t.message);
+
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label={`Album: ${title}`} className="fixed inset-0 z-50 flex flex-col bg-panel text-foreground">
+      <header className="flex items-center gap-1 bg-bar px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-6 md:pb-3 md:pt-3">
+        {picked ? (
+          <>
+            <button onClick={() => setPicked(undefined)} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label="Stop selecting" title="Cancel">
+              <CloseIcon />
+            </button>
+            <p className="min-w-0 flex-1 truncate px-1 text-[17px] font-medium">{picked.size} selected</p>
+            <button onClick={() => setPicked(allPicked ? new Set() : new Set(tiles.map((t) => t.message.id)))} className={TEXT_BUTTON}>
+              {allPicked ? "Select none" : "Select all"}
+            </button>
+            <button onClick={() => onSave(chosen)} disabled={!chosen.some((m) => isAvailable(m.attachment!))} className={FILLED_BUTTON}>
+              Download {picked.size}
+            </button>
+          </>
+        ) : (
+          <>
+            <button onClick={onClose} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label="Back to the chat" title="Back">
+              <BackIcon />
+            </button>
+            <div className="min-w-0 flex-1 px-1">
+              <p className="truncate text-[17px] font-medium">{title}</p>
+              <p className="truncate text-[13px] text-muted">{subtitle}</p>
+            </div>
+            <button onClick={() => setPicked(new Set())} className={TEXT_BUTTON}>
+              Select
+            </button>
+            <button onClick={() => onSave(savable)} disabled={!savable.length} className={FILLED_BUTTON}>
+              Download all
+            </button>
+          </>
+        )}
+      </header>
+      <ul ref={grid} className="grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-0.5 overflow-y-auto p-0.5 pb-[env(safe-area-inset-bottom)] sm:grid-cols-4 md:grid-cols-5">
+        {tiles.map((tile) => {
+          const id = tile.message.id;
+          const on = !!picked?.has(id);
+          return (
+            <li
+              key={id}
+              data-id={id}
+              className="relative aspect-square select-none [-webkit-touch-callout:none]"
+              // Press and hold, or right-click: this item's own menu (reply, forward, pin, info, delete).
+              onPointerDown={() => {
+                const p = { held: false, timer: setTimeout(() => {
+                  p.held = true;
+                  navigator.vibrate?.(10);
+                  onItemMenu(tile.message);
+                }, LONG_PRESS_MS) };
+                press.current = p;
+              }}
+              onPointerUp={() => clearTimeout(press.current?.timer)}
+              onPointerLeave={() => clearTimeout(press.current?.timer)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (!press.current?.held) onItemMenu(tile.message);
+              }}
+              onClickCapture={(e) => {
+                // The end of a long press isn't also a tap.
+                if (press.current?.held) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  press.current = undefined;
+                  return;
+                }
+                if (picked) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  toggle(id);
+                }
+              }}
+            >
+              <div className={`size-full transition-transform ${on ? "scale-[0.88]" : ""}`}>
+                <Tile tile={tile} className="size-full" more={0} onOpen={() => onOpenItem(id)} />
+              </div>
+              {picked && (
+                <span
+                  aria-hidden
+                  className={`pointer-events-none absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full ${on ? "bg-accent-fill text-white" : "bg-black/40 text-transparent"}`}
+                >
+                  <TickIcon />
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>,
+    document.body,
   );
 }

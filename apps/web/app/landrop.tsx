@@ -51,6 +51,7 @@ import {
 } from "./folder";
 import { FolderBrowser } from "./folder-browser";
 import { MediaViewer, type MediaItem } from "./media-viewer";
+import { AlbumView } from "./album";
 import { FileViewer } from "./file-viewer";
 import { ChatFiles } from "./chat-files";
 import { MessageInfoSheet } from "./message-info";
@@ -397,6 +398,10 @@ export default function LanDrop() {
   const chatIdRef = useRef<string | undefined>(undefined);
   /** The message whose press-and-hold menu is open. */
   const [selected, setSelected] = useState<Message>();
+  /** An album open full screen: its items, and the one pressed. */
+  const [openAlbum, setOpenAlbum] = useState<{ ids: string[]; startId: string }>();
+  /** The photo viewer was opened from an album: it moves between that album's items only. */
+  const [viewingWithin, setViewingWithin] = useState<string[]>();
   /** Set with `selected` when the held message is an album: all of its items. */
   const [selectedAlbum, setSelectedAlbum] = useState<Message[]>();
   /** Messages picked for copying, saving, forwarding or removing together, in the chat they were picked in. */
@@ -1325,6 +1330,8 @@ export default function LanDrop() {
   /** Only files the host holds can be copied to another chat; live or still-uploading ones aren't there to copy. */
   const canForwardMessage = (m: Message) => !m.attachment || m.attachment.status === "ready";
   const canSaveMessage = (m: Message) => !!m.attachment && isAvailable(m.attachment);
+  /** The open album's items still in the chat; it closes when they're all removed. */
+  const albumMessages = openAlbum ? chatMessages.filter((m) => openAlbum.ids.includes(m.id)) : [];
 
   function toggleSelected(m: Message) {
     if (!activeChat) return;
@@ -1647,7 +1654,7 @@ export default function LanDrop() {
                 setSelectedAlbum(undefined);
                 setSelected(m);
               }}
-              onOpenAlbum={(_, id) => setViewing(id)}
+              onOpenAlbum={(ms, id) => setOpenAlbum({ ids: ms.map((m) => m.id), startId: id })}
               onLongPressAlbum={(ms) => {
                 setSelectedAlbum(ms);
                 setSelected(ms[0]);
@@ -1745,9 +1752,35 @@ export default function LanDrop() {
             onClose={() => setOpenFolder(undefined)}
           />
         )}
+        {albumMessages.length > 0 && openAlbum && (
+          <AlbumView
+            title={albumMessages[0]!.senderId === selfId ? "You" : nameOf(albumMessages[0]!.senderId, albumMessages[0]!.senderName)}
+            subtitle={`${formatDay(albumMessages[0]!.createdAt)} · ${albumMessages.length} ${albumMessages.every((m) => previewKind(m.attachment!) === "image") ? "photos" : "photos and videos"}`}
+            tiles={albumMessages.map((m) => ({
+              message: m,
+              src: localPreviews[m.id] ?? urls(m.id).preview,
+              kind: previewKind(m.attachment!) === "video" ? "video" : "image",
+              progress: state.progress[m.id],
+              local: !!localPreviews[m.id],
+              own: m.senderId === selfId,
+              senderName: nameOf(m.senderId, m.senderName),
+            }))}
+            startId={openAlbum.startId}
+            onOpenItem={(id) => {
+              setViewingWithin(openAlbum.ids);
+              setViewing(id);
+            }}
+            onItemMenu={(m) => {
+              setSelectedAlbum(undefined);
+              setSelected(m);
+            }}
+            onSave={saveMessages}
+            onClose={() => setOpenAlbum(undefined)}
+          />
+        )}
         {viewing && (
           <MediaViewer
-            items={chatMessages.flatMap((m): MediaItem[] => {
+            items={(viewingWithin ? chatMessages.filter((m) => viewingWithin.includes(m.id)) : chatMessages).flatMap((m): MediaItem[] => {
               // Your own photo or video opens from this device while it uploads.
               const local = localPreviews[m.id];
               const kind = m.attachment && (isAvailable(m.attachment) || local) ? previewKind(m.attachment) : undefined;
@@ -1758,7 +1791,10 @@ export default function LanDrop() {
               return [{ id: m.id, name: m.attachment!.name, kind, src: preview, download, title: `${sender} · ${formatDay(m.createdAt)} at ${formatTime(m.createdAt)}`, live }];
             })}
             startId={viewing}
-            onClose={() => setViewing(undefined)}
+            onClose={() => {
+              setViewing(undefined);
+              setViewingWithin(undefined);
+            }}
           />
         )}
 
@@ -1935,9 +1971,11 @@ export default function LanDrop() {
             saveUrl={urls(selected.id).download}
             // Senders can remove their own messages; the host can moderate the group only (enforced again by the server).
             canRemove={selected.senderId === selfId || (state.isHost && selected.chatId === GROUP_CHAT_ID)}
+            // Reply, Select and Forward go on in the chat: an album open over it closes.
             onReply={() => {
               setReplyTo(selected);
               setSelected(undefined);
+              setOpenAlbum(undefined);
             }}
             pinned={!!activeChat && pinnedId === selected.id}
             onPin={() => {
@@ -1949,12 +1987,14 @@ export default function LanDrop() {
             onSelect={() => {
               if (activeChat) setSelection({ chatId: activeChat.id, ids: [selected.id] });
               setSelected(undefined);
+              setOpenAlbum(undefined);
             }}
             onForward={
               canForwardMessage(selected)
                 ? () => {
                     if (activeChat) setSelection({ chatId: activeChat.id, ids: [selected.id] });
                     setSelected(undefined);
+                    setOpenAlbum(undefined);
                     setForwarding("single");
                   }
                 : undefined
