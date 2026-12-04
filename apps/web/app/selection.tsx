@@ -16,7 +16,7 @@ export interface SelectionActions {
 export interface FilterChip {
   label: string;
   count: number;
-  /** Exactly these are picked now; picking it again lets them go. */
+  /** On: what's picked is this kind (with any other kinds that are on), or everything for All. */
   active: boolean;
   onPick: () => void;
 }

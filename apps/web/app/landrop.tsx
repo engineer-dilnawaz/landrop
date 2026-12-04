@@ -65,7 +65,7 @@ import { DEFAULT_LOUNGE_NAME } from "./lounge";
 import { RenameChatSheet } from "./rename-chat";
 import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet, SelectionBar, type FilterChip, type SelectionActions } from "./selection";
-import { selectFilters } from "./select-filters";
+import { activeFilters, pickWith, selectFilters } from "./select-filters";
 import { groupAlbums, tileKind } from "./albums";
 import { Settings, SettingsDetail, liveTyping, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
 import { TYPING_SHOWS_MS, typingLabel, useTypingSender, type Typist } from "./typing";
@@ -1408,21 +1408,20 @@ export default function LanDrop() {
     ],
   };
   /**
-   * Chips that pick every message of a kind among `ms`, replacing what's picked. Picking the chip that's on lets
-   * them go: in the chat that ends picking, inside an album it leaves none picked.
+   * Chips that pick every message of a kind among `ms`: kinds combine, and with none on, All picks everything.
+   * One is always on while picking.
    */
-  function filterChips(ms: Message[], chosen: Set<string>, keepPicking: boolean): FilterChip[] {
+  function filterChips(ms: Message[], chosen: Set<string>): FilterChip[] {
     const chatId = activeChat?.id;
     if (!chatId) return [];
-    return selectFilters(ms).map((f) => {
-      const active = f.ids.length === chosen.size && f.ids.every((id) => chosen.has(id));
-      return {
-        label: f.label,
-        count: f.ids.length,
-        active,
-        onPick: () => setSelection(active ? (keepPicking ? { chatId, ids: [] } : undefined) : { chatId, ids: f.ids }),
-      };
-    });
+    const filters = selectFilters(ms);
+    const on = activeFilters(filters, chosen);
+    return filters.map((f) => ({
+      label: f.label,
+      count: f.ids.length,
+      active: on.has(f.key),
+      onPick: () => setSelection({ chatId, ids: pickWith(filters, chosen, f.key) }),
+    }));
   }
 
   /** The open album's items still in the chat; it closes when they're all removed. */
@@ -1763,7 +1762,7 @@ export default function LanDrop() {
                 picked.length && !openAlbum
                   ? {
                       ...pickedActions,
-                      filters: filterChips(chatMessages, new Set(picked.map((m) => m.id)), false),
+                      filters: filterChips(chatMessages, new Set(picked.map((m) => m.id))),
                       ids: new Set(picked.map((m) => m.id)),
                       onToggle: toggleSelected,
                       onToggleMany: toggleManySelected,
@@ -1857,7 +1856,7 @@ export default function LanDrop() {
                 <SelectionBar
                   {...pickedActions}
                   count={albumPicked.size}
-                  filters={filterChips(albumMessages, albumPicked, true)}
+                  filters={filterChips(albumMessages, albumPicked)}
                   onCancel={() => setSelection(undefined)}
                 />
               )
