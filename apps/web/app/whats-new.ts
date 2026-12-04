@@ -9,6 +9,17 @@ export interface Feature {
 /** What each release added, newest first. Add an entry here when a release ships something people will notice. */
 export const RELEASES: { version: string; features: Feature[] }[] = [
   {
+    version: "0.2.17",
+    features: [
+      {
+        title: "Albums, and saving many at once",
+        description:
+          "Photos and videos sent together show as one album. Tap it to see them all, pick some, or press Download all. Save them as separate files, in one folder or as a zip, always the originals at full quality. On the computer, choose where they go; LANDrop remembers.",
+        tryIt: "Send a few photos together, then tap the album and press Download all.",
+      },
+    ],
+  },
+  {
     version: "0.2.15",
     features: [
       {
