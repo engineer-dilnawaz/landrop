@@ -91,9 +91,9 @@ fun OnlineAvatar(name: String, seed: String, deviceId: String, online: Boolean, 
 
 /** An 11sp uppercase section label, optionally with a count and a chevron that folds the section. */
 @Composable
-fun Section(text: String, count: Int? = null, open: Boolean? = null, onToggle: (() -> Unit)? = null) {
+fun Section(text: String, count: Int? = null, open: Boolean? = null, top: Dp = 18.dp, onToggle: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().let { if (onToggle != null) it.clickable(onClick = onToggle) else it }.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().let { if (onToggle != null) it.clickable(onClick = onToggle) else it }.padding(start = 20.dp, end = 20.dp, top = top, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.9.sp, color = colors.muted)

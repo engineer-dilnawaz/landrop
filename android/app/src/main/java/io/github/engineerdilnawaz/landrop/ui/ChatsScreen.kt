@@ -136,11 +136,11 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
                     }
                 }
             }
-            if (pinned.isNotEmpty()) item { Section("Pinned") }
+            if (pinned.isNotEmpty()) item { Section("Pinned", top = 0.dp) }
             items(pinned, key = { "p" + it.device.id }) { row ->
                 ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = true, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
             }
-            if (pinned.isNotEmpty() && rest.isNotEmpty()) item { Section("All chats") }
+            if (pinned.isNotEmpty() && rest.isNotEmpty()) item { Section("All chats", top = 12.dp) }
             items(rest, key = { it.device.id }) { row ->
                 ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = false, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
             }
