@@ -1347,7 +1347,8 @@ export default function LanDrop() {
             .filter((d) => d.machine === device.machine && d.avatarAt)
             .sort((a, b) => b.avatarAt! - a.avatarAt!)[0]
         : undefined;
-    return { photo: withPhoto ? `${serverBase()}${routes.deviceAvatar(withPhoto.id)}?token=${state.token}&v=${withPhoto.avatarAt}` : undefined };
+    // Its default face from its own id, as its messages draw it; the private chat's id is the same on both sides.
+    return { art: id, photo: withPhoto ? `${serverBase()}${routes.deviceAvatar(withPhoto.id)}?token=${state.token}&v=${withPhoto.avatarAt}` : undefined };
   };
   const receiptContext: ReceiptContext = { devices: state.devices, isOnline, groups: state.groups, reads: state.reads };
   const infoMessage = infoFor ? state.messages.find((m) => m.id === infoFor.id) : undefined;
