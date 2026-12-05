@@ -1761,10 +1761,13 @@ export default function LanDrop() {
   const [historyLogId, setHistoryLogId] = useState<string>();
   // Requests put off with Later stay waiting, out of sight, until their alert opens them again.
   const [laterPairings, setLaterPairings] = useState<ReadonlySet<string>>(new Set());
-  const incomingPairing = Object.values(state.pairings).find((p) => !p.asker && !laterPairings.has(p.requestId));
+  // One pairing at a time on screen: a request that comes while I'm pairing someone waits for that to finish (it's in
+  // Notifications meanwhile), and requests from two laptops come one after the other.
+  const incomingPairing = pairingWith ? undefined : Object.values(state.pairings).find((p) => !p.asker && !laterPairings.has(p.requestId));
   function reopenPairing(requestId: string) {
     if (!state.pairings[requestId]) return dispatch({ type: "notice", notice: "That request to pair has ended." });
     setLaterPairings((later) => new Set([...later].filter((id) => id !== requestId)));
+    if (pairingWith) dispatch({ type: "notice", notice: `It opens once pairing with ${pairingWith.name} is done` });
   }
 
   async function unpair(device: KnownDevice) {
