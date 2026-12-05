@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { pairChatId, routes, type Message } from "@landrop/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp } from "node:fs/promises";
@@ -159,6 +160,53 @@ describe("talking to a paired laptop", () => {
     } finally {
       await host.close();
     }
+  });
+
+  /** Sends a file the way the web app does: say what it is, upload its bytes, then the checksum. */
+  async function sendFile(from: Laptop, to: Laptop, name: string, bytes: Buffer) {
+    const res = await from.window.api("POST", routes.messages, {
+      chatId: pairChatId(to.id),
+      attachment: { name, size: bytes.length, mimeType: "application/pdf" },
+    });
+    expect(res.status).toBe(201);
+    const message = (await res.json()) as Message;
+    expect(message.attachment?.status).toBe("uploading");
+    const put = await fetch(from.base + routes.attachmentData(message.id), {
+      method: "PUT",
+      headers: { authorization: `Bearer ${from.window.token}`, "content-type": "application/octet-stream" },
+      body: new Uint8Array(bytes),
+    });
+    expect(put.status).toBe(200);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    expect((await from.window.api("POST", routes.attachmentChecksum(message.id), { sha256 })).status).toBe(200);
+    return message;
+  }
+  const download = async (l: Laptop, id: string) => {
+    const res = await fetch(l.base + routes.attachment(id), { headers: { authorization: `Bearer ${l.window.token}` } });
+    return { status: res.status, bytes: Buffer.from(await res.arrayBuffer()) };
+  };
+
+  it("sends a file that arrives whole, checked by its checksum", async () => {
+    const { me, john } = await laptops();
+    const bytes = Buffer.from("a small pdf, really".repeat(1000));
+    const sent = await sendFile(me, john, "notes.pdf", bytes);
+    const ready = await john.window.waitFor("message:updated", (e) => e.message.id === sent.id && e.message.attachment?.status === "ready");
+    expect(ready.message.attachment).toMatchObject({ name: "notes.pdf", size: bytes.length });
+    expect(await download(john, sent.id)).toEqual({ status: 200, bytes });
+    expect(await download(me, sent.id)).toEqual({ status: 200, bytes });
+  });
+
+  it("sends a file while John is away, and he gets it when he's back", async () => {
+    const { bus, me, john } = await laptops();
+    const johnsDir = john.dataDir;
+    await john.close();
+    open.splice(open.indexOf(john), 1);
+    const bytes = Buffer.from("waited for John");
+    const sent = await sendFile(me, john, "later.pdf", bytes);
+    const back = await laptop(bus, "John's MacBook", johnsDir);
+    open.push(back);
+    await until(() => back.contacts.message(sent.id)?.attachment?.status === "ready");
+    expect(await download(back, sent.id)).toEqual({ status: 200, bytes });
   });
 
   it("keeps paired chats from guests' phones", async () => {

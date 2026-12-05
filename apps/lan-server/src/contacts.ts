@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChatRead, Message, PairedSettings, PeerEvent } from "@landrop/protocol";
 import { StoreDatabase, type StorageProblem } from "./chat.js";
@@ -49,6 +50,8 @@ export class ContactsStore {
   private constructor(
     private readonly db: StoreDatabase,
     private readonly self: Identity,
+    /** Where paired chats' files are kept, one per message id. */
+    readonly filesDir: string,
   ) {}
 
   static async open(dataDir: string, onProblem?: (problem: StorageProblem) => void): Promise<ContactsStore> {
@@ -60,7 +63,7 @@ export class ContactsStore {
       self = newIdentity();
       db.prepare("INSERT INTO identity (private_key) VALUES (?)").run(exportPrivateKey(self.privateKey));
     }
-    return new ContactsStore(db, self);
+    return new ContactsStore(db, self, join(dataDir, "contacts", "files"));
   }
 
   identity(): Identity {

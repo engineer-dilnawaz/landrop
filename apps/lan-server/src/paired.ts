@@ -1,6 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { rename, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { pairChatId, PeerEventSchema, routes, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
+import { pairChatId, PeerEventSchema, routes, type Attachment, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
 import { HttpError } from "./chat.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
 import { signedHeaders, verify } from "./pair-crypto.js";
@@ -39,6 +44,67 @@ export interface PairedContext {
 export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   const { contacts } = ctx;
   const self = contacts.identity();
+  const filePath = (id: string) => join(contacts.filesDir, id);
+  /** Checksums of uploads received from the window, until it confirms them. */
+  const uploaded = new Map<string, string>();
+  const updated = (message: Message) => {
+    contacts.updateMessage(message);
+    ctx.tellWindow((w) => ({ type: "message:updated", message: shown(message, w.device) }));
+  };
+
+  /** Writes `body` to the file for message `id`, at most `size` bytes, returning its SHA-256 once it's all there. */
+  async function store(id: string, body: Readable | AsyncIterable<Uint8Array>, size: number): Promise<string> {
+    const hash = createHash("sha256");
+    let received = 0;
+    const meter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        received += chunk.length;
+        if (received > size) return callback(new HttpError(400, "Body exceeds declared size"));
+        hash.update(chunk);
+        callback(null, chunk);
+      },
+    });
+    const partial = `${filePath(id)}.part`;
+    try {
+      await pipeline(body, meter, createWriteStream(partial));
+      if (received !== size) throw new HttpError(400, "Upload incomplete");
+      await rename(partial, filePath(id));
+    } catch (err) {
+      await rm(partial, { force: true });
+      throw err instanceof HttpError ? err : new HttpError(400, "Upload interrupted");
+    }
+    return hash.digest("hex");
+  }
+
+  /** Fetches a file a paired device sent, keeping it only if it matches the checksum it gave. */
+  const fetching = new Set<string>();
+  async function fetchFile(device: PairedDevice, message: Message): Promise<void> {
+    const attachment = message.attachment;
+    if (!device.url || !attachment?.sha256 || attachment.status !== "uploading" || fetching.has(message.id)) return;
+    fetching.add(message.id);
+    try {
+      const path = routes.peerFile(message.id);
+      const res = await fetch(device.url + path, { headers: signedHeaders(self, "GET", path, "") });
+      if (!res.ok || !res.body) return;
+      const sha256 = await store(message.id, Readable.fromWeb(res.body as never), attachment.size);
+      if (sha256 !== attachment.sha256) {
+        await rm(filePath(message.id), { force: true });
+        return;
+      }
+      updated({ ...message, attachment: { ...attachment, status: "ready" } });
+    } catch (err) {
+      app.log.debug(err, "couldn't fetch a file from a paired device");
+    } finally {
+      fetching.delete(message.id);
+    }
+  }
+  /** Files from a paired device that haven't arrived yet: tried again whenever it's reachable. */
+  const fetchWaiting = (device: PairedDevice) => {
+    for (const m of contacts.messages(pairChatId(device.id))) {
+      if (m.senderId === device.id && m.attachment?.status === "uploading") void fetchFile(device, m);
+    }
+  };
+
   const otherOf = (chatId: string): PairedDevice => {
     const device = contacts.byId(chatId.slice("pair:".length));
     if (!device) throw new HttpError(404, "Unknown chat");
@@ -159,11 +225,17 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
           senderName: device.name,
           createdAt: m.createdAt,
           ...(m.text && { text: m.text }),
+          // Only stored files travel between paired laptops; it's fetched next and kept if its checksum matches.
+          ...(m.attachment?.sha256 && {
+            attachment: { name: m.attachment.name, size: m.attachment.size, mimeType: m.attachment.mimeType, sha256: m.attachment.sha256, status: "uploading" as const },
+          }),
           ...(m.replyTo && { replyTo: { ...m.replyTo, senderId: m.replyTo.senderId === self.id ? "self" : m.replyTo.senderId } }),
         };
+        if (!message.text && !message.attachment) break;
         if (contacts.addMessage(message, ctx.networkId)) {
           ctx.tellWindow((w) => ({ type: "message:created", message: shown(message, w.device) }));
           ctx.onMessage(message);
+          void fetchFile(device, message);
         }
         break;
       }
@@ -199,12 +271,87 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     return reply.code(204).send();
   });
 
+  // The bytes of a file this laptop sent to that device, once it's all here.
+  app.get<{ Params: { id: string } }>(routes.peerFile(":id"), async (request, reply) => {
+    const device = fromPaired(request);
+    const message = contacts.message(request.params.id);
+    if (!message || message.chatId !== pairChatId(device.id) || message.senderId !== "self" || message.attachment?.status !== "ready") {
+      throw new HttpError(404, "No such file");
+    }
+    return reply.header("content-type", "application/octet-stream").header("content-length", message.attachment.size).send(createReadStream(filePath(message.id)));
+  });
+
   // ---------- From this laptop's window ----------
 
   return {
     /** A paired device was heard on the Wi-Fi, or was just paired: send it what's waiting. */
     reachable(id: string) {
       void flush(id);
+      const device = contacts.byId(id);
+      if (device) fetchWaiting(device);
+    },
+
+    /** A file for a paired chat: uploaded here first, then sent once its checksum matches. */
+    createAttachment(
+      window: { id: string; name: string },
+      chatId: string,
+      attachment: { name: string; size: number; mimeType: string; live: boolean; folder?: unknown },
+    ): Message {
+      const device = otherOf(chatId);
+      if (device.unpaired) throw new HttpError(403, "You're no longer paired with that device. Pair again to send.");
+      if (attachment.live || attachment.folder) throw new HttpError(400, "Paired devices get files themselves: folders and streamed files can't be sent to them yet");
+      const message: Message = {
+        id: randomUUID(),
+        chatId,
+        senderId: "self",
+        senderName: window.name,
+        createdAt: Date.now(),
+        attachment: { name: attachment.name, size: attachment.size, mimeType: attachment.mimeType, status: "uploading" },
+      };
+      contacts.addMessage(message, ctx.networkId);
+      ctx.tellWindow((w) => ({ type: "message:created", message: shown(message, w.device) }));
+      return shown(message, window);
+    },
+
+    async receiveUpload(id: string, body: Readable, contentLength: number | undefined): Promise<{ sha256: string }> {
+      const message = contacts.message(id);
+      if (message?.senderId !== "self" || message.attachment?.status !== "uploading") throw new HttpError(409, "That file isn't waiting for its bytes");
+      if (contentLength !== message.attachment.size) throw new HttpError(400, "Content-Length doesn't match the file's size");
+      const sha256 = await store(id, body, message.attachment.size);
+      uploaded.set(id, sha256);
+      return { sha256 };
+    },
+
+    /** The window's checksum matched what arrived: the file is ready here and goes to the other laptop. */
+    async verifyUpload(window: { id: string; name: string }, id: string, sha256: string): Promise<Message> {
+      const message = contacts.message(id);
+      if (message?.senderId !== "self" || !message.attachment) throw new HttpError(404, "No such file");
+      if (uploaded.get(id) !== sha256) {
+        uploaded.delete(id);
+        updated({ ...message, attachment: { ...message.attachment, status: "failed" } });
+        throw new HttpError(422, "Checksum mismatch");
+      }
+      uploaded.delete(id);
+      const ready: Message = { ...message, attachment: { ...message.attachment, status: "ready", sha256 } };
+      updated(ready);
+      const { name, size, mimeType } = ready.attachment!;
+      tell(otherOf(ready.chatId).id, {
+        type: "message",
+        message: { id, chatId: pairChatId(self.id), createdAt: ready.createdAt, attachment: { name, size, mimeType, sha256 } },
+      });
+      return shown(ready, window);
+    },
+
+    /** A paired chat's file the window may read now. */
+    availableAttachment(id: string): Attachment {
+      const attachment = contacts.message(id)?.attachment;
+      if (!attachment) throw new HttpError(404, "Attachment not found");
+      if (attachment.status !== "ready") throw new HttpError(409, `Attachment is ${attachment.status}`);
+      return attachment;
+    },
+
+    openFile(id: string, range: { start: number; end: number }) {
+      return createReadStream(filePath(id), range);
     },
 
     sendText(window: { id: string; name: string }, chatId: string, text: string, replyToId?: string): Message {

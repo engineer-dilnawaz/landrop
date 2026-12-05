@@ -700,8 +700,9 @@ export async function buildApp({
     const body = parse(CreateMessageRequestSchema, request.body);
     if (isPairChat(body.chatId)) {
       const { session, chat } = windowSession(request);
-      if (!("text" in body)) throw new HttpError(400, "Files to paired devices aren't ready yet");
-      return reply.code(201).send(chat.sendText(session.device, body.chatId, body.text, body.replyToId));
+      const message =
+        "text" in body ? chat.sendText(session.device, body.chatId, body.text, body.replyToId) : chat.createAttachment(session.device, body.chatId, body.attachment);
+      return reply.code(201).send(message);
     }
     const { device, tab } = authenticate(request);
     const message =
@@ -949,8 +950,11 @@ export async function buildApp({
   // ---------- Data plane ----------
 
   app.put<{ Params: MessageParams }>(routes.attachmentData(":id"), async (request) => {
-    const { device } = authenticate(request);
     const length = request.headers["content-length"];
+    if (pairedChat?.owns(request.params.id)) {
+      return windowSession(request).chat.receiveUpload(request.params.id, request.raw, length === undefined ? undefined : Number(length));
+    }
+    const { device } = authenticate(request);
     return store.receive(request.params.id, device.id, request.raw, length === undefined ? undefined : Number(length));
   });
 
@@ -970,15 +974,27 @@ export async function buildApp({
   });
 
   app.post<{ Params: MessageParams }>(routes.attachmentChecksum(":id"), async (request) => {
-    const { device } = authenticate(request);
     const { sha256 } = parse(SubmitChecksumRequestSchema, request.body);
+    if (pairedChat?.owns(request.params.id)) {
+      const { session, chat } = windowSession(request);
+      return chat.verifyUpload(session.device, request.params.id, sha256);
+    }
+    const { device } = authenticate(request);
     const message = await store.verify(request.params.id, device.id, sha256);
     return message;
   });
 
+  /** An attachment the requester may read now, from a paired chat (this laptop's window only) or this Wi-Fi's history. */
+  const readableAttachment = (request: FastifyRequest, id: string): Attachment => {
+    if (pairedChat?.owns(id)) {
+      if (!authenticate(request, true).host) throw new HttpError(404, "Attachment not found");
+      return pairedChat.availableAttachment(id);
+    }
+    return store.availableAttachment(id, authenticate(request, true).device.id);
+  };
+
   app.get<{ Params: MessageParams }>(routes.attachment(":id"), async (request, reply) => {
-    const { device } = authenticate(request, true);
-    const attachment = store.availableAttachment(request.params.id, device.id);
+    const attachment = readableAttachment(request, request.params.id);
     // A neutral type and "attachment" disposition: downloads are saved, never rendered or executed.
     reply
       .header("content-type", "application/octet-stream")
@@ -1018,8 +1034,7 @@ export async function buildApp({
   });
 
   app.get<{ Params: MessageParams }>(routes.attachmentPreview(":id"), async (request, reply) => {
-    const { device } = authenticate(request, true);
-    const attachment = store.availableAttachment(request.params.id, device.id);
+    const attachment = readableAttachment(request, request.params.id);
     if (!previewKind(attachment)) throw new HttpError(415, "This attachment has no preview");
     // Only allow-listed image, video and audio types reach here. The sandboxing CSP means that even a
     // file mislabelled by its sender can't run script if someone opens this URL directly.
@@ -1058,7 +1073,8 @@ export async function buildApp({
     if (attachment.status !== "ready") {
       return streamLive(id, start, end);
     }
-    return end < start ? Readable.from([]) : store.openFile(id, { start, end });
+    if (end < start) return Readable.from([]);
+    return pairedChat?.owns(id) ? pairedChat.openFile(id, { start, end }) : store.openFile(id, { start, end });
   };
 
   // ---------- Shared folders ----------
