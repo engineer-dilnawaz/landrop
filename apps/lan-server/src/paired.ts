@@ -36,6 +36,8 @@ export interface PairedContext {
   onMessage(message: Message): void;
   /** News waits for a paired device that couldn't be reached where it was last heard: worth looking for it. */
   onUnreachable(id: string): void;
+  /** A paired device's pairing ended, from either side: its entry in the window changes. */
+  onUnpaired(id: string): void;
 }
 
 /**
@@ -136,7 +138,8 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       for (;;) {
         const device = contacts.byId(id);
         const next = contacts.next(id);
-        if (!device || device.unpaired || !next) return;
+        // Once unpaired, only the news of it still goes.
+        if (!device || !next || (device.unpaired && next.event.type !== "unpair")) return;
         if (!device.url) return ctx.onUnreachable(id);
         const body = JSON.stringify(next.event);
         const res = await fetch(device.url + routes.peerEvents, {
@@ -282,8 +285,13 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         ctx.tellWindow(() => ({ type: "clip:copied", id: event.id, copy: { deviceId: device.id, at: event.at } }));
         break;
       }
+      case "unpair": {
+        contacts.unpair(device.id);
+        ctx.onUnpaired(device.id);
+        break;
+      }
       default:
-        // Unpairing and history come in later steps; older news is simply heard.
+        // History comes in a later step; older news is simply heard.
         break;
     }
     return reply.code(204).send();
@@ -434,6 +442,13 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     typing(chatId: string, typing: boolean, draft: string | undefined, attachments: string | undefined) {
       const device = contacts.byId(chatId.slice("pair:".length));
       if (device) typingTo(device, { type: "typing", typing, ...(draft !== undefined && { draft }), ...(attachments && { attachments }) });
+    },
+
+    /** This laptop's user unpaired: nothing waiting goes, except the news of it, which the other side hears when it can. */
+    unpair(id: string) {
+      contacts.unpair(id);
+      tell(id, { type: "unpair" });
+      ctx.onUnpaired(id);
     },
 
     /** This laptop's user shared a clip: every paired device gets it, now or when it's back. */

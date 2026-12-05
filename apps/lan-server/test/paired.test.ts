@@ -277,6 +277,30 @@ describe("talking to a paired laptop", () => {
     guest.close();
   });
 
+  it("unpairs on both sides: history stays, sending is refused, and nothing waiting goes", async () => {
+    const { bus, me, john } = await laptops();
+    const kept = await say(me, john, "before unpairing");
+    await until(() => texts(john, me).length === 1);
+    const johnsDir = john.dataDir;
+    await john.close();
+    open.splice(open.indexOf(john), 1);
+    await say(me, john, "never delivered");
+    expect((await me.window.api("POST", routes.unpair(john.id))).status).toBe(204);
+    const updated = await me.window.waitFor("device:updated", (e) => e.device.id === john.id);
+    expect(updated.device).toMatchObject({ paired: true, unpaired: true });
+    expect((await me.window.api("POST", routes.messages, { chatId: pairChatId(john.id), text: "after" })).status).toBe(403);
+    const back = await laptop(bus, "John's MacBook", johnsDir);
+    open.push(back);
+    await until(() => back.contacts.byId(me.id)?.unpaired === true);
+    const tab = await connect(back.base, "John's MacBook");
+    expect((await tab.waitFor("session:welcome")).directory.find((d) => d.id === me.id)).toMatchObject({ paired: true, unpaired: true });
+    tab.close();
+    expect(texts(back, me)).toEqual(["before unpairing"]);
+    expect(me.contacts.message(kept.id)?.text).toBe("before unpairing");
+    expect((await back.window.api("POST", routes.messages, { chatId: pairChatId(me.id), text: "hello?" })).status).toBe(403);
+    expect(me.contacts.next(john.id)).toBeUndefined();
+  });
+
   describe("the chat list", () => {
     const welcome = async (l: Laptop, name = "Another tab") => {
       const tab = await connect(l.base, name);

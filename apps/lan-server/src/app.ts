@@ -379,6 +379,10 @@ export async function buildApp({
         }
       },
       onMessage: (message) => onMessage?.({ message }),
+      onUnpaired: (id) => {
+        const device = paired!.contacts.byId(id);
+        if (device) tellWindow({ type: "device:updated", device: listed(device) });
+      },
       onUnreachable: (id) => {
         // Bonjour finds it wherever it is when it can be heard; a scan is the fallback, at most once a minute.
         if (heard.has(id) || Date.now() - lastFallbackScan < FALLBACK_SCAN_MS) return;
@@ -395,6 +399,13 @@ export async function buildApp({
           .catch((err) => app.log.debug(err, "the fallback scan failed"));
       },
     });
+  app.post<{ Params: { id: string } }>(routes.unpair(":id"), async (request, reply) => {
+    const { chat } = windowSession(request);
+    const device = paired!.contacts.byId(request.params.id);
+    if (!device) throw new HttpError(404, "Not a paired device");
+    if (!device.unpaired) chat.unpair(device.id);
+    return reply.code(204).send();
+  });
   app.get(routes.pairedSettings, async (request) => {
     windowSession(request);
     return { pairedHistory: paired!.contacts.pairedHistory() };

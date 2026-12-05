@@ -1,4 +1,4 @@
-import { routes, type ServerEvent } from "@landrop/protocol";
+import { pairChatId, routes, type ServerEvent } from "@landrop/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { fakeDiscovery } from "../src/discovery.js";
 import { connect, laptop, type Laptop } from "./peers.js";
@@ -158,5 +158,40 @@ describe("pairing two laptops", () => {
     const incoming: ServerEvent = await later.waitFor("pair:incoming", (e) => e.requestId === requestId);
     expect(incoming).toMatchObject({ name: "Sayyam's Mac" });
     later.close();
+  });
+
+  describe("pairing again", () => {
+    const pairBy = async (me: Laptop, john: Laptop) => {
+      const { requestId } = await untilDigits(me, john, "compare");
+      await json(me.window.api("POST", routes.pairAnswer, { requestId, match: true }));
+      await json(john.window.api("POST", routes.pairAnswer, { requestId, match: true }));
+      return me.window.waitFor("pair:done", (e) => e.requestId === requestId);
+    };
+    const say = (from: Laptop, to: Laptop, text: string) => json(from.window.api("POST", routes.messages, { chatId: pairChatId(to.id), text }));
+
+    it("carries on the same chat, marked where it picked up", async () => {
+      const { me, john } = await two();
+      await pairBy(me, john);
+      await say(me, john, "before");
+      await json(me.window.api("POST", routes.unpair(john.id)));
+      const done = await pairBy(me, john);
+      expect(done.device).toMatchObject({ id: john.id, paired: true });
+      expect(done.device.unpaired).toBeUndefined();
+      expect(done.device.repairedAt).toEqual(expect.any(Number));
+      await say(me, john, "after");
+      expect(me.contacts.messages(pairChatId(john.id)).map((m) => m.text)).toEqual(["before", "after"]);
+    });
+
+    it("treats a reinstalled laptop, with a new key, as a new chat", async () => {
+      const { me, john, bus } = await two();
+      await pairBy(me, john);
+      await say(me, john, "to the old install");
+      const reinstalled = await laptop(bus, "John's MacBook");
+      open.push(reinstalled);
+      expect(reinstalled.id).not.toBe(john.id);
+      await pairBy(me, reinstalled);
+      expect(me.contacts.messages(pairChatId(reinstalled.id))).toEqual([]);
+      expect(me.contacts.messages(pairChatId(john.id)).map((m) => m.text)).toEqual(["to the old install"]);
+    });
   });
 });
