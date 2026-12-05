@@ -1333,9 +1333,13 @@ export default function LanDrop() {
    */
   const photoFor = (seed: string) => {
     const members = chatMembers(seed);
-    const id = Array.isArray(members) ? members.find((m) => m !== selfId) : seed;
+    const id = isPairChat(seed) ? seed.slice("pair:".length) : Array.isArray(members) ? members.find((m) => m !== selfId) : seed;
     const device = id ? state.devices[id] : undefined;
-    if (!device) return undefined;
+    // Another LANDrop laptop: the face its owner has there. Its photo comes through this computer's host.
+    const heard = id ? networkDevices?.find((d) => d.landrop?.id === id)?.landrop : undefined;
+    const art = device?.face ?? heard?.face;
+    const at = device?.avatarAt ?? heard?.avatarAt;
+    if (!device || device.paired) return { art, photo: at ? `${serverBase()}${routes.deviceAvatar(id!)}?token=${state.token}&v=${at}` : undefined };
     const withPhoto = device.avatarAt
       ? device
       : device.machine
@@ -1343,7 +1347,7 @@ export default function LanDrop() {
             .filter((d) => d.machine === device.machine && d.avatarAt)
             .sort((a, b) => b.avatarAt! - a.avatarAt!)[0]
         : undefined;
-    return withPhoto && `${serverBase()}${routes.deviceAvatar(withPhoto.id)}?token=${state.token}&v=${withPhoto.avatarAt}`;
+    return { photo: withPhoto ? `${serverBase()}${routes.deviceAvatar(withPhoto.id)}?token=${state.token}&v=${withPhoto.avatarAt}` : undefined };
   };
   const receiptContext: ReceiptContext = { devices: state.devices, isOnline, groups: state.groups, reads: state.reads };
   const infoMessage = infoFor ? state.messages.find((m) => m.id === infoFor.id) : undefined;

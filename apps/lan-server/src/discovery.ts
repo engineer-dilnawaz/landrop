@@ -7,6 +7,10 @@ export interface Announcement {
   port: number;
   /** Its protocol version, so a pairing with an older one is refused with a reason. */
   v: number;
+  /** When its owner last set their photo; absent when there's none. */
+  a?: number;
+  /** The id its own window draws its default face from, so others draw the same one. */
+  f?: string;
 }
 
 /** Another LANDrop heard on the Wi-Fi, and where it answers now. */
@@ -15,6 +19,8 @@ export interface Seen {
   name: string;
   url: string;
   v: number;
+  a?: number;
+  f?: string;
   /** It stopped announcing: quit, or left the Wi-Fi. */
   gone?: true;
 }
@@ -43,7 +49,7 @@ export function bonjourDiscovery(): Discovery {
     const txt = (service.txt ?? {}) as Record<string, string>;
     const address = service.addresses?.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
     if (!txt.id || txt.id === mine || !address) return;
-    const seen: Seen = { id: txt.id, name: txt.name ?? service.name, url: `http://${address}:${service.port}`, v: Number(txt.v) || 0 };
+    const seen: Seen = { id: txt.id, name: txt.name ?? service.name, url: `http://${address}:${service.port}`, v: Number(txt.v) || 0, ...(Number(txt.a) > 0 && { a: Number(txt.a) }), ...(txt.f && { f: txt.f }) };
     for (const listener of listeners) listener(seen);
   };
   const browser = bonjour.find({ type: SERVICE_TYPE }, heard);
@@ -54,9 +60,9 @@ export function bonjourDiscovery(): Discovery {
     for (const listener of listeners) listener({ id: txt.id, name: txt.name ?? service.name, url: "", v: Number(txt.v) || 0, gone: true });
   });
   return {
-    announce({ id, name, port, v }) {
+    announce({ id, name, port, v, a, f }) {
       // The same announcement again changes nothing; publishing anew would send a goodbye first.
-      const key = JSON.stringify([id, name, port, v]);
+      const key = JSON.stringify([id, name, port, v, a, f]);
       if (published && key === last) return;
       last = key;
       mine = id;
@@ -64,7 +70,7 @@ export function bonjourDiscovery(): Discovery {
       // The service name must be unique on the Wi-Fi; the id is, and the person's name travels in TXT. So no probe
       // first: probing takes ~750 ms, and a rename in that time had the replaced announcement go out after all,
       // and the new one stop on finding it ("Service name is already in use"), leaving a stale name or none.
-      published = bonjour.publish({ name: `LANDrop ${id.slice(0, 12)}`, type: SERVICE_TYPE, port, txt: { id, name, v: String(v) }, probe: false });
+      published = bonjour.publish({ name: `LANDrop ${id.slice(0, 12)}`, type: SERVICE_TYPE, port, txt: { id, name, v: String(v), ...(a && { a: String(a) }), ...(f && { f }) }, probe: false });
     },
     onSeen(listener) {
       listeners.add(listener);
@@ -88,10 +94,10 @@ export function fakeDiscovery(bus: Bus): Discovery & { seen(device: Seen): void 
   const me: { id?: string; last?: Seen; hear: (d: Seen) => void } = { hear: (d) => listeners.forEach((l) => l(d)) };
   bus.add(me);
   return {
-    announce({ id, name, port, v }) {
+    announce({ id, name, port, v, a, f }) {
       me.id = id;
-      me.last = { id, name, url: `http://127.0.0.1:${port}`, v };
-      for (const other of bus) if (other !== me && other.id !== id) other.hear({ id, name, url: `http://127.0.0.1:${port}`, v });
+      me.last = { id, name, url: `http://127.0.0.1:${port}`, v, ...(a && { a }), ...(f && { f }) };
+      for (const other of bus) if (other !== me && other.id !== id) other.hear(me.last);
     },
     onSeen(listener) {
       listeners.add(listener);

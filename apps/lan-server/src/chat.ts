@@ -504,6 +504,11 @@ export class ChatStore {
     return data && type ? { data, type } : undefined;
   }
 
+  /** This computer's own window's device, last used, for when the window isn't open to say which is its. */
+  hostDevice(): string | undefined {
+    return (this.db.prepare("SELECT id FROM devices WHERE machine = 'host' ORDER BY last_seen DESC LIMIT 1").get() as { id: string } | undefined)?.id;
+  }
+
   private knownDevice(id: string): KnownDevice {
     return this.directory().find((d) => d.id === id)!;
   }
@@ -1221,7 +1226,7 @@ function toMessage(row: MessageRow): Message {
 }
 
 /** What an image really is, from its first bytes: JPEG, PNG or WebP, else undefined. */
-function imageType(data: Buffer): string | undefined {
+export function imageType(data: Buffer): string | undefined {
   if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
   if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
   if (data.length >= 12 && data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WEBP") return "image/webp";

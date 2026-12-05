@@ -14,6 +14,8 @@ export interface PairedDevice {
   lastSeen?: number;
   unpaired?: true;
   repairedAt?: number;
+  /** The id its own window draws its default face from. */
+  face?: string;
 }
 
 /** A history request this laptop made: how much has come of how much. */
@@ -35,7 +37,7 @@ function setUpContacts(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS identity (private_key TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS paired (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL, url TEXT, last_seen INTEGER,
-      unpaired INTEGER NOT NULL DEFAULT 0, repaired_at INTEGER
+      unpaired INTEGER NOT NULL DEFAULT 0, repaired_at INTEGER, face TEXT
     );
     -- Each side keeps its own copy. network is the Wi-Fi this laptop was on when the message reached its copy.
     CREATE TABLE IF NOT EXISTS messages (
@@ -55,6 +57,9 @@ function setUpContacts(db: DatabaseSync): void {
     -- Every request for a paired chat's history, either way, so the window can show its story later.
     CREATE TABLE IF NOT EXISTS history_log (request_id TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
   `);
+  // Contacts kept before laptops told each other their faces.
+  const pairedColumns = (db.prepare("PRAGMA table_info(paired)").all() as { name: string }[]).map((c) => c.name);
+  if (!pairedColumns.includes("face")) db.exec("ALTER TABLE paired ADD COLUMN face TEXT");
 }
 
 /**
@@ -120,8 +125,8 @@ export class ContactsStore {
   }
 
   /** It was heard from or announced itself: it's there now, perhaps at a new address. */
-  seen(id: string, url: string): void {
-    this.db.prepare("UPDATE paired SET url = ?, last_seen = ? WHERE id = ?").run(url, Date.now(), id);
+  seen(id: string, url: string, face?: string): void {
+    this.db.prepare("UPDATE paired SET url = ?, last_seen = ?, face = COALESCE(?, face) WHERE id = ?").run(url, Date.now(), face ?? null, id);
   }
 
   rename(id: string, name: string): void {
@@ -315,6 +320,7 @@ interface Row {
   last_seen: number | null;
   unpaired: number;
   repaired_at: number | null;
+  face: string | null;
 }
 
 const toDevice = (r: Row): PairedDevice => ({
@@ -325,4 +331,5 @@ const toDevice = (r: Row): PairedDevice => ({
   ...(r.last_seen && { lastSeen: r.last_seen }),
   ...(r.unpaired && { unpaired: true as const }),
   ...(r.repaired_at && { repairedAt: r.repaired_at }),
+  ...(r.face && { face: r.face }),
 });

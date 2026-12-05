@@ -386,8 +386,11 @@ const AVATAR_SIZES = {
   small: "size-8 text-[13px]",
 };
 
-/** Finds the profile photo for an avatar's seed (a device or private chat id); provided by the app. */
-export const AvatarPhotos = createContext<(seed: string) => string | undefined>(() => undefined);
+/**
+ * Finds the face for an avatar's seed (a device or private chat id): its profile photo, and the seed its default
+ * art is drawn from when that differs (another laptop draws itself from its own id). Provided by the app.
+ */
+export const AvatarPhotos = createContext<(seed: string) => { photo?: string; art?: string } | undefined>(() => undefined);
 
 export function Avatar({
   name,
@@ -399,7 +402,8 @@ export function Avatar({
   seed?: string;
   size?: keyof typeof AVATAR_SIZES;
 }) {
-  const photo = useContext(AvatarPhotos)(seed ?? "");
+  const face = useContext(AvatarPhotos)(seed ?? "");
+  const photo = face?.photo;
   const [failed, setFailed] = useState<string>();
   if (photo && failed !== photo)
     return (
@@ -413,7 +417,7 @@ export function Avatar({
       />
     );
   // No picture chosen: one of the preset avatars, picked from the id so a device always looks the same.
-  return <AvatarArt id={defaultAvatar(seed ?? name)} className={`shrink-0 rounded-full ${AVATAR_SIZES[size]}`} />;
+  return <AvatarArt id={defaultAvatar(face?.art ?? seed ?? name)} className={`shrink-0 rounded-full ${AVATAR_SIZES[size]}`} />;
 }
 
 export const CloseIcon = ({ size = 24 }: IconProps) => (

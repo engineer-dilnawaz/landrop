@@ -53,7 +53,7 @@ import {
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
-import { ChatStore, HttpError, platformOf, type GuestPlatform, type StorageProblem } from "./chat.js";
+import { ChatStore, HttpError, imageType, platformOf, type GuestPlatform, type StorageProblem } from "./chat.js";
 export type { StorageProblem } from "./chat.js";
 import { LiveFiles, type TabKey } from "./live.js";
 import { hardwareAddressOf, inSubnet, neighboursReadable as hostNeighboursReadable, routerAddress, scanNetwork as scanHostNetwork, type ScannedDevice } from "./network.js";
@@ -354,8 +354,35 @@ export async function buildApp({
     ...(d.unpaired && { unpaired: true as const }),
     ...(d.repairedAt && { repairedAt: d.repairedAt }),
     pairEvents: paired!.contacts.pairEvents(d.id),
+    ...(heard.get(d.id)?.a && { avatarAt: heard.get(d.id)!.a }),
+    ...((heard.get(d.id)?.f ?? d.face) && { face: heard.get(d.id)?.f ?? d.face }),
   });
-  const announce = () => paired && app.server.listening && paired.discovery.announce({ id: paired.contacts.identity().id, name: selfName(), port: port(), v: PROTOCOL_VERSION });
+  /** This laptop's own face, as its window shows itself: other LANDrops show the same. */
+  const selfFace = () => {
+    const id = [...sessions.values()].find((s) => s.host)?.device.id ?? store.hostDevice();
+    return id ? { id, avatarAt: store.directory().find((d) => d.id === id)?.avatarAt } : undefined;
+  };
+  const announce = () => {
+    const face = selfFace();
+    if (paired && app.server.listening)
+      paired.discovery.announce({ id: paired.contacts.identity().id, name: selfName(), port: port(), v: PROTOCOL_VERSION, a: face?.avatarAt, f: face?.id });
+  };
+  /** Photos of LANDrops heard on this Wi-Fi, fetched once per version they announce. */
+  const theirPhotos = new Map<string, { a: number; data: Buffer; type: string }>();
+  const theirPhoto = async (id: string) => {
+    const seen = heard.get(id);
+    if (!seen?.a) return undefined;
+    const kept = theirPhotos.get(id);
+    if (kept?.a === seen.a) return kept;
+    const res = await fetch(seen.url + routes.peerAvatar, { signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+    if (!res?.ok || Number(res.headers.get("content-length") ?? 0) > MAX_AVATAR_BYTES) return undefined;
+    const data = Buffer.from(await res.arrayBuffer());
+    const type = data.length <= MAX_AVATAR_BYTES ? imageType(data) : undefined;
+    if (!type) return undefined;
+    const photo = { a: seen.a, data, type };
+    theirPhotos.set(id, photo);
+    return photo;
+  };
   const pairing =
     paired &&
     registerPairing(app, {
@@ -368,7 +395,12 @@ export async function buildApp({
       selfName,
       port,
       addressOf: (request) => normalizeAddress(request.socket.remoteAddress),
-      onPaired: (device) => pairedChat?.reachable(device.id),
+      onPaired: (device) => {
+        // It was heard before it was paired: keep its face from then.
+        const seen = heard.get(device.id);
+        if (seen) paired.contacts.seen(device.id, seen.url, seen.f);
+        pairedChat?.reachable(device.id);
+      },
       onIncoming: ({ requestId, fromId, name }) => {
         for (const id of hostDeviceIds) notifyDevice(id, { kind: "pair-request", deviceId: fromId, excerpt: name, link: `#/pair/${requestId}` });
       },
@@ -467,7 +499,8 @@ export async function buildApp({
   if (paired) {
     let closed = false;
     hear = (d) => {
-      const wasHere = heard.has(d.id);
+      const was = heard.get(d.id);
+      const wasHere = !!was;
       if (d.gone) heard.delete(d.id);
       else heard.set(d.id, d);
       // The Devices list may have changed: the window fetches it again if it's showing it.
@@ -475,11 +508,12 @@ export async function buildApp({
       const device = paired.contacts.byId(d.id);
       if (!device) return;
       if (!d.gone) {
-        paired.contacts.seen(d.id, d.url);
+        paired.contacts.seen(d.id, d.url, d.f);
         pairedChat?.reachable(d.id);
       }
       // "Here" or "Away" under its name follows what's heard.
-      if (wasHere !== !d.gone) tellWindow({ type: "device:updated", device: listed(paired.contacts.byId(d.id)!) });
+      // So does its photo.
+      if (wasHere !== !d.gone || (!d.gone && (was?.a !== d.a || was?.f !== d.f))) tellWindow({ type: "device:updated", device: listed(paired.contacts.byId(d.id)!) });
     };
     const stopHearing = paired.discovery.onSeen(async (d) => {
       const was = heard.get(d.id);
@@ -555,7 +589,7 @@ export async function buildApp({
     const forWindow = authenticate(request).host;
     const alive = forWindow ? (await Promise.all([...heard.values()].map(async (d) => ((await answers(d)) ? d : undefined)))).filter((d) => !!d) : [];
     if (forWindow) for (const d of [...heard.values()]) if (!alive.includes(d)) hear({ ...d, gone: true });
-    const announced: NetworkDevice[] = alive.map((d) => ({ address: new URL(d.url).hostname, kind: "computer" as const, landrop: { name: d.name, url: d.url, id: d.id } }));
+    const announced: NetworkDevice[] = alive.map((d) => ({ address: new URL(d.url).hostname, kind: "computer" as const, landrop: { name: d.name, url: d.url, id: d.id, ...(d.a && { avatarAt: d.a }), ...(d.f && { face: d.f }) } }));
     const scanned = devices.filter((d) => !announced.some((a) => a.landrop!.url === d.landrop?.url || (d.landrop?.id && a.landrop!.id === d.landrop.id)));
     return {
       devices: [
@@ -945,6 +979,7 @@ export async function buildApp({
     }
     const updated = await store.setAvatar(device.id, Buffer.concat(chunks));
     broadcast({ type: "device:updated", device: updated });
+    announce();
     return updated;
   });
 
@@ -953,6 +988,7 @@ export async function buildApp({
     if (request.params.id !== device.id) throw new HttpError(403, "You can only change your own photo");
     const updated = await store.removeAvatar(device.id);
     broadcast({ type: "device:updated", device: updated });
+    announce();
     return updated;
   });
 
@@ -1060,9 +1096,18 @@ export async function buildApp({
     return { deviceId: passkey.deviceId, deviceSecret: store.addDeviceKey(passkey.deviceId), name };
   });
 
+  /** This laptop's own photo, for the LANDrops on this Wi-Fi: it's the face they show next to its name. */
+  app.get(routes.peerAvatar, async (_request, reply) => {
+    const own = selfFace();
+    const avatar = own && (await store.avatar(own.id));
+    if (!avatar) throw new HttpError(404, "No photo");
+    return reply.header("content-type", avatar.type).header("x-content-type-options", "nosniff").header("content-security-policy", "default-src 'none'; sandbox").header("cache-control", "no-store").send(avatar.data);
+  });
+
   app.get<{ Params: MessageParams }>(routes.deviceAvatar(":id"), async (request, reply) => {
-    authenticate(request, true);
-    const avatar = await store.avatar(request.params.id);
+    const session = authenticate(request, true);
+    // Another LANDrop laptop's photo comes from that laptop, for this computer's own window.
+    const avatar = (await store.avatar(request.params.id)) ?? (session.host ? await theirPhoto(request.params.id) : undefined);
     if (!avatar) throw new HttpError(404, "No photo");
     // The URL carries the photo's version, so it can be cached until it changes.
     return reply

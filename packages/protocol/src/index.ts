@@ -68,6 +68,8 @@ export interface Device {
 export interface KnownDevice extends Device {
   /** When the device was last connected (ms since epoch). */
   lastSeen: number;
+  /** A paired laptop's: the id its own window draws its default face from, so this one draws the same. */
+  face?: string;
   /** When its profile photo was last set, if it has one: fetch it from routes.deviceAvatar. */
   avatarAt?: number;
   /**
@@ -102,7 +104,7 @@ export interface NetworkDevice {
   /** A best guess from its name and hardware address; absent when there's nothing to go on. */
   kind?: NetworkDeviceKind;
   /** Set when this device is itself running LANDrop: one to pair with. `id` comes from its announcement. */
-  landrop?: { name: string; url: string; id?: string };
+  landrop?: { name: string; url: string; id?: string; avatarAt?: number; face?: string };
 }
 
 export type NetworkDeviceKind = "router" | "phone" | "computer";
@@ -889,6 +891,8 @@ export const routes = {
   peerEvents: `${API_PREFIX}/peer/events`,
   /** GET, signed by a paired device (and optionally Range) → the bytes of a file in the chat with it. */
   peerFile: (id: string) => `${API_PREFIX}/peer/files/${id}`,
+  /** This laptop's own profile photo, for the LANDrops that hear it. */
+  peerAvatar: `${API_PREFIX}/peer/avatar`,
   /** POST RenameNetworkDeviceRequest (host only) → 200: names a device the last scan found. */
   networkName: `${API_PREFIX}/network/name`,
   ws: `${API_PREFIX}/ws`,
