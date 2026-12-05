@@ -188,13 +188,12 @@ private fun TabBar(tab: Tab, unread: Int, modifier: Modifier, onTab: (Tab) -> Un
 /** Every tab's header: this phone's avatar on the left opens Settings, the bell on the right opens notifications. */
 @Composable
 fun HomeHeader(node: io.github.engineerdilnawaz.landrop.core.Node, go: Go, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}) {
-    val name = query(node, "") { node.selfName() }
     Row(
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(44.dp).clip(CircleShape).clickable { go.settings() }, contentAlignment = Alignment.Center) {
-            Avatar(name, node.store.identity.id, 38.dp)
+            SelfAvatar(node, 38.dp)
         }
         Spacer(Modifier.weight(1f))
         actions()

@@ -296,7 +296,7 @@ fun SwitchRow(title: String, hint: String?, checked: Boolean, enabled: Boolean =
             checked, onChange, enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedTrackColor = colors.accent, checkedThumbColor = Color.White, checkedBorderColor = Color.Transparent,
-                uncheckedTrackColor = colors.field, uncheckedThumbColor = Color.White, uncheckedBorderColor = Color.Transparent,
+                uncheckedTrackColor = colors.muted.copy(alpha = 0.35f), uncheckedThumbColor = Color.White, uncheckedBorderColor = Color.Transparent,
             ),
         )
     }
@@ -306,7 +306,7 @@ fun SwitchRow(title: String, hint: String?, checked: Boolean, enabled: Boolean =
 @Composable
 fun RadioRow(title: String, hint: String?, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(22.dp).clip(CircleShape).background(if (selected) colors.accentFill else colors.field), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(22.dp).clip(CircleShape).background(if (selected) colors.accentFill else colors.muted.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
             if (selected) Box(Modifier.size(8.dp).clip(CircleShape).background(Color.White))
         }
         Spacer(Modifier.width(14.dp))

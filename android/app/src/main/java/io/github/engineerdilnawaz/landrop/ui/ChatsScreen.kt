@@ -1,10 +1,14 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,31 +19,36 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.outlined.Done
+import androidx.compose.material.icons.outlined.AddComment
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.DoneOutline
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LargeTopAppBar
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.engineerdilnawaz.landrop.core.Message
 import io.github.engineerdilnawaz.landrop.core.Node
@@ -50,63 +59,145 @@ import kotlinx.coroutines.launch
 
 private data class ChatRow(val device: PairedDevice, val last: Message?, val unread: Int, val theyRead: Long)
 
-/** Every paired device's chat, newest first; requests to pair wait at the top. */
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class ChatFilter(val label: String) { All("All"), Unread("Unread"), Private("Private"), Groups("Groups") }
+
+/** At most this many chats stay pinned at the top, as on the laptop. */
+private const val MAX_PINS = 2
+
+/** Every paired chat, pinned first then newest; search and filters on top, requests to pair above them all. */
 @Composable
 fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier) {
-    val openChat = go::chat
-    val findDevices = { go.tab(Tab.Devices) }
     val rows = query(node, null as List<ChatRow>?) {
         val last = node.store.lastMessages()
         node.store.paired().map { d ->
             val chatId = pairChatId(d.id)
             ChatRow(d, last[chatId], node.store.unread(chatId), node.store.readUpTo(chatId, d.id))
-        }.sortedByDescending { it.last?.createdAt ?: 0 }
+        }
     }
+    val pins = query(node, emptyList()) { node.store.list("pinned_chats") }
     val heard by node.discovery.heard.collectAsStateWithLifecycle()
     val typing by node.paired.typing.collectAsStateWithLifecycle()
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val toaster = LocalToaster.current
+    var search by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(ChatFilter.All) }
+    var actionsFor by remember { mutableStateOf<ChatRow?>(null) }
+    var deleting by remember { mutableStateOf<ChatRow?>(null) }
 
-    Column(modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection)) {
-        HomeHeader(node, go)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = BarSpace)) {
+    val q = search.trim().lowercase()
+    val shown = rows.orEmpty()
+        .filter { q.isEmpty() || it.device.name.lowercase().contains(q) || it.last?.text?.lowercase()?.contains(q) == true }
+        .filter { when (filter) { ChatFilter.Unread -> it.unread > 0; ChatFilter.Groups -> false; else -> true } }
+        .sortedByDescending { it.last?.createdAt ?: 0 }
+    val pinned = shown.filter { pairChatId(it.device.id) in pins }.sortedBy { pins.indexOf(pairChatId(it.device.id)) }
+    val rest = shown.filter { pairChatId(it.device.id) !in pins }
+    val unreadChats = rows.orEmpty().count { it.unread > 0 }
+
+    fun togglePin(chatId: String) {
+        val now = pins.toMutableList()
+        if (chatId in now) now.remove(chatId)
+        else if (now.size >= MAX_PINS) return toaster.show("You can pin up to 2 chats. Unpin one first.", alert = true)
+        else now.add(0, chatId)
+        node.scope.launch { node.store.setList("pinned_chats", now) }
+    }
+
+    Column(modifier.fillMaxSize().background(colors.panel)) {
+        HomeHeader(node, go) {
+            IconButton(onClick = { go.tab(Tab.Devices) }) { Icon(Icons.Outlined.AddComment, "New chat", tint = colors.foreground) }
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BarSpace)) {
+            item {
+                SearchField(search, { search = it }, "Search chats and messages", Modifier.padding(horizontal = 16.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (f in ChatFilter.entries) FilterChip(f.label, filter == f, if (f == ChatFilter.Unread) unreadChats else null) { filter = f }
+                }
+            }
             items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
-            if (rows != null && rows.isEmpty()) item { NoChats(findDevices) }
-            items(rows.orEmpty(), key = { it.device.id }) { row ->
-                val chatId = pairChatId(row.device.id)
-                ChatListRow(row, here = heard.containsKey(row.device.id), typing = chatId in typing) { openChat(chatId) }
+            if (rows != null && rows.isEmpty() && filter == ChatFilter.All && q.isEmpty()) {
+                item {
+                    EmptyState(
+                        Icons.AutoMirrored.Outlined.Chat, "No chats yet",
+                        "Pair with a laptop or phone running LANDrop on this Wi-Fi. Your chat with it stays here, even when it's away.",
+                        "Find devices",
+                    ) { go.tab(Tab.Devices) }
+                }
+            } else if (rows != null && shown.isEmpty()) {
+                item {
+                    when {
+                        q.isNotEmpty() -> EmptyState(Icons.Outlined.SearchOff, "No chats found", "Nothing matches “$search”. Try a different name or word.")
+                        filter == ChatFilter.Unread -> EmptyState(Icons.Outlined.DoneOutline, "You’re all caught up", "There are no unread chats right now.")
+                        filter == ChatFilter.Groups -> EmptyState(Icons.Outlined.Groups, "No groups yet", "Put a few devices together and chat with just them.", "New group") {
+                            toaster.show("Groups are coming soon")
+                        }
+                        else -> EmptyState(Icons.AutoMirrored.Outlined.Chat, "No private chats yet", "Pick a device to message it directly. Only the two of you see it.", "Start a chat") {
+                            go.tab(Tab.Devices)
+                        }
+                    }
+                }
+            }
+            if (pinned.isNotEmpty()) item { Section("Pinned") }
+            items(pinned, key = { "p" + it.device.id }) { row ->
+                ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = true, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
+            }
+            if (pinned.isNotEmpty() && rest.isNotEmpty()) item { Section("All chats") }
+            items(rest, key = { it.device.id }) { row ->
+                ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = false, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
+            }
+        }
+    }
+
+    actionsFor?.let { row ->
+        val chatId = pairChatId(row.device.id)
+        val isPinned = chatId in pins
+        Sheet(onDismiss = { actionsFor = null }, title = row.device.name) {
+            SheetItem(if (isPinned) "Unpin from top" else "Pin to top", Icons.Outlined.PushPin) { actionsFor = null; togglePin(chatId) }
+            SheetItem("Delete chat", Icons.Outlined.Delete, danger = true) { actionsFor = null; deleting = row }
+            SheetItem("Cancel") { actionsFor = null }
+        }
+    }
+    deleting?.let { row ->
+        val name = row.device.name
+        Sheet(onDismiss = { deleting = null }, title = "Delete chat with $name?", subtitle = "All messages are removed from this device. $name keeps their copy.") {
+            SheetButtons("Delete chat", danger = true, onCancel = { deleting = null }) {
+                deleting = null
+                node.scope.launch { node.store.clearChat(pairChatId(row.device.id)) }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, onClick: () -> Unit) {
+private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(Squircle(20.dp))
+            .combinedClickable(onClick = onClick, onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() })
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box {
-            Avatar(row.device.name, row.device.face ?: row.device.id, 52.dp)
-            // Here now: a green dot on its circle, ringed in the panel colour so it reads as a dot.
-            if (here) Box(Modifier.align(Alignment.BottomEnd).size(15.dp).clip(CircleShape).background(colors.panel).padding(2.5.dp).clip(CircleShape).background(colors.accent))
-        }
+        OnlineAvatar(row.device.name, row.device.face ?: row.device.id, here)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(row.device.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(row.device.name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (!row.device.unpaired) Text(if (here) " · Here" else " · Away", fontSize = 12.sp, color = if (here) colors.accent else colors.muted, maxLines = 1)
+                Spacer(Modifier.weight(1f))
                 row.last?.let {
-                    Text(shortTime(it.createdAt), style = MaterialTheme.typography.labelSmall, color = if (row.unread > 0) colors.accent else colors.muted)
+                    Spacer(Modifier.width(8.dp))
+                    Text(listTime(it.createdAt), fontSize = 12.sp, fontWeight = if (row.unread > 0) FontWeight.Medium else FontWeight.Normal, color = if (row.unread > 0) colors.accent else colors.muted)
                 }
             }
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val last = row.last
                 if (!typing && last?.senderId == "self") {
                     val read = row.theyRead >= last.createdAt
                     Icon(
-                        when { read -> Icons.Outlined.DoneAll; last.delivered -> Icons.Outlined.Done; else -> Icons.Outlined.Schedule },
-                        null, Modifier.size(16.dp), tint = if (read) colors.tick else colors.muted,
+                        when { read || last.delivered -> Icons.Outlined.DoneAll; else -> Icons.Outlined.Schedule },
+                        null, Modifier.size(16.dp), tint = if (read) colors.tick else colors.muted.copy(alpha = 0.8f),
                     )
                     Spacer(Modifier.width(4.dp))
                 }
@@ -114,61 +205,52 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, onClick: (
                     when {
                         typing -> "typing…"
                         row.device.unpaired -> "Unpaired"
-                        else -> last?.text ?: "Paired. Say hello 👋"
+                        else -> last?.text ?: "No messages yet"
                     },
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 13.5.sp,
                     color = if (typing) colors.accent else colors.muted,
+                    fontWeight = if (typing) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
+                if (pinned) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(16.dp), tint = colors.muted)
+                }
                 if (row.unread > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(Modifier.clip(CircleShape).background(colors.accentFill).padding(horizontal = 7.dp, vertical = 2.dp)) {
-                        Text("${row.unread}", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    }
+                    Spacer(Modifier.width(6.dp))
+                    CountBadge(row.unread)
                 }
             }
         }
     }
 }
 
-@Composable
-private fun NoChats(findDevices: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(88.dp).clip(CircleShape).background(colors.chipOn), contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Outlined.Chat, null, Modifier.size(40.dp), tint = colors.chipOnInk)
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("No chats yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Pair with a laptop or phone running LANDrop on this Wi-Fi. Your chat with it stays here, even when it's away.",
-            style = MaterialTheme.typography.bodyMedium, color = colors.muted, textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(24.dp))
-        Button(onClick = findDevices, shape = Pill) { Text("Find devices") }
-    }
-}
-
 /** Someone asks to pair: Allow or Decline, right where it's seen. */
 @Composable
 fun IncomingCard(node: Node, view: PairView) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(Squircle(24.dp)).background(colors.chipOn).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(Squircle(24.dp)).background(colors.chipOn).padding(16.dp),
     ) {
-        Avatar(view.name, view.deviceId, 44.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("${view.name} wants to pair", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
-            Text(if (view.mode == "type") "You'll type the code it shows" else "You'll both check a code", style = MaterialTheme.typography.bodySmall, color = colors.muted)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(view.name, view.deviceId, 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("${view.name} wants to pair", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                Text(if (view.mode == "type") "You'll type the code it shows" else "You'll both check a code", fontSize = 13.sp, color = colors.chipOnInk)
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { node.scope.launch { node.pairing.allow(view.requestId, false) } }) { Text("Decline", color = colors.foreground) }
-            Button(
-                onClick = { node.scope.launch { node.pairing.allow(view.requestId, true) } },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accentFill),
-                shape = Squircle(24.dp),
-            ) { Text("Allow") }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(Pill).background(colors.panel.copy(alpha = 0.7f))
+                    .clickable { node.scope.launch { node.pairing.allow(view.requestId, false) } },
+                contentAlignment = Alignment.Center,
+            ) { Text("Decline", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.foreground) }
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(Pill).background(colors.accentFill)
+                    .clickable { node.scope.launch { node.pairing.allow(view.requestId, true) } },
+                contentAlignment = Alignment.Center,
+            ) { Text("Allow", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White) }
         }
     }
 }
