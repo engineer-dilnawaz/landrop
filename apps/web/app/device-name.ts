@@ -34,7 +34,8 @@ export function guessDeviceName(ua: string, maxTouchPoints = 0): string {
                 ? "Linux PC"
                 : "Device";
   // Samsung Internet's name already says it all; "Samsung Galaxy · Samsung Internet" adds nothing.
-  if (samsungInternet) return device;
+  // Nor is there a browser to name in the LANDrop Android app, whose WebView ("; wv)") reports Chrome.
+  if (samsungInternet || /; wv\)/.test(ua)) return device;
   // Order matters: Edge, Opera and Samsung Internet all also claim to be Chrome, and Chrome claims Safari.
   const browser = /Edg(e|A|iOS)?\//.test(ua)
     ? "Edge"
