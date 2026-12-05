@@ -1,6 +1,7 @@
 import { pairChatId, routes, type ServerEvent } from "@landrop/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { fakeDiscovery } from "../src/discovery.js";
+import { nonce, passkeyCommit } from "../src/pair-crypto.js";
 import { connect, laptop, type Laptop } from "./peers.js";
 
 const open: Laptop[] = [];
@@ -80,6 +81,62 @@ describe("pairing two laptops", () => {
     await john.window.waitFor("pair:failed", (e) => e.reason === "tries");
     await me.window.waitFor("pair:failed", (e) => e.reason === "tries");
     expect(pairedIn(john)).toEqual([]);
+  });
+
+  // John's laptop has to prove it knows the code; it must never be shown it, or a device in the middle could too.
+  it("type: John's screen gets no digits, only the field to type them", async () => {
+    const { me, john } = await two();
+    const { mine, johns } = await untilDigits(me, john, "type");
+    expect(mine.digits).toMatch(/^\d{6}$/);
+    expect(johns.digits).toBeUndefined();
+  });
+
+  // A device in the middle could otherwise just say "it matched" and my laptop would keep it.
+  it("type: a laptop saying the code matched without proving it doesn't pair", async () => {
+    const { me, john } = await two();
+    const { requestId } = await untilDigits(me, john, "type");
+    const res = await fetch(me.base + routes.pairConfirm, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId, ok: true }),
+    });
+    expect(res.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(me.window.events.some((e) => e.type === "pair:done")).toBe(false);
+    expect(pairedIn(me)).toEqual([]);
+  });
+
+  // Each failed try gives away some of the code, so the next try needs a new one.
+  it("type: a wrong code shows me a new one, and typing that one pairs", async () => {
+    const { me, john } = await two();
+    const { requestId, mine } = await untilDigits(me, john, "type");
+    const wrong = String((Number(mine.digits) + 1) % 1_000_000).padStart(6, "0");
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, digits: wrong }));
+    await john.window.waitFor("pair:retry", (e) => e.requestId === requestId && e.triesLeft === 2);
+    const codes = () => me.window.events.filter((e) => e.type === "pair:code" && e.requestId === requestId);
+    expect(codes()).toHaveLength(2);
+    const fresh = codes()[1] as { digits: string };
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, digits: fresh.digits }));
+    await me.window.waitFor("pair:done", (e) => e.requestId === requestId);
+    await john.window.waitFor("pair:done", (e) => e.requestId === requestId);
+    expect(pairedIn(me)).toEqual([john.id]);
+  });
+
+  // A guesser learns nothing from my laptop until it has committed to the right digit.
+  it("type: a guessed digit is refused without giving mine away", async () => {
+    const { me, john } = await two();
+    const { requestId, mine } = await untilDigits(me, john, "type");
+    const post = (path: string, body: unknown) =>
+      fetch(me.base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect((await post(routes.pairPasskeyReveal, { requestId, round: 0, nonce: nonce() })).status).toBe(409);
+    const wrongBit = (Number(mine.digits) & 1) ^ 1;
+    const value = nonce();
+    const johnKey = john.contacts.identity().publicKey;
+    const myKey = me.contacts.identity().publicKey;
+    const commitment = passkeyCommit(value, requestId, 0, johnKey, myKey, wrongBit);
+    expect((await post(routes.pairPasskeyCommit, { requestId, round: 0, commitment })).ok).toBe(true);
+    const answer = (await (await post(routes.pairPasskeyReveal, { requestId, round: 0, nonce: value })).json()) as Record<string, unknown>;
+    expect(answer).toEqual({ wrong: true, triesLeft: 2 });
   });
 
   // The digits prove nobody sits in the middle only if they're never sent: each side works them out.

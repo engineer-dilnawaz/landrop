@@ -12,7 +12,11 @@ export interface Pairing {
   mode: PairMode;
   /** This laptop asked; otherwise the other one did. */
   asker: boolean;
+  /** The step to check or type the code has opened. In type mode only the side showing the code gets digits. */
+  ready?: boolean;
   digits?: string;
+  /** Type mode, on the showing side: a wrong code was typed, so this is a new one. */
+  newCode?: boolean;
   /** Wrong codes typed so far leave this many tries. */
   triesLeft?: number;
   /** This side said the digits match and waits for the other. */
@@ -66,7 +70,9 @@ export function PairSheet({
           </p>
         ) : pairing.mode === "type" ? (
           <>
-            <p className="mt-1 text-[14px] text-muted">Type this code on {name}:</p>
+            <p className="mt-1 text-[14px] text-muted">
+              {pairing.newCode ? `That code was wrong. Type this new one on ${name}:` : `Type this code on ${name}:`}
+            </p>
             <Digits digits={pairing.digits} />
           </>
         ) : (

@@ -52,14 +52,14 @@ export function PairRequestSheet({
               </button>
             </div>
           </>
-        ) : !digits ? (
+        ) : !pairing.ready ? (
           <>
             <p className="mt-4 flex items-center gap-2.5 text-[15px] text-muted">
               <Spinner size={14} /> Getting the code…
             </p>
             <div className="mt-4 flex justify-end">{later}</div>
           </>
-        ) : mode === "compare" ? (
+        ) : mode === "compare" && digits ? (
           <>
             <p className="mt-1 text-[14px] text-muted">Do these digits match the ones on {name}?</p>
             <Digits digits={digits} />

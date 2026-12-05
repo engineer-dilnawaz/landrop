@@ -2,6 +2,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  createHmac,
   createPrivateKey,
   createPublicKey,
   diffieHellman,
@@ -63,6 +64,16 @@ export const nonce = (): string => randomBytes(16).toString("base64url");
 
 /** Binds the asked side to its random value before it sees the asker's. */
 export const commit = (publicKey: string, value: string): string => hash("landrop-commit", publicKey, value).toString("base64url");
+
+/**
+ * One round of proving the typed code, Bluetooth's "passkey entry": binds one bit of the code to this side's random
+ * value for this round, so a side that doesn't know the bit can only guess it, and each round halves its chance.
+ */
+export function passkeyCommit(value: string, requestId: string, round: number, committerKey: string, otherKey: string, bit: number): string {
+  const h = createHmac("sha256", value);
+  for (const part of ["landrop-passkey", requestId, String(round), committerKey, otherKey, String(bit)]) h.update(`${part.length}:${part}`);
+  return h.digest("base64url");
+}
 
 /**
  * The 6 digits both people check: from both keys and both random values, in asker-then-asked order. A device in

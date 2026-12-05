@@ -375,7 +375,9 @@ function reducer(state: State, action: Action): State {
     case "pair:code": {
       const known = state.pairings[e.requestId];
       if (!known) return state;
-      return { ...state, pairings: { ...state.pairings, [e.requestId]: { ...known, digits: e.digits } } };
+      // A second code in type mode means the one typed was wrong; the showing side gets a new one.
+      const newCode = !!known.digits && e.mode === "type";
+      return { ...state, pairings: { ...state.pairings, [e.requestId]: { ...known, ready: true, digits: e.digits, newCode } } };
     }
     case "pair:retry": {
       const known = state.pairings[e.requestId];

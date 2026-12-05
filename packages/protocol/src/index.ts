@@ -241,6 +241,34 @@ export type PairCommit = z.infer<typeof PairCommitSchema>;
 export const PairRevealSchema = z.object({ requestId: z.string().uuid(), nonce: z.string().regex(/^[A-Za-z0-9_-]{22}$/) });
 export type PairReveal = z.infer<typeof PairRevealSchema>;
 
+/** Rounds in proving a typed code: one per bit of a 6-digit code (999999 fits in 20 bits). */
+export const PASSKEY_ROUNDS = 20;
+
+/** The typing side's commitment to one bit of the code it was given, sent before it sees the other side's. */
+export const PairPasskeyCommitSchema = z.object({
+  requestId: z.string().uuid(),
+  round: z.number().int().min(0).max(PASSKEY_ROUNDS - 1),
+  commitment: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
+export type PairPasskeyCommit = z.infer<typeof PairPasskeyCommitSchema>;
+
+/** The typing side's random value for one round, revealed once it has the other side's commitment. */
+export const PairPasskeyRevealSchema = z.object({
+  requestId: z.string().uuid(),
+  round: z.number().int().min(0).max(PASSKEY_ROUNDS - 1),
+  nonce: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
+});
+export type PairPasskeyReveal = z.infer<typeof PairPasskeyRevealSchema>;
+
+/** The showing side's answer to a commitment: its own, for the same round, before it sees the typing side's value. */
+export const PairPasskeyCommittedSchema = z.object({ commitment: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+
+/** The showing side's answer to a reveal: its own value if the bit matched, or that the code was wrong. */
+export const PairPasskeyAnswerSchema = z.union([
+  z.object({ nonce: z.string().regex(/^[A-Za-z0-9_-]{22}$/) }),
+  z.object({ wrong: z.literal(true), triesLeft: z.number().int().min(0) }),
+]);
+
 /** Whether this side's person confirmed the digits. Both must say ok before either keeps the other. */
 export const PairConfirmSchema = z.object({ requestId: z.string().uuid(), ok: z.boolean() });
 export type PairConfirm = z.infer<typeof PairConfirmSchema>;
@@ -788,7 +816,8 @@ export type ServerEvent =
   /** To this computer's own window: another device asks to pair. Kept until answered, cancelled or expired. */
   | { type: "pair:incoming"; requestId: string; name: string; mode: PairMode }
   /** To this computer's own window: the 6 digits for a pairing in progress, once both random values are known. */
-  | { type: "pair:code"; requestId: string; digits: string; mode: PairMode; asker: boolean }
+  /** The code to check or type is ready. In type mode only the showing side gets digits; the typing side gets none. */
+  | { type: "pair:code"; requestId: string; digits?: string; mode: PairMode; asker: boolean }
   /** To this computer's own window: waiting for the other side. */
   | { type: "pair:waiting"; requestId: string; name: string; mode: PairMode }
   /** To this computer's own window: paired; the chat is there now. */
@@ -826,6 +855,10 @@ export const routes = {
   pairReveal: `${API_PREFIX}/pair/reveal`,
   /** POST PairConfirm (either LANDrop, to the other) → 204: its person confirmed the digits, or didn't. */
   pairConfirm: `${API_PREFIX}/pair/confirm`,
+  /** POST PairPasskeyCommit (the typing LANDrop, to the showing one) → { commitment }: one round of proving the code. */
+  pairPasskeyCommit: `${API_PREFIX}/pair/passkey-commit`,
+  /** POST PairPasskeyReveal (the typing LANDrop, to the showing one) → PairPasskeyAnswer. */
+  pairPasskeyReveal: `${API_PREFIX}/pair/passkey-reveal`,
   /** POST PairAnswerRequest (this computer's window only) → 204. */
   pairAnswer: `${API_PREFIX}/pair/answer`,
   /** POST { requestId, reason? } (this computer's window, or the other LANDrop) → 204: stop a pairing. */

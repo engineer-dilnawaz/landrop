@@ -1,13 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   PairAnswerRequestSchema,
   PairCancelSchema,
   PairCommitSchema,
   PairConfirmSchema,
+  PairPasskeyAnswerSchema,
+  PairPasskeyCommitSchema,
+  PairPasskeyCommittedSchema,
+  PairPasskeyRevealSchema,
   PairRevealSchema,
   PairStartRequestSchema,
   PairStartSchema,
+  PASSKEY_ROUNDS,
   PROTOCOL_VERSION,
   routes,
   type KnownDevice,
@@ -18,7 +23,7 @@ import type { z } from "zod";
 import { HttpError } from "./chat.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
 import type { Seen } from "./discovery.js";
-import { commit, deviceIdOf, digits, nonce } from "./pair-crypto.js";
+import { commit, deviceIdOf, digits, nonce, passkeyCommit } from "./pair-crypto.js";
 
 /** How long a request waits for the other person to answer. */
 const PAIR_EXPIRY_MS = 10 * 60 * 1000;
@@ -41,7 +46,14 @@ interface Pairing {
   theirs?: string;
   /** The asked side's commitment, kept by the asker until the asked side reveals its value. */
   commitment?: string;
+  /** The step where people check or type the code has opened. */
+  ready?: boolean;
+  /** What this side's screen shows: in type mode only the showing side (the asker) has any. */
   digits?: string;
+  /** Type mode, on the showing side: the round of the proof it expects next, and that round's values so far. */
+  proof?: { round: number; theirCommitment?: string; mine?: string };
+  /** Type mode, on the typing side: a typed code is being proven, so another can't start alongside. */
+  proving?: boolean;
   allowed?: boolean;
   confirmedHere?: boolean;
   confirmedThere?: boolean;
@@ -77,10 +89,19 @@ const parse = <S extends z.ZodType>(schema: S, data: unknown): z.infer<S> => {
 };
 
 /**
- * Pairing two LANDrops, Bluetooth's "numeric comparison" style: the asked side commits to a random value, the asker
- * reveals its own, the asked side reveals, and both work out the same 6 digits from both keys and both values,
- * which never cross the Wi-Fi. In compare mode both people check them; in type mode the asked person types the
- * digits shown on the asker's screen and their LANDrop compares. Each side keeps the other only once both confirmed.
+ * Pairing two LANDrops the way Bluetooth does. Both start by swapping keys: the asked side commits to a random value,
+ * the asker reveals its own, the asked side reveals.
+ *
+ * Compare mode ("numeric comparison"): both work out the same 6 digits from both keys and both values, which never
+ * cross the Wi-Fi, and both people check them.
+ *
+ * Type mode ("passkey entry"): the asker shows a random 6-digit code that only its screen gets; the asked person
+ * types it, and their LANDrop proves it knows the code one bit at a time over 20 rounds, each side committing to the
+ * bit before seeing the other's value. Neither side can fake a round without the bit, so a device in the middle gets
+ * through with a one-in-a-million chance. A wrong code ends the proof and the asker shows a new one, since a failed
+ * try gives away part of the old one.
+ *
+ * Each side keeps the other only once both confirmed, and in type mode each confirms only after its own check.
  */
 export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
   const pairings = new Map<string, Pairing>();
@@ -117,12 +138,60 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
     return full;
   };
 
-  /** Both random values are known: work out the digits and show them. */
-  const showDigits = (p: Pairing) => {
+  /** Type mode, on the showing side: a new random code, and the proof starts again from its first round. */
+  const newPasskey = (p: Pairing) => {
+    p.digits = String(randomInt(1_000_000)).padStart(6, "0");
+    p.proof = { round: 0 };
+    ctx.tellWindow({ type: "pair:code", requestId: p.requestId, digits: p.digits, mode: p.mode, asker: true });
+  };
+
+  /** Both random values are known: open the step where people check, show, or type the code. */
+  const showCode = (p: Pairing) => {
+    p.ready = true;
+    if (p.mode === "type") {
+      if (p.role === "asker") newPasskey(p);
+      else ctx.tellWindow({ type: "pair:code", requestId: p.requestId, mode: p.mode, asker: false });
+      return;
+    }
     const [askerKey, askedKey] = p.role === "asker" ? [self.publicKey, p.other.publicKey!] : [p.other.publicKey!, self.publicKey];
     const [askerNonce, askedNonce] = p.role === "asker" ? [p.mine, p.theirs!] : [p.theirs!, p.mine];
     p.digits = digits(askerKey, askedKey, askerNonce, askedNonce);
     ctx.tellWindow({ type: "pair:code", requestId: p.requestId, digits: p.digits, mode: p.mode, asker: p.role === "asker" });
+  };
+
+  const bitOf = (code: number, round: number) => (code >> round) & 1;
+
+  /** Type mode, on the typing side: proves to the showing side that this side was given its code, bit by bit. */
+  const prove = async (p: Pairing, code: number) => {
+    const [myKey, theirKey] = [self.publicKey, p.other.publicKey!];
+    for (let round = 0; round < PASSKEY_ROUNDS; round++) {
+      if (!pairings.has(p.requestId)) return;
+      const bit = bitOf(code, round);
+      const mine = nonce();
+      let theirCommitment: string;
+      let answer: z.infer<typeof PairPasskeyAnswerSchema>;
+      try {
+        const body = { requestId: p.requestId, round };
+        theirCommitment = parse(
+          PairPasskeyCommittedSchema,
+          await post(p.other.url, routes.pairPasskeyCommit, { ...body, commitment: passkeyCommit(mine, p.requestId, round, myKey, theirKey, bit) }),
+        ).commitment;
+        answer = parse(PairPasskeyAnswerSchema, await post(p.other.url, routes.pairPasskeyReveal, { ...body, nonce: mine }));
+      } catch {
+        return end(p, "unreachable", false);
+      }
+      if ("wrong" in answer) {
+        p.triesLeft = answer.triesLeft;
+        if (p.triesLeft <= 0) end(p, "tries", false);
+        else ctx.tellWindow({ type: "pair:retry", requestId: p.requestId, triesLeft: p.triesLeft });
+        return;
+      }
+      // The other side committed before this side revealed: a match means it holds the same code, not a guess.
+      if (passkeyCommit(answer.nonce, p.requestId, round, theirKey, myKey, bit) !== theirCommitment) return end(p, "mismatch", true);
+    }
+    // The other side only answers the last round once every bit of this side's matched its code.
+    p.confirmedThere = true;
+    await confirmHere(p, true);
   };
 
   /** Keeps the other laptop once both people confirmed. */
@@ -212,11 +281,11 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
         end(p, "unreachable", false);
         return reply.code(204).send();
       }
-      showDigits(p);
+      showCode(p);
       return reply.code(204).send();
     }
 
-    if (!p.digits) throw new HttpError(409, "The digits aren't ready yet");
+    if (!p.ready) throw new HttpError(409, "The digits aren't ready yet");
     if (answer.match !== undefined) {
       if (p.mode !== "compare") throw new HttpError(400, "This pairing types the code");
       await confirmHere(p, answer.match);
@@ -224,13 +293,13 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
     }
     if (answer.digits !== undefined) {
       if (p.mode !== "type" || p.role !== "asked") throw new HttpError(400, "The code is typed on the other device");
-      if (answer.digits === p.digits) {
-        await confirmHere(p, true);
-        return reply.code(204).send();
+      if (p.proving) throw new HttpError(409, "Still checking the last code");
+      p.proving = true;
+      try {
+        await prove(p, Number(answer.digits));
+      } finally {
+        p.proving = false;
       }
-      p.triesLeft--;
-      if (p.triesLeft <= 0) end(p, "tries", true);
-      else ctx.tellWindow({ type: "pair:retry", requestId: p.requestId, triesLeft: p.triesLeft });
       return reply.code(204).send();
     }
     throw new HttpError(400, "Say whether to allow, whether the digits match, or type them");
@@ -296,24 +365,55 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
       return reply.code(204).send();
     }
     p.theirs = r.nonce;
-    showDigits(p);
+    showCode(p);
     return reply.code(204).send();
   });
 
   app.post(routes.pairConfirm, async (request, reply) => {
     const c = parse(PairConfirmSchema, request.body);
     const p = fromOther(request, c.requestId);
-    if (!p.digits) throw new HttpError(409, "Out of turn");
+    if (!p.ready) throw new HttpError(409, "Out of turn");
     if (!c.ok) {
       end(p, "mismatch", false);
       return reply.code(204).send();
     }
+    // Only the other side's word: in type mode this side keeps it only after its own proof check, too.
     p.confirmedThere = true;
-    reply.code(204).send();
-    // In type mode the asker's person has nothing to press: the other side's check stands for both.
-    if (p.mode === "type" && p.role === "asker" && !p.confirmedHere) await confirmHere(p, true);
-    else finishIfBoth(p);
-    return reply;
+    finishIfBoth(p);
+    return reply.code(204).send();
+  });
+
+  // Type mode, one round of the typing side's proof: this side commits to its own bit before seeing that side's value.
+  app.post(routes.pairPasskeyCommit, async (request) => {
+    const c = parse(PairPasskeyCommitSchema, request.body);
+    const p = fromOther(request, c.requestId);
+    if (p.role !== "asker" || !p.proof || p.proof.theirCommitment || c.round !== p.proof.round) throw new HttpError(409, "Out of turn");
+    p.proof.theirCommitment = c.commitment;
+    p.proof.mine = nonce();
+    const bit = bitOf(Number(p.digits), c.round);
+    return { commitment: passkeyCommit(p.proof.mine, p.requestId, c.round, self.publicKey, p.other.publicKey!, bit) };
+  });
+
+  // The typing side reveals its value: it must match this side's bit, or the code it typed was wrong.
+  app.post(routes.pairPasskeyReveal, async (request) => {
+    const r = parse(PairPasskeyRevealSchema, request.body);
+    const p = fromOther(request, r.requestId);
+    if (p.role !== "asker" || !p.proof?.theirCommitment || r.round !== p.proof.round) throw new HttpError(409, "Out of turn");
+    const bit = bitOf(Number(p.digits), r.round);
+    if (passkeyCommit(r.nonce, p.requestId, r.round, p.other.publicKey!, self.publicKey, bit) !== p.proof.theirCommitment) {
+      p.triesLeft--;
+      // The typing side hears it in this answer, so it isn't told separately.
+      if (p.triesLeft <= 0) end(p, "tries", false);
+      else newPasskey(p);
+      return { wrong: true, triesLeft: p.triesLeft };
+    }
+    const mine = p.proof.mine!;
+    p.proof = { round: r.round + 1 };
+    if (r.round === PASSKEY_ROUNDS - 1) {
+      p.confirmedHere = true;
+      finishIfBoth(p);
+    }
+    return { nonce: mine };
   });
 
   return {
