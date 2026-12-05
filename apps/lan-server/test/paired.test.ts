@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { pairChatId, routes, type Message } from "@landrop/protocol";
+import { pairChatId, routes, type Message, type ServerEvent } from "@landrop/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -275,5 +275,59 @@ describe("talking to a paired laptop", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(guest.events.some((e) => e.type === "message:created")).toBe(false);
     guest.close();
+  });
+
+  describe("the chat list", () => {
+    const welcome = async (l: Laptop, name = "Another tab") => {
+      const tab = await connect(l.base, name);
+      const w = (await tab.waitFor("session:welcome")) as Extract<ServerEvent, { type: "session:welcome" }>;
+      tab.close();
+      return w;
+    };
+
+    it("lists paired chats beside this Wi-Fi's chats in the host window", async () => {
+      const { me, john } = await laptops();
+      const sent = await say(john, me, "hello from John");
+      await until(() => texts(me, john).length === 1);
+      const w = await welcome(me);
+      expect(w.directory.find((d) => d.id === john.id)).toMatchObject({ name: "John's MacBook", paired: true, here: true });
+      expect(w.messages.find((m) => m.id === sent.id)).toMatchObject({ chatId: pairChatId(john.id), senderId: john.id });
+      const mine = await say(me, john, "hi back");
+      const again = await welcome(me);
+      expect(again.messages.find((m) => m.id === mine.id)?.senderId).toBe(again.self.id);
+    });
+
+    it("never shows paired devices to a guest phone, and refuses it their chats", async () => {
+      const { me, john } = await laptops();
+      await say(john, me, "private");
+      await until(() => texts(me, john).length === 1);
+      me.flags.guests = true;
+      const guest = await connect(me.base, "Guest phone");
+      const w = await guest.waitFor("session:welcome");
+      expect(w.directory.some((d) => d.id === john.id)).toBe(false);
+      expect(w.messages.some((m) => m.chatId === pairChatId(john.id))).toBe(false);
+      expect((await guest.api("POST", routes.chatRead(pairChatId(john.id)), { upTo: Date.now() })).status).toBe(403);
+      expect((await guest.api("GET", routes.pairedSettings)).status).toBe(403);
+      guest.close();
+    });
+
+    // Hidden, not deleted: switching back shows every message again.
+    it("shows only this Wi-Fi's messages when set per Wi-Fi, and all of them again when switched back", async () => {
+      const bus = fakeDiscovery.bus();
+      const me = await laptop(bus, "Sayyam's Mac", undefined, "office");
+      const john = await laptop(bus, "John's MacBook");
+      open.push(me, john);
+      pairDirectly(me, john);
+      const here = await say(me, john, "said at the office");
+      const elsewhere: Message = { id: crypto.randomUUID(), chatId: pairChatId(john.id), senderId: "self", senderName: "", createdAt: Date.now() - 1000, text: "said at home" };
+      me.contacts.addMessage(elsewhere, "home");
+      const ids = async () => (await welcome(me)).messages.filter((m) => m.chatId === pairChatId(john.id)).map((m) => m.id);
+      expect(await (await me.window.api("GET", routes.pairedSettings)).json()).toEqual({ pairedHistory: "everywhere" });
+      expect(await ids()).toEqual([elsewhere.id, here.id]);
+      expect((await me.window.api("PUT", routes.pairedSettings, { pairedHistory: "perWifi" })).status).toBe(200);
+      expect(await ids()).toEqual([here.id]);
+      expect((await me.window.api("PUT", routes.pairedSettings, { pairedHistory: "everywhere" })).status).toBe(200);
+      expect(await ids()).toEqual([elsewhere.id, here.id]);
+    });
   });
 });

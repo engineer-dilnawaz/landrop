@@ -20,6 +20,7 @@ import {
   MAX_FOLDER_LIST_BYTES,
   MAX_TEXT_LENGTH,
   MarkReadRequestSchema,
+  PairedSettingsSchema,
   PROTOCOL_VERSION,
   SubmitChecksumRequestSchema,
   UpdateChatMetaRequestSchema,
@@ -394,6 +395,17 @@ export async function buildApp({
           .catch((err) => app.log.debug(err, "the fallback scan failed"));
       },
     });
+  app.get(routes.pairedSettings, async (request) => {
+    windowSession(request);
+    return { pairedHistory: paired!.contacts.pairedHistory() };
+  });
+  app.put(routes.pairedSettings, async (request) => {
+    windowSession(request);
+    const { pairedHistory } = parse(PairedSettingsSchema, request.body);
+    paired!.contacts.setPairedHistory(pairedHistory);
+    return { pairedHistory };
+  });
+
   /** The window's session for a paired chat's route; guests get 403. */
   const windowSession = (request: FastifyRequest) => {
     const session = authenticate(request);
@@ -560,11 +572,14 @@ export async function buildApp({
             self: session.device,
             token: session.token,
             online: online(),
-            directory: store.directory(),
+            // This laptop's paired devices and chats are its own window's, never a guest's.
+            directory: [...store.directory(), ...(session.host && paired ? paired.contacts.paired().map(listed) : [])],
             // The background connection only needs names, for its notifications: no history.
-            messages: session.background ? [] : store.history(session.device.id, HISTORY_LIMIT),
+            messages: session.background
+              ? []
+              : [...store.history(session.device.id, HISTORY_LIMIT), ...(session.host && pairedChat ? pairedChat.history(session.device) : [])],
             groups: store.groupsOf(session.device.id),
-            reads: store.readsFor(session.device.id),
+            reads: [...store.readsFor(session.device.id), ...(session.host && pairedChat ? pairedChat.reads(session.device) : [])],
             chatMeta: store.metaFor(session.device.id),
             isHost: isHost(request.socket.remoteAddress),
             qrScans,

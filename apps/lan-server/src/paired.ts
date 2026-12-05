@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { pairChatId, PeerEventSchema, routes, type Attachment, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
+import { pairChatId, PeerEventSchema, routes, type Attachment, type ChatRead, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
 import { HttpError } from "./chat.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
 import { signedHeaders, verify } from "./pair-crypto.js";
@@ -462,9 +462,15 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
 
     clips: () => contacts.clips().map((c) => ({ ...c, copies: [] })),
 
-    /** This laptop's paired chats as one window tab sees them. */
+    /** This laptop's paired chats as one window tab sees them: only this Wi-Fi's messages when set per Wi-Fi. */
     history(window: { id: string; name: string }): Message[] {
-      return contacts.paired().flatMap((d) => contacts.messages(pairChatId(d.id)).map((m) => shown(m, window)));
+      const filter = contacts.pairedHistory() === "perWifi" ? { network: ctx.networkId } : {};
+      return contacts.paired().flatMap((d) => contacts.messages(pairChatId(d.id), filter).map((m) => shown(m, window)));
+    },
+
+    /** How far each side read each paired chat, with "self" as this window tab's device. */
+    reads(window: { id: string }): ChatRead[] {
+      return contacts.reads().map((r) => (r.deviceId === "self" ? { ...r, deviceId: window.id } : r));
     },
 
     close() {
