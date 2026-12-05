@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { pairChatId, PeerEventSchema, routes, type Attachment, type ChatRead, type HistoryMessage, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
+import { pairChatId, PeerEventSchema, routes, SealedPeerEventSchema, type Attachment, type ChatRead, type HistoryMessage, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
 import { HttpError } from "./chat.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
-import { signedHeaders, verify } from "./pair-crypto.js";
+import { open, openStream, seal, sealedSize, sealStream, sharedKey, signedHeaders, verify } from "./pair-crypto.js";
 
 /** Requests between paired laptops carry their exact bytes, so the signature can be checked over them. */
 export const PEER_CONTENT_TYPE = "application/landrop-peer+json";
@@ -54,13 +54,25 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   const filePath = (id: string) => join(contacts.filesDir, id);
   /** Checksums of uploads received from the window, until it confirms them. */
   const uploaded = new Map<string, string>();
+
+  // Everything between paired laptops travels sealed under the key only the two of them can work out.
+  const keys = new Map<string, Buffer>();
+  const keyFor = (device: PairedDevice) => {
+    let key = keys.get(device.publicKey);
+    if (!key) keys.set(device.publicKey, (key = sharedKey(self, device.publicKey)));
+    return key;
+  };
+  /** A request body carrying `event` sealed; labelled with its sender, so it can't be passed back as the other's. */
+  const sealedBody = (device: PairedDevice, event: PeerEvent) =>
+    JSON.stringify({ sealed: seal(keyFor(device), JSON.stringify(event), `landrop-event:${self.id}`) });
+  const fileLabel = (id: string) => `landrop-file:${id}`;
   const updated = (message: Message) => {
     contacts.updateMessage(message);
     ctx.tellWindow((w) => ({ type: "message:updated", message: shown(message, w.device) }));
   };
 
   /** Writes `body` to the file for message `id`, at most `size` bytes, returning its SHA-256 once it's all there. */
-  async function store(id: string, body: Readable | AsyncIterable<Uint8Array>, size: number): Promise<string> {
+  async function store(id: string, body: Readable | AsyncIterable<Uint8Array>, size: number, ...through: Transform[]): Promise<string> {
     const hash = createHash("sha256");
     let received = 0;
     const meter = new Transform({
@@ -73,7 +85,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     });
     const partial = `${filePath(id)}.part`;
     try {
-      await pipeline(body, meter, createWriteStream(partial));
+      await pipeline([body instanceof Readable ? body : Readable.from(body), ...through, meter, createWriteStream(partial)]);
       if (received !== size) throw new HttpError(400, "Upload incomplete");
       await rename(partial, filePath(id));
     } catch (err) {
@@ -93,7 +105,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const path = routes.peerFile(message.id);
       const res = await fetch(device.url + path, { headers: signedHeaders(self, "GET", path, "") });
       if (!res.ok || !res.body) return;
-      const sha256 = await store(message.id, Readable.fromWeb(res.body as never), attachment.size);
+      const sha256 = await store(message.id, Readable.fromWeb(res.body as never), attachment.size, openStream(keyFor(device), fileLabel(message.id), attachment.size));
       if (sha256 !== attachment.sha256) {
         await rm(filePath(message.id), { force: true });
         return;
@@ -145,7 +157,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         // Once unpaired, only the news of it still goes.
         if (!device || !next || (device.unpaired && next.event.type !== "unpair")) return;
         if (!device.url) return ctx.onUnreachable(id);
-        const body = JSON.stringify(next.event);
+        const body = sealedBody(device, next.event);
         const res = await fetch(device.url + routes.peerEvents, {
           method: "POST",
           headers: { ...signedHeaders(self, "POST", routes.peerEvents, body), "content-type": PEER_CONTENT_TYPE },
@@ -175,7 +187,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   /** Typing goes as it happens, never queued. */
   const typingTo = (device: PairedDevice, event: PeerEvent) => {
     if (!device.url || device.unpaired) return;
-    const body = JSON.stringify(event);
+    const body = sealedBody(device, event);
     void fetch(device.url + routes.peerEvents, {
       method: "POST",
       headers: { ...signedHeaders(self, "POST", routes.peerEvents, body), "content-type": PEER_CONTENT_TYPE },
@@ -272,11 +284,13 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
 
   app.post(routes.peerEvents, async (request, reply) => {
     const device = fromPaired(request);
+    // Only sealed news is heard: anything in the clear, or changed on the way, is refused.
     let parsed: unknown;
     try {
-      parsed = JSON.parse(request.body as string);
+      const { sealed } = SealedPeerEventSchema.parse(JSON.parse(request.body as string));
+      parsed = JSON.parse(open(keyFor(device), sealed, `landrop-event:${device.id}`).toString());
     } catch {
-      throw new HttpError(400, "Not JSON");
+      throw new HttpError(400, "Not sealed for this laptop");
     }
     const result = PeerEventSchema.safeParse(parsed);
     if (!result.success) throw new HttpError(400, "Unknown news");
@@ -393,7 +407,10 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     if (!message || message.chatId !== pairChatId(device.id) || message.attachment?.status !== "ready") {
       throw new HttpError(404, "No such file");
     }
-    return reply.header("content-type", "application/octet-stream").header("content-length", message.attachment.size).send(createReadStream(filePath(message.id)));
+    return reply
+      .header("content-type", "application/octet-stream")
+      .header("content-length", sealedSize(message.attachment.size))
+      .send(createReadStream(filePath(message.id)).pipe(sealStream(keyFor(device), fileLabel(message.id))));
   });
 
   // ---------- From this laptop's window ----------

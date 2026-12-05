@@ -5,7 +5,7 @@ import { z } from "zod";
  * Bump PROTOCOL_VERSION on any incompatible change; the server refuses
  * clients that speak a different version instead of misinterpreting them.
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 export const DEFAULT_LAN_PORT = 4545;
 
 /**
@@ -488,6 +488,15 @@ const HistoryMessageSchema = PeerMessageSchema.omit({ chatId: true }).extend({
   network: z.string().max(200).optional(),
 });
 export type HistoryMessage = z.infer<typeof HistoryMessageSchema>;
+
+/**
+ * How every PeerEvent travels: its JSON sealed with AES-256-GCM (12-byte IV, ciphertext, 16-byte tag, base64url) under
+ * the key both paired devices derive by ECDH from their P-256 keys and HKDF-SHA256 (salt "landrop-pair-v1", info both
+ * public keys sorted and joined by "."), with the label "landrop-event:<sender id>" as associated data. Files from
+ * routes.peerFile come in 64 KB pieces sealed the same way: an 8-byte random start, then each piece with the IV
+ * start‖piece number and the label "landrop-file:<message id>:<piece number>:<1 if last, else 0>".
+ */
+export const SealedPeerEventSchema = z.object({ sealed: z.string().min(1) });
 
 export const PeerEventSchema = z.union([
   z.object({ type: z.literal("message"), message: PeerMessageSchema }),

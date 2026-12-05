@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fakeDiscovery } from "../src/discovery.js";
 import { startHost } from "../src/host.js";
 import type { Network } from "../src/network.js";
-import { signedHeaders } from "../src/pair-crypto.js";
+import { seal, sharedKey, signedHeaders } from "../src/pair-crypto.js";
 import { connect, laptop, pairDirectly, type Laptop } from "./peers.js";
 
 const open: Laptop[] = [];
@@ -100,7 +100,8 @@ describe("talking to a paired laptop", () => {
   // Anyone on the Wi-Fi can reach these routes; only the paired laptop's own key may say anything there.
   it("refuses news from an unpaired device, a forged signature or a replayed request", async () => {
     const { me, john } = await laptops();
-    const body = JSON.stringify({ type: "message", message: { id: crypto.randomUUID(), chatId: pairChatId(me.id), createdAt: Date.now(), text: "hey" } });
+    const event = JSON.stringify({ type: "message", message: { id: crypto.randomUUID(), chatId: pairChatId(me.id), createdAt: Date.now(), text: "hey" } });
+    const body = JSON.stringify({ sealed: seal(sharedKey(john.contacts.identity(), me.contacts.identity().publicKey), event, `landrop-event:${john.id}`) });
     const post = (headers: Record<string, string>) =>
       fetch(me.base + routes.peerEvents, { method: "POST", headers: { ...headers, "content-type": "application/landrop-peer+json" }, body });
     const stranger = await laptop(fakeDiscovery.bus(), "Stranger");
@@ -112,6 +113,53 @@ describe("talking to a paired laptop", () => {
     expect((await post(real)).status).toBe(204);
     expect((await post(real)).status).toBe(401);
     expect(texts(me, john)).toEqual(["hey"]);
+  });
+
+  // Someone on the same Wi-Fi capturing every packet between the laptops learns nothing of what was said.
+  it("seals everything between the laptops: texts, files and history can't be read on the way", async () => {
+    const { me, john } = await laptops();
+    const seen: Buffer[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.includes("/peer/")) return realFetch(input, init);
+      if (typeof init?.body === "string") seen.push(Buffer.from(init.body));
+      const res = await realFetch(input, init);
+      seen.push(Buffer.from(await res.clone().arrayBuffer()));
+      return res;
+    };
+    try {
+      await say(me, john, "Hi John, the secret is 4242");
+      const file = await sendFile(me, john, "plans.pdf", Buffer.from("top secret plans ".repeat(5000)));
+      await until(() => john.contacts.message(file.id)?.attachment?.status === "ready");
+      expect(await download(john, file.id)).toEqual({ status: 200, bytes: Buffer.from("top secret plans ".repeat(5000)) });
+      john.contacts.clearChat(pairChatId(me.id));
+      expect((await john.window.api("POST", routes.historyAsk(me.id), { wantFiles: false })).status).toBe(204);
+      const asked = await me.window.waitFor("history:asked");
+      expect((await me.window.api("POST", routes.historyAnswer(john.id), { requestId: asked.requestId, allowed: true })).status).toBe(204);
+      await until(() => texts(john, me).includes("Hi John, the secret is 4242"));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    const wire = Buffer.concat(seen);
+    expect(wire.length).toBeGreaterThan(80_000);
+    for (const secret of ["Hi John", "4242", "top secret plans", "plans.pdf"]) expect(wire.includes(secret)).toBe(false);
+  });
+
+  it("refuses news sent in the clear, or sealed and then changed", async () => {
+    const { me, john } = await laptops();
+    const event = JSON.stringify({ type: "message", message: { id: crypto.randomUUID(), chatId: pairChatId(me.id), createdAt: Date.now(), text: "sneaky" } });
+    const post = (body: string) =>
+      fetch(me.base + routes.peerEvents, {
+        method: "POST",
+        headers: { ...signedHeaders(john.contacts.identity(), "POST", routes.peerEvents, body), "content-type": "application/landrop-peer+json" },
+        body,
+      });
+    expect((await post(event)).status).toBe(400);
+    const sealed = Buffer.from(seal(sharedKey(john.contacts.identity(), me.contacts.identity().publicKey), event, `landrop-event:${john.id}`), "base64url");
+    sealed[20] ^= 1;
+    expect((await post(JSON.stringify({ sealed: sealed.toString("base64url") })))).toMatchObject({ status: 400 });
+    expect(texts(me, john)).toEqual([]);
   });
 
   // The outbox lives with the paired contacts, not with any Wi-Fi's history, so a switch can't lose or double it.

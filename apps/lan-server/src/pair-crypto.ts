@@ -1,4 +1,18 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign as signData, verify as verifyData, type KeyObject } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  hkdfSync,
+  randomBytes,
+  sign as signData,
+  verify as verifyData,
+  type KeyObject,
+} from "node:crypto";
+import { Transform } from "node:stream";
 
 /**
  * A device's long-term identity: a P-256 key pair. P-256 because every Android version LANDrop supports has it built
@@ -75,14 +89,17 @@ export function sign(privateKey: KeyObject, request: SignedRequest): string {
   return signData("sha256", signedBytes(request), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
 }
 
+const publicKeyObject = (publicKey: string): KeyObject => {
+  const raw = Buffer.from(publicKey, "base64url");
+  return createPublicKey({
+    key: { kty: "EC", crv: "P-256", x: raw.subarray(1, 33).toString("base64url"), y: raw.subarray(33, 65).toString("base64url") },
+    format: "jwk",
+  });
+};
+
 export function verify(publicKey: string, request: SignedRequest, signature: string): boolean {
   try {
-    const raw = Buffer.from(publicKey, "base64url");
-    const key = createPublicKey({
-      key: { kty: "EC", crv: "P-256", x: raw.subarray(1, 33).toString("base64url"), y: raw.subarray(33, 65).toString("base64url") },
-      format: "jwk",
-    });
-    return verifyData("sha256", signedBytes(request), { key, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"));
+    return verifyData("sha256", signedBytes(request), { key: publicKeyObject(publicKey), dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"));
   } catch {
     return false;
   }
@@ -98,4 +115,125 @@ export function signedHeaders(identity: Identity, method: string, path: string, 
     "x-landrop-nonce": once,
     "x-landrop-sig": sign(identity.privateKey, { method, path, body, at, nonce: once }),
   };
+}
+
+// ---------- Sealing: only the two paired laptops can read what they send ----------
+
+/**
+ * The key two paired laptops share, worked out by each from its own private key and the other's public key (ECDH),
+ * so it never travels. HKDF turns the raw secret into an AES-256 key tied to these two keys.
+ */
+export function sharedKey(identity: Identity, theirPublicKey: string): Buffer {
+  const secret = diffieHellman({ privateKey: identity.privateKey, publicKey: publicKeyObject(theirPublicKey) });
+  const pair = [identity.publicKey, theirPublicKey].sort().join(".");
+  return Buffer.from(hkdfSync("sha256", secret, "landrop-pair-v1", pair, 32));
+}
+
+const TAG = 16;
+
+/**
+ * Seals `plain` with AES-256-GCM under a fresh random 12-byte IV: IV, ciphertext and tag, base64url. `label` says
+ * what it is for (who sent it, which file); opening it under any other label fails, so it can't be passed off as
+ * something else.
+ */
+export function seal(key: Buffer, plain: string | Buffer, label: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(label));
+  return Buffer.concat([iv, cipher.update(plain), cipher.final(), cipher.getAuthTag()]).toString("base64url");
+}
+
+/** Opens what `seal` made; throws if the key or label is wrong or any byte was changed. */
+export function open(key: Buffer, sealed: string, label: string): Buffer {
+  const bytes = Buffer.from(sealed, "base64url");
+  if (bytes.length < 12 + TAG) throw new Error("Too short to be sealed");
+  const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12)).setAAD(Buffer.from(label));
+  decipher.setAuthTag(bytes.subarray(bytes.length - TAG));
+  return Buffer.concat([decipher.update(bytes.subarray(12, bytes.length - TAG)), decipher.final()]);
+}
+
+/**
+ * Files go sealed in 64 KB pieces, so they stream without being held in memory. Each piece's IV is the file's random
+ * 8-byte start and the piece's number, and its label says which piece and whether it's the last: pieces can't be
+ * reordered, dropped or cut short unnoticed.
+ */
+const PIECE = 64 * 1024;
+const pieces = (size: number) => Math.max(1, Math.ceil(size / PIECE));
+const pieceIv = (start: Buffer, i: number) => {
+  const iv = Buffer.alloc(12);
+  start.copy(iv);
+  iv.writeUInt32BE(i, 8);
+  return iv;
+};
+const pieceLabel = (label: string, i: number, last: boolean) => Buffer.from(`${label}:${i}:${last ? 1 : 0}`);
+
+/** How many bytes a file of `size` bytes is once sealed. */
+export const sealedSize = (size: number): number => 8 + size + TAG * pieces(size);
+
+export function sealStream(key: Buffer, label: string): Transform {
+  const start = randomBytes(8);
+  let pending = Buffer.alloc(0);
+  let i = 0;
+  const piece = (plain: Buffer, last: boolean) => {
+    const cipher = createCipheriv("aes-256-gcm", key, pieceIv(start, i)).setAAD(pieceLabel(label, i, last));
+    i++;
+    return Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  };
+  return new Transform({
+    construct(callback) {
+      this.push(start);
+      callback();
+    },
+    transform(chunk: Buffer, _encoding, callback) {
+      pending = Buffer.concat([pending, chunk]);
+      // A full piece goes only once more follows it: the last piece is sealed as the last.
+      while (pending.length > PIECE) {
+        this.push(piece(pending.subarray(0, PIECE), false));
+        pending = pending.subarray(PIECE);
+      }
+      callback();
+    },
+    flush(callback) {
+      this.push(piece(pending, true));
+      callback();
+    },
+  });
+}
+
+/** Opens what `sealStream` made for a file of `size` bytes; errors if anything is missing, extra or changed. */
+export function openStream(key: Buffer, label: string, size: number): Transform {
+  const count = pieces(size);
+  let start: Buffer | undefined;
+  let pending = Buffer.alloc(0);
+  let i = 0;
+  const sealedLength = (n: number) => (n === count - 1 ? size - (count - 1) * PIECE : PIECE) + TAG;
+  const openPieces = (push: (b: Buffer) => void) => {
+    if (!start) {
+      if (pending.length < 8) return;
+      start = pending.subarray(0, 8);
+      pending = pending.subarray(8);
+    }
+    while (i < count && pending.length >= sealedLength(i)) {
+      const bytes = pending.subarray(0, sealedLength(i));
+      pending = pending.subarray(bytes.length);
+      const decipher = createDecipheriv("aes-256-gcm", key, pieceIv(start, i)).setAAD(pieceLabel(label, i, i === count - 1));
+      decipher.setAuthTag(bytes.subarray(bytes.length - TAG));
+      push(Buffer.concat([decipher.update(bytes.subarray(0, bytes.length - TAG)), decipher.final()]));
+      i++;
+    }
+    if (i === count && pending.length) throw new Error("More bytes than the file has");
+  };
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      pending = Buffer.concat([pending, chunk]);
+      try {
+        openPieces((b) => this.push(b));
+        callback();
+      } catch (err) {
+        callback(err as Error);
+      }
+    },
+    flush(callback) {
+      callback(i === count && !pending.length ? null : new Error("The file was cut short"));
+    },
+  });
 }
