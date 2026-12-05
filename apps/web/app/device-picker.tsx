@@ -1,7 +1,7 @@
 "use client";
 
 import { EmptyState } from "./empty-state";
-import type { NetworkDevice, NetworkDeviceKind } from "@landrop/protocol";
+import type { KnownDevice, NetworkDevice, NetworkDeviceKind } from "@landrop/protocol";
 import { ChatAvatar } from "./chat-list";
 import { useEffect, useState, type ReactNode } from "react";
 import { shareableLinks } from "./join-dialog";
@@ -30,7 +30,8 @@ export function DevicePicker({
   onInvite,
   onJoinWithLink,
   onPair,
-  pairedIds,
+  paired,
+  onUnpair,
   onRescan,
   localNetworkBlocked,
   onMerge,
@@ -47,7 +48,9 @@ export function DevicePicker({
   /** Only on the host's own window: pairs with another laptop's LANDrop, so it shows in the chats from then on. */
   onPair?: (device: { id: string; name: string }) => void;
   /** Laptops already paired with (or unpaired since), by id. */
-  pairedIds?: ReadonlySet<string>;
+  /** This laptop's paired devices, by id: shown as Paired (with Unpair) or Unpaired where they're heard. */
+  paired?: ReadonlyMap<string, KnownDevice>;
+  onUnpair?: (device: KnownDevice) => void;
   onRescan: () => void;
   /** Only on the host's own window: it alone can change the setting. */
   localNetworkBlocked?: boolean;
@@ -130,7 +133,7 @@ export function DevicePicker({
                 </button>
               </div>
             )}
-            <LanDropSection devices={otherLanDrops} onPair={onPair} pairedIds={pairedIds} />
+            <LanDropSection devices={otherLanDrops} onPair={onPair} paired={paired} onUnpair={onUnpair} />
             {onLanDrop.length === 0 && otherLanDrops.length === 0 && (
               <EmptyState kind="devices" title="No other devices yet">
                 Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
@@ -244,11 +247,13 @@ function DeviceSection({
 function LanDropSection({
   devices,
   onPair,
-  pairedIds,
+  paired,
+  onUnpair,
 }: {
   devices: NetworkDevice[];
   onPair?: (device: { id: string; name: string }) => void;
-  pairedIds?: ReadonlySet<string>;
+  paired?: ReadonlyMap<string, KnownDevice>;
+  onUnpair?: (device: KnownDevice) => void;
 }) {
   const [open, setOpen] = useState(true);
   if (!devices.length) return null;
@@ -260,7 +265,8 @@ function LanDropSection({
       <ul className="px-2" hidden={!open}>
         {devices.map((d) => {
           const { name, url, id } = d.landrop!;
-          const paired = !!id && pairedIds?.has(id);
+          const pairedDevice = id ? paired?.get(id) : undefined;
+          const isPaired = !!pairedDevice && !pairedDevice.unpaired;
           return (
             <li key={d.address + url} className="flex h-[68px] items-center gap-3.5 rounded-2xl px-3">
               <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
@@ -268,9 +274,18 @@ function LanDropSection({
               </span>
               <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                 <p className="truncate text-[15.5px] font-medium">{name}</p>
-                <p className="truncate text-[13.5px] text-muted">{paired ? "Paired" : d.address}</p>
+                <p className="truncate text-[13.5px] text-muted">{isPaired ? "Paired" : pairedDevice ? "Unpaired" : d.address}</p>
               </div>
-              {!paired && (
+              {isPaired && onUnpair && (
+                <button
+                  onClick={() => onUnpair(pairedDevice)}
+                  aria-label={`Unpair ${name}`}
+                  className="shrink-0 rounded-lg bg-danger/10 px-3.5 py-1.5 text-[13.5px] font-medium text-danger transition-colors hover:bg-danger/15 active:scale-95"
+                >
+                  Unpair
+                </button>
+              )}
+              {!isPaired && (
                 <button
                   onClick={() => (onPair && id ? onPair({ id, name }) : void window.open(url, "_blank"))}
                   aria-label={onPair && id ? `Pair with ${name}` : `Join ${name}'s LANDrop`}

@@ -368,6 +368,9 @@ export async function buildApp({
       port,
       addressOf: (request) => normalizeAddress(request.socket.remoteAddress),
       onPaired: (device) => pairedChat?.reachable(device.id),
+      onIncoming: ({ requestId, fromId, name }) => {
+        for (const id of hostDeviceIds) notifyDevice(id, { kind: "pair-request", deviceId: fromId, excerpt: name, link: `#/pair/${requestId}` });
+      },
       listed,
     });
   let lastFallbackScan = 0;
@@ -384,6 +387,9 @@ export async function buildApp({
         }
       },
       onMessage: (message) => onMessage?.({ message }),
+      onHistoryNews: (kind, device, requestId) => {
+        for (const id of hostDeviceIds) notifyDevice(id, { kind, deviceId: device.id, excerpt: device.name, link: `#/history/${encodeURIComponent(requestId)}` });
+      },
       onUnpaired: (id) => {
         const device = paired!.contacts.byId(id);
         if (device) tellWindow({ type: "device:updated", device: listed(device) });
@@ -422,15 +428,22 @@ export async function buildApp({
     chat.answerHistory(request.params.id, requestId, allowed);
     return reply.code(204).send();
   });
+  app.get(routes.historyLog(":requestId"), async (request) => {
+    windowSession(request);
+    const log = paired!.contacts.historyLog((request.params as { requestId: string }).requestId);
+    if (!log) throw new HttpError(404, "No such history request");
+    return log;
+  });
   app.get(routes.pairedSettings, async (request) => {
     windowSession(request);
-    return { pairedHistory: paired!.contacts.pairedHistory() };
+    return { pairedHistory: paired!.contacts.pairedHistory(), pairMode: paired!.contacts.pairMode() };
   });
   app.put(routes.pairedSettings, async (request) => {
     windowSession(request);
-    const { pairedHistory } = parse(PairedSettingsSchema, request.body);
-    paired!.contacts.setPairedHistory(pairedHistory);
-    return { pairedHistory };
+    const { pairedHistory, pairMode } = parse(PairedSettingsSchema.partial(), request.body);
+    if (pairedHistory) paired!.contacts.setPairedHistory(pairedHistory);
+    if (pairMode) paired!.contacts.setPairMode(pairMode);
+    return { pairedHistory: paired!.contacts.pairedHistory(), pairMode: paired!.contacts.pairMode() };
   });
 
   /** The window's session for a paired chat's route; guests get 403. */
@@ -448,17 +461,16 @@ export async function buildApp({
       return false;
     }
   };
+  /** Takes in what Bonjour (or a check) says about a LANDrop on this Wi-Fi. */
+  let hear: (d: Seen) => void = () => {};
   if (paired) {
     let closed = false;
-    const stopHearing = paired.discovery.onSeen(async (d) => {
-      const was = heard.get(d.id);
-      // A goodbye can come from an announcement just replaced (a new name): it's gone only if it doesn't answer.
-      if (d.gone && was && (await answers(was))) return;
-      // The check takes a moment, and this app may have closed (with the contacts) meanwhile.
-      if (closed) return;
+    hear = (d) => {
       const wasHere = heard.has(d.id);
       if (d.gone) heard.delete(d.id);
       else heard.set(d.id, d);
+      // The Devices list may have changed: the window fetches it again if it's showing it.
+      tellWindow({ type: "network:changed" });
       const device = paired.contacts.byId(d.id);
       if (!device) return;
       if (!d.gone) {
@@ -467,6 +479,15 @@ export async function buildApp({
       }
       // "Here" or "Away" under its name follows what's heard.
       if (wasHere !== !d.gone) tellWindow({ type: "device:updated", device: listed(paired.contacts.byId(d.id)!) });
+    };
+    const stopHearing = paired.discovery.onSeen(async (d) => {
+      const was = heard.get(d.id);
+      // A goodbye can come from an announcement just replaced (a new name): it's gone only if it doesn't answer.
+      if (d.gone && was && (await answers(was))) return;
+      // The check takes a moment: this app may have closed (with the contacts) meanwhile, or a newer
+      // announcement (a new address) arrived, which the goodbye of the old one mustn't remove.
+      if (closed || (d.gone && heard.get(d.id) !== was)) return;
+      hear(d);
     });
     app.addHook("onListen", async () => announce());
     app.addHook("onClose", async () => {
@@ -529,9 +550,11 @@ export async function buildApp({
     const blocked = devices.length === 0 && !(await neighboursReadable());
     const names = store.networkNames();
     // LANDrops heard by Bonjour, to pair with: only this computer's own window pairs.
-    const announced: NetworkDevice[] = authenticate(request).host
-      ? [...heard.values()].map((d) => ({ address: new URL(d.url).hostname, kind: "computer" as const, landrop: { name: d.name, url: d.url, id: d.id } }))
-      : [];
+    // One that quit without a goodbye (crashed, lost power) is forgotten once it doesn't answer as itself.
+    const forWindow = authenticate(request).host;
+    const alive = forWindow ? (await Promise.all([...heard.values()].map(async (d) => ((await answers(d)) ? d : undefined)))).filter((d) => !!d) : [];
+    if (forWindow) for (const d of [...heard.values()]) if (!alive.includes(d)) hear({ ...d, gone: true });
+    const announced: NetworkDevice[] = alive.map((d) => ({ address: new URL(d.url).hostname, kind: "computer" as const, landrop: { name: d.name, url: d.url, id: d.id } }));
     const scanned = devices.filter((d) => !announced.some((a) => a.landrop!.url === d.landrop?.url || (d.landrop?.id && a.landrop!.id === d.landrop.id)));
     return {
       devices: [

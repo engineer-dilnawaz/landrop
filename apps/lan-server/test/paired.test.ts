@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { pairChatId, routes, type Message, type ServerEvent } from "@landrop/protocol";
+import { pairChatId, routes, type HistoryLog, type Message, type ServerEvent } from "@landrop/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -380,6 +380,43 @@ describe("talking to a paired laptop", () => {
       expect(await download(me, file.id)).toEqual({ status: 200, bytes: Buffer.from("the photo bytes") });
     });
 
+    // Each request is kept as a record on both laptops, with an alert at every step, so either person can see later
+    // who asked when, when it was allowed, and what came back.
+    it("keeps the story of a request on both laptops, with an alert at each step", async () => {
+      const { me, john } = await laptops();
+      await say(me, john, "one");
+      await say(john, me, "two");
+      await sendFile(john, me, "photo.pdf", Buffer.from("the photo bytes"));
+      await say(me, john, "three");
+      await until(() => story(me, john).length === 4 && story(john, me).length === 4);
+      expect((await me.window.api("DELETE", routes.chat(pairChatId(john.id)))).status).toBe(204);
+      const alert = (l: Laptop, kind: string) => l.window.waitFor("notification:created", (e) => e.notification.kind === kind);
+      const asked = await ask(me, john);
+      expect((await alert(john, "history-request")).notification).toMatchObject({ deviceId: me.id, excerpt: me.name, link: `#/history/${asked.requestId}` });
+      expect((await alert(me, "history-allowed")).notification).toMatchObject({ deviceId: john.id, link: `#/history/${asked.requestId}` });
+      await alert(me, "history-restored");
+      await alert(john, "history-sent");
+      const mine = (await (await me.window.api("GET", routes.historyLog(asked.requestId))).json()) as HistoryLog;
+      expect(mine).toMatchObject({ requestId: asked.requestId, deviceId: john.id, role: "asked", wantFiles: true, allowed: true, total: 4, files: 1, restored: 4, restoredFiles: 1 });
+      expect(mine.askedAt).toBeLessThanOrEqual(mine.answeredAt!);
+      expect(mine.answeredAt).toBeLessThanOrEqual(mine.doneAt!);
+      const johns = (await (await john.window.api("GET", routes.historyLog(asked.requestId))).json()) as HistoryLog;
+      expect(johns).toMatchObject({ deviceId: me.id, role: "gave", allowed: true, total: 4, files: 1 });
+      expect(johns.doneAt).toBeGreaterThanOrEqual(johns.answeredAt!);
+    });
+
+    it("records a declined request, and tells the asker", async () => {
+      const { me, john } = await laptops();
+      await say(john, me, "kept private");
+      await until(() => texts(me, john).length === 1);
+      const asked = await ask(me, john, false);
+      await me.window.waitFor("notification:created", (e) => e.notification.kind === "history-declined");
+      const mine = (await (await me.window.api("GET", routes.historyLog(asked.requestId))).json()) as HistoryLog;
+      expect(mine).toMatchObject({ role: "asked", allowed: false, restored: 0 });
+      // Nobody else's records: a guest on the Wi-Fi can't read it.
+      expect((await john.window.api("GET", routes.historyLog("not-a-request"))).status).toBe(404);
+    });
+
     it("doesn't double anything when asked twice", async () => {
       const { me, john } = await laptops();
       await say(me, john, "only once");
@@ -467,6 +504,27 @@ describe("talking to a paired laptop", () => {
     const seenByGuest = (await (await guest.api("GET", routes.network)).json()) as { devices: { landrop?: { id?: string } }[] };
     expect(seenByGuest.devices.some((d) => d.landrop?.id === john.id)).toBe(false);
     guest.close();
+    // A guest asking forgets nothing for the window.
+    me.flags.guests = false;
+    const again = (await (await me.window.api("GET", routes.network)).json()) as { devices: { landrop?: { id?: string } }[] };
+    expect(again.devices.some((d) => d.landrop?.id === john.id)).toBe(true);
+  });
+
+  // The Devices list is live: a LANDrop that quit without a goodbye (crashed, lost power) drops off once it doesn't
+  // answer, and the window hears whenever the list may have changed so it can show it at once.
+  it("keeps the Devices list live, without LANDrops that have gone quiet", async () => {
+    const bus = fakeDiscovery.bus();
+    const me = await laptop(bus, "Sayyam's Mac");
+    open.push(me);
+    me.discovery.seen({ id: "f".repeat(32), name: "Gone Mac", url: "http://127.0.0.1:9", v: 11 });
+    await me.window.waitFor("network:changed");
+    const list = async () => ((await (await me.window.api("GET", routes.network)).json()) as { devices: { landrop?: { id?: string } }[] }).devices;
+    expect((await list()).some((d) => d.landrop?.id === "f".repeat(32))).toBe(false);
+    me.window.events.length = 0;
+    const john = await laptop(bus, "John's MacBook");
+    open.push(john);
+    await me.window.waitFor("network:changed");
+    expect((await list()).some((d) => d.landrop?.id === john.id)).toBe(true);
   });
 
   describe("the chat list", () => {
@@ -514,7 +572,7 @@ describe("talking to a paired laptop", () => {
       const elsewhere: Message = { id: crypto.randomUUID(), chatId: pairChatId(john.id), senderId: "self", senderName: "", createdAt: Date.now() - 1000, text: "said at home" };
       me.contacts.addMessage(elsewhere, "home");
       const ids = async () => (await welcome(me)).messages.filter((m) => m.chatId === pairChatId(john.id)).map((m) => m.id);
-      expect(await (await me.window.api("GET", routes.pairedSettings)).json()).toEqual({ pairedHistory: "everywhere" });
+      expect(await (await me.window.api("GET", routes.pairedSettings)).json()).toEqual({ pairedHistory: "everywhere", pairMode: "type" });
       expect(await ids()).toEqual([elsewhere.id, here.id]);
       expect((await me.window.api("PUT", routes.pairedSettings, { pairedHistory: "perWifi" })).status).toBe(200);
       expect(await ids()).toEqual([here.id]);

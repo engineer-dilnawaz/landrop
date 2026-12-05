@@ -62,6 +62,8 @@ export interface PairingContext {
   port(): number;
   /** Where a request from another LANDrop came from. */
   addressOf(request: FastifyRequest): string;
+  /** Another laptop asks to pair: kept in the window's Alerts, so a request closed by mistake can be opened again. */
+  onIncoming(request: { requestId: string; fromId: string; name: string }): void;
   /** A device was just paired (or paired again). */
   onPaired(device: PairedDevice): void;
   /** How a paired device is listed in the window. */
@@ -155,7 +157,7 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
 
   app.post(routes.pairStart, async (request) => {
     ctx.windowOnly(request);
-    const { deviceId, mode } = parse(PairStartRequestSchema, request.body);
+    const { deviceId, mode = ctx.contacts.pairMode() } = parse(PairStartRequestSchema, request.body);
     const other = ctx.heard(deviceId);
     if (!other) throw new HttpError(404, "That device isn't on this Wi-Fi now. Check LANDrop is open there.");
     if (other.v < PROTOCOL_VERSION) throw new HttpError(426, OUTDATED);
@@ -265,6 +267,7 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
       mine: nonce(),
     });
     ctx.tellWindow({ type: "pair:incoming", requestId: start.requestId, name: start.name, mode: start.mode });
+    ctx.onIncoming({ requestId: start.requestId, fromId: start.fromId, name: start.name });
     return reply.code(202).send({});
   });
 

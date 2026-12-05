@@ -16,7 +16,6 @@ import {
   previewKind,
   privateChatId,
   routes,
-  type PairMode,
   type PairedSettings,
   type ClientMessage,
   type AppNotification,
@@ -27,6 +26,7 @@ import {
   type Device,
   type ChatMeta,
   type Group,
+  type HistoryLog,
   type KnownDevice,
   type Message,
   type MessageInfo,
@@ -42,7 +42,8 @@ import { claimHandover, finishPasskey, moveToLocalName, passkeyLabel, shouldTryL
 import { DevicePicker, JoinLinkPane, type PickableDevice } from "./device-picker";
 import { GroupInfoSheet, GroupMembersSheet, type Contact } from "./group-sheets";
 import { JoinPane } from "./join-dialog";
-import { HistoryCard, PairCard } from "./pair-card";
+import { HistoryCard, PairRequestSheet } from "./pair-card";
+import { HistoryLogSheet } from "./history-log";
 import { pairFailedText } from "./pair-code";
 import { PairSheet, type Pairing } from "./pair-sheet";
 import {
@@ -316,6 +317,9 @@ function reducer(state: State, action: Action): State {
       return state;
     case "chat:meta":
       return { ...state, meta: { ...state.meta, [e.meta.chatId]: e.meta } };
+    case "network:changed":
+      // Handled where the Devices list is fetched.
+      return state;
     case "device:updated":
       // The host sends the whole device, so a removed photo really is gone.
       return { ...state, devices: { ...state.devices, [e.device.id]: e.device } };
@@ -809,6 +813,8 @@ export default function LanDrop() {
           if (shouldTryLocalName()) void moveToLocalName(serverBase(), event.token, naming).then((moved) => !moved && naming && welcome());
           else if (naming) welcome();
         }
+        // The LANDrops heard on the Wi-Fi changed: the Devices list, if open, is fetched again.
+        if (event.type === "network:changed") return setNetworkChanged((n) => n + 1);
         if (event.type === "stream:request") {
           return void serveLiveRange(event, liveFilesRef.current, liveAnnouncementsRef.current, tokenRef.current);
         }
@@ -854,6 +860,19 @@ export default function LanDrop() {
         setSettingsPage(undefined);
         setInviting(false);
         setPanel(tab);
+      }
+      // The desktop's alert for a request to pair: show that request again (it may still be arriving).
+      const pair = /^#\/pair\/([^/]+)/.exec(location.hash);
+      if (pair) {
+        history.replaceState(history.state, "", location.pathname + location.search);
+        const requestId = decodeURIComponent(pair[1]);
+        setLaterPairings((later) => new Set([...later].filter((id) => id !== requestId)));
+      }
+      // The desktop's alert for a step of a history request: its record.
+      const historyLog = /^#\/history\/([^/]+)/.exec(location.hash);
+      if (historyLog) {
+        history.replaceState(history.state, "", location.pathname + location.search);
+        setHistoryLogId(decodeURIComponent(historyLog[1]));
       }
       const id = chatIdFromHash();
       chatIdRef.current = id;
@@ -917,7 +936,9 @@ export default function LanDrop() {
     }
   }, [state.readAt, state.reads, state.self, state.token]);
 
-  // Rescanned each time the picker opens; the previous list stays up meanwhile.
+  // Rescanned each time the picker opens, and again whenever the host hears a LANDrop come or go; the previous list
+  // stays up meanwhile.
+  const [networkChanged, setNetworkChanged] = useState(0);
   const token = state.token;
   useEffect(() => {
     if (!picking || !token) return;
@@ -933,7 +954,7 @@ export default function LanDrop() {
     return () => {
       cancelled = true;
     };
-  }, [picking, token, networkScan]);
+  }, [picking, token, networkScan, networkChanged]);
 
   /** `messageId`: brings that message into view, as a notification or a notice's Show button does. */
   function openChat(id: string | undefined, messageId?: string) {
@@ -988,6 +1009,10 @@ export default function LanDrop() {
   /** Sends one message over the live connection; offline, says so rather than dropping it silently. */
   /** Opens what an alert is about: a chat, or a tab. */
   function openLink(link: string) {
+    const pair = /^#\/pair\/([^/]+)/.exec(link);
+    if (pair) return reopenPairing(decodeURIComponent(pair[1]));
+    const historyLog = /^#\/history\/([^/]+)/.exec(link);
+    if (historyLog) return setHistoryLogId(decodeURIComponent(historyLog[1]));
     const chat = /^#\/chat\/([^/]+)/.exec(link);
     if (chat) {
       goTo("chats");
@@ -1652,10 +1677,11 @@ export default function LanDrop() {
   };
   // ---------- Pairing with other laptops ----------
 
-  async function startPair(mode: PairMode) {
+  /** Asks the laptop in the Pair sheet, confirming the way Settings says (typing the code unless changed there). */
+  async function startPair() {
     if (!pairingWith) return;
     try {
-      const { requestId } = await api<{ requestId: string }>(routes.pairStart, "POST", { deviceId: pairingWith.id, mode });
+      const { requestId } = await api<{ requestId: string }>(routes.pairStart, "POST", { deviceId: pairingWith.id });
       setPairingWith((p) => p && { ...p, requestId });
     } catch (err) {
       setPairingWith(undefined);
@@ -1686,7 +1712,15 @@ export default function LanDrop() {
   useEffect(() => {
     if (pairingWith?.requestId && !myPairing && pairingSeen.current === pairingWith.requestId) setPairingWith(undefined);
   }, [pairingWith, myPairing]);
-  const incomingPairings = Object.values(state.pairings).filter((p) => !p.asker);
+  /** The history request whose record is open, from its alert. */
+  const [historyLogId, setHistoryLogId] = useState<string>();
+  // Requests put off with Later stay waiting, out of sight, until their alert opens them again.
+  const [laterPairings, setLaterPairings] = useState<ReadonlySet<string>>(new Set());
+  const incomingPairing = Object.values(state.pairings).find((p) => !p.asker && !laterPairings.has(p.requestId));
+  function reopenPairing(requestId: string) {
+    if (!state.pairings[requestId]) return dispatch({ type: "notice", notice: "That request to pair has ended." });
+    setLaterPairings((later) => new Set([...later].filter((id) => id !== requestId)));
+  }
 
   async function unpair(device: KnownDevice) {
     setUnpairing(undefined);
@@ -1713,21 +1747,17 @@ export default function LanDrop() {
       dispatch({ type: "notice", notice: (err as Error).message });
     }
   }
-  /** "Paired chats history", read when Settings opens on this laptop's own window. */
-  const [pairedHistory, setPairedHistory] = useState<PairedSettings["pairedHistory"]>();
+  /** "Paired chats history" and how Pair confirms, read when Settings opens on this laptop's own window. */
+  const [pairedSettings, setPairedSettings] = useState<PairedSettings>();
   useEffect(() => {
     if (panel !== "settings" || !state.isHost || !state.token) return;
-    api<PairedSettings>(routes.pairedSettings, "GET").then(
-      (s) => setPairedHistory(s.pairedHistory),
-      () => {},
-    );
+    api<PairedSettings>(routes.pairedSettings, "GET").then(setPairedSettings, () => {});
   }, [panel, state.isHost, state.token]);
-  async function changePairedHistory(value: PairedSettings["pairedHistory"]) {
+  async function changePairedSettings(change: Partial<PairedSettings>) {
     try {
-      await api(routes.pairedSettings, "PUT", { pairedHistory: value } satisfies PairedSettings);
-      setPairedHistory(value);
-      // The chats come again with the new choice: connecting again brings the list as it is now.
-      socketRef.current?.close();
+      setPairedSettings(await api<PairedSettings>(routes.pairedSettings, "PUT", change));
+      // The chats come again with the new history choice: connecting again brings the list as it is now.
+      if (change.pairedHistory) socketRef.current?.close();
     } catch (err) {
       dispatch({ type: "notice", notice: (err as Error).message });
     }
@@ -1800,7 +1830,8 @@ export default function LanDrop() {
               }}
               onJoinWithLink={() => setJoiningLink(true)}
               onPair={state.isHost ? (d) => setPairingWith(d) : undefined}
-              pairedIds={new Set(pairedDevices.map((d) => d.id))}
+              paired={new Map(pairedDevices.map((d) => [d.id, d]))}
+              onUnpair={state.isHost ? setUnpairing : undefined}
               onInvite={() => setInviting(true)}
               onRescan={() => {
                 setNetworkDevices(undefined);
@@ -1829,20 +1860,8 @@ export default function LanDrop() {
           ) : (
             <ChatList
               top={
-                incomingPairings.length + state.historyAsks.length > 0 && (
+                state.historyAsks.length > 0 && (
                   <div className="pb-1">
-                    {incomingPairings.map((p) => (
-                      <PairCard
-                        key={p.requestId}
-                        pairing={p}
-                        onAllow={(allow) => {
-                          if (!allow) dispatch({ type: "pairing", requestId: p.requestId });
-                          void answerPair(p.requestId, { allow }, allow ? { allowed: true } : undefined);
-                        }}
-                        onMatch={(match) => void answerPair(p.requestId, { match }, match ? { confirmed: true } : undefined)}
-                        onDigits={(digits) => void answerPair(p.requestId, { digits })}
-                      />
-                    ))}
                     {state.historyAsks.map((a) => (
                       <HistoryCard key={a.requestId} name={nameOf(a.deviceId, "A paired laptop")} total={a.total} bytes={a.bytes} onAnswer={(ok) => void answerHistory(a, ok)} />
                     ))}
@@ -1910,7 +1929,7 @@ export default function LanDrop() {
                   .then((res) => res.json() as Promise<{ version?: string }>)
                   .then((health) => health.version)
               }
-              pairedHistory={state.isHost && pairedHistory ? { value: pairedHistory, onChange: (v) => void changePairedHistory(v) } : undefined}
+              paired={state.isHost && pairedSettings ? { settings: pairedSettings, onChange: (change) => void changePairedSettings(change) } : undefined}
               onBack={() => setSettingsPage(undefined)}
             />
           ) : activeChat ? (
@@ -2180,6 +2199,20 @@ export default function LanDrop() {
             onStart={startPair}
             onMatch={(match) => myPairing && void answerPair(myPairing.requestId, { match }, match ? { confirmed: true } : undefined)}
             onClose={closePairSheet}
+          />
+        )}
+        {historyLogId && <HistoryLogSheet key={historyLogId} requestId={historyLogId} load={(id) => api<HistoryLog>(routes.historyLog(id), "GET")} nameOf={(id) => nameOf(id, "A paired laptop")} onClose={() => setHistoryLogId(undefined)} />}
+        {incomingPairing && (
+          <PairRequestSheet
+            key={incomingPairing.requestId}
+            pairing={incomingPairing}
+            onAllow={(allow) => {
+              if (!allow) dispatch({ type: "pairing", requestId: incomingPairing.requestId });
+              void answerPair(incomingPairing.requestId, { allow }, allow ? { allowed: true } : undefined);
+            }}
+            onMatch={(match) => void answerPair(incomingPairing.requestId, { match }, match ? { confirmed: true } : undefined)}
+            onDigits={(digits) => void answerPair(incomingPairing.requestId, { digits })}
+            onLater={() => setLaterPairings((later) => new Set(later).add(incomingPairing.requestId))}
           />
         )}
         {unpairing && (

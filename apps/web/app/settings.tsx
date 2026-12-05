@@ -15,6 +15,7 @@ import {
   type FeedbackKind,
   type FeedbackRequest,
   type FeedbackTag,
+  type PairedSettings,
 } from "@landrop/protocol";
 import { useInstallApp } from "./install-app";
 import { CropSheet } from "./crop-sheet";
@@ -209,12 +210,12 @@ export function SettingsDetail({
   onPhoto,
   onFeedback,
   onHostVersion,
-  pairedHistory,
+  paired,
   onBack,
 }: {
   page: SettingsPage;
-  /** This laptop's own window only: how paired chats' history shows. */
-  pairedHistory?: { value: PairedHistory; onChange: (value: PairedHistory) => void };
+  /** This laptop's own window only: how paired chats' history shows, and how Pair confirms. */
+  paired?: { settings: PairedSettings; onChange: (change: Partial<PairedSettings>) => void };
   selfName?: string;
   selfId?: string;
   /** Saves a new name. */
@@ -241,7 +242,7 @@ export function SettingsDetail({
         <div key={page} className="page-in mx-auto w-full max-w-xl">
           {page === "profile" && <ProfilePage selfName={selfName} selfId={selfId} onRename={onRename} onPhoto={onPhoto} />}
           {page === "appearance" && <AppearancePage />}
-          {page === "chats" && <ChatLooks pairedHistory={pairedHistory} />}
+          {page === "chats" && <ChatLooks paired={paired} />}
           {page === "notifications" && <HostNotifications />}
           {page === "feedback" && <FeedbackPage onSend={onFeedback} />}
           {page === "about" && <AboutPage onHostVersion={onHostVersion} />}
@@ -868,7 +869,32 @@ function LiveTypingSetting() {
   );
 }
 
-type PairedHistory = "everywhere" | "perWifi";
+type PairedHistory = PairedSettings["pairedHistory"];
+
+/** How Pair confirms with another laptop: typing the code it shows, or comparing codes on both screens. */
+function PairModeSetting({ value, onChange }: { value: PairedSettings["pairMode"]; onChange: (value: PairedSettings["pairMode"]) => void }) {
+  return (
+    <div className="mt-5">
+      <h3 id="pair-mode-title" className="text-[14px] text-muted">
+        Pairing with a laptop
+      </h3>
+      <Segmented
+        label="pair-mode-title"
+        options={[
+          ["type", "Type the code"],
+          ["compare", "Compare codes"],
+        ]}
+        value={value}
+        onChange={onChange}
+      />
+      <p className="mt-2 text-[13px] text-muted">
+        {value === "type"
+          ? "This laptop shows 6 digits; type them on the other one."
+          : "Both laptops show 6 digits; check they match on both."}
+      </p>
+    </div>
+  );
+}
 
 /** This laptop's own window only: whether paired chats show every message, or only those sent on this Wi-Fi. */
 function PairedHistorySetting({ value, onChange }: { value: PairedHistory; onChange: (value: PairedHistory) => void }) {
@@ -895,7 +921,7 @@ function PairedHistorySetting({ value, onChange }: { value: PairedHistory; onCha
   );
 }
 
-function ChatLooks({ pairedHistory }: { pairedHistory?: { value: PairedHistory; onChange: (value: PairedHistory) => void } }) {
+function ChatLooks({ paired }: { paired?: { settings: PairedSettings; onChange: (change: Partial<PairedSettings>) => void } }) {
   const [accent, setAccent] = useLook("accent");
   const [text, setText] = useLook("text");
   const [wall, setWall] = useLook("wall");
@@ -906,7 +932,8 @@ function ChatLooks({ pairedHistory }: { pairedHistory?: { value: PairedHistory; 
       </h3>
       <LiveTypingSetting />
       <SendingSetting />
-      {pairedHistory && <PairedHistorySetting {...pairedHistory} />}
+      {paired && <PairedHistorySetting value={paired.settings.pairedHistory} onChange={(pairedHistory) => paired.onChange({ pairedHistory })} />}
+      {paired && <PairModeSetting value={paired.settings.pairMode} onChange={(pairMode) => paired.onChange({ pairMode })} />}
 
       {/* The real bubble and wallpaper styles, so the preview is exactly what chats will look like. */}
       <div aria-hidden className="wallpaper mt-3 flex flex-col gap-1 overflow-hidden rounded-xl px-4 py-4">

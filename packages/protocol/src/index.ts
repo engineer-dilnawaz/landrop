@@ -252,7 +252,8 @@ export const PairCancelSchema = z.object({
 });
 
 /** From this computer's own window: pair with the LANDrop device that announced `deviceId`. */
-export const PairStartRequestSchema = z.object({ deviceId: DeviceIdSchema, mode: z.enum(["compare", "type"]) });
+/** Without a mode, the one chosen in Settings (pairMode). */
+export const PairStartRequestSchema = z.object({ deviceId: DeviceIdSchema, mode: z.enum(["compare", "type"]).optional() });
 /** From this computer's own window, about a pairing in progress: Allow or Decline, then the digits matched or typed. */
 export const PairAnswerRequestSchema = z.object({
   requestId: z.string().uuid(),
@@ -261,7 +262,11 @@ export const PairAnswerRequestSchema = z.object({
   digits: z.string().regex(/^[0-9]{6}$/).optional(),
 });
 /** Paired chats show every message, or only the ones that reached this computer on the Wi-Fi it's on now. */
-export const PairedSettingsSchema = z.object({ pairedHistory: z.enum(["everywhere", "perWifi"]) });
+export const PairedSettingsSchema = z.object({
+  pairedHistory: z.enum(["everywhere", "perWifi"]),
+  /** How Pair confirms: typing the code shown on the other laptop (the default), or comparing codes on both. */
+  pairMode: z.enum(["compare", "type"]),
+});
 export type PairedSettings = z.infer<typeof PairedSettingsSchema>;
 export const HistoryAskRequestSchema = z.object({ wantFiles: z.boolean() });
 export const HistoryAnswerRequestSchema = z.object({ requestId: z.string().uuid(), allowed: z.boolean() });
@@ -527,6 +532,8 @@ export const PeerEventSchema = z.union([
     allowed: z.boolean(),
     total: z.number().int().nonnegative().optional(),
     bytes: z.number().int().nonnegative().optional(),
+    /** How many of the messages carry a file. */
+    files: z.number().int().nonnegative().optional(),
   }),
   /** Part of an allowed history, oldest first; `done` on the last. */
   z.object({ type: z.literal("history:batch"), requestId: z.string().uuid(), messages: z.array(HistoryMessageSchema).max(200), done: z.boolean() }),
@@ -634,14 +641,46 @@ export interface ClipCopy {
 export interface AppNotification {
   id: string;
   at: number;
-  kind: "joined" | "clip-copied" | "clip-unshared";
-  /** Who joined, copied or stopped sharing. */
+  kind:
+    | "joined"
+    | "clip-copied"
+    | "clip-unshared"
+    | "pair-request"
+    | "history-request"
+    | "history-allowed"
+    | "history-declined"
+    | "history-restored"
+    | "history-sent";
+  /** Who joined, copied, stopped sharing, asks to pair, or the paired laptop a history request is with. */
   deviceId: string;
-  /** The start of the clipboard entry it's about. */
+  /** The start of the clipboard entry it's about; for pairing and history, the other laptop's name (it isn't a device here). */
   excerpt?: string;
   /** Where tapping it goes: an address in the app, like "#/clipboard" or "#/chat/<id>". */
   link: string;
   read: boolean;
+}
+
+/**
+ * One request for a paired chat's history, as this laptop keeps it: "asked" when this laptop asked for its copy,
+ * "gave" when the other laptop asked this one.
+ */
+export interface HistoryLog {
+  requestId: string;
+  /** The paired laptop on the other side. */
+  deviceId: string;
+  role: "asked" | "gave";
+  wantFiles: boolean;
+  askedAt: number;
+  answeredAt?: number;
+  allowed?: boolean;
+  /** What the giver had: messages, and the files among them. */
+  total?: number;
+  files?: number;
+  /** The last part arrived (asked) or reached the other laptop (gave). */
+  doneAt?: number;
+  /** Asked only: messages new to this laptop, and the files among them (each is then fetched). */
+  restored?: number;
+  restoredFiles?: number;
 }
 
 /** A notification in words, with each device's current name. */
@@ -655,6 +694,18 @@ export function describeNotification(n: Pick<AppNotification, "kind" | "deviceId
       return `${who} copied${quoted}`;
     case "clip-unshared":
       return `${who} stopped sharing${n.excerpt ? ` “${n.excerpt}”` : " a clipboard entry"}`;
+    case "pair-request":
+      return `${n.excerpt ?? who} wants to pair`;
+    case "history-request":
+      return `${n.excerpt ?? who} asks for your chat history`;
+    case "history-allowed":
+      return `${n.excerpt ?? who} is sending your chat history`;
+    case "history-declined":
+      return `${n.excerpt ?? who} declined to send your chat history`;
+    case "history-restored":
+      return `Your chat history from ${n.excerpt ?? who} is back`;
+    case "history-sent":
+      return `Your chat history reached ${n.excerpt ?? who}`;
   }
 }
 
@@ -716,6 +767,8 @@ export type ServerEvent =
   | { type: "qr:scanned"; scans: number }
   /** To everyone: a device changed its profile photo. */
   | { type: "device:updated"; device: KnownDevice }
+  /** This laptop's window only: the LANDrops heard on the Wi-Fi changed, so the Devices list may have. */
+  | { type: "network:changed" }
   /** To a chat's members: its pinned message or name changed. */
   | { type: "chat:meta"; meta: ChatMeta }
   /** To a chat's members: one of them has read further. */
@@ -785,6 +838,8 @@ export const routes = {
   historyAsk: (id: string) => `${API_PREFIX}/paired/${id}/history/ask`,
   /** POST HistoryAnswerRequest (this computer's window only) → 204: allow or decline that device's request. */
   historyAnswer: (id: string) => `${API_PREFIX}/paired/${id}/history/answer`,
+  /** The record of one history request, on this laptop: who asked when, the answer, and what came back. */
+  historyLog: (requestId: string) => `${API_PREFIX}/paired/history-log/${requestId}`,
   /** POST PeerEvent, signed by a paired device → 204: news from it about the chat with it. */
   peerEvents: `${API_PREFIX}/peer/events`,
   /** GET, signed by a paired device (and optionally Range) → the bytes of a file in the chat with it. */

@@ -41,6 +41,8 @@ export interface PairedContext {
   onUnreachable(id: string): void;
   /** A paired device's pairing ended, from either side: its entry in the window changes. */
   onUnpaired(id: string): void;
+  /** A step of a history request, for the window's Alerts; the alert opens the request's record. */
+  onHistoryNews(kind: "history-request" | "history-allowed" | "history-declined" | "history-restored" | "history-sent", device: PairedDevice, requestId: string): void;
 }
 
 /**
@@ -167,6 +169,11 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         // Refused for what it says (not who sent it): dropping it lets the rest through rather than blocking forever.
         if (res.ok || res.status === 400) contacts.done(next.seq);
         else return ctx.onUnreachable(id);
+        // The last part of a history reached the laptop that asked for it.
+        if (res.ok && next.event.type === "history:batch" && next.event.done) {
+          contacts.logHistory(next.event.requestId, { doneAt: Date.now() });
+          ctx.onHistoryNews("history-sent", device, next.event.requestId);
+        }
       }
     } catch (err) {
       app.log.debug(err, "a paired device couldn't be reached");
@@ -226,6 +233,8 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   /** Merges part of a history by id: what's already here stays as it is, so asking twice doubles nothing. */
   const merge = (device: PairedDevice, messages: HistoryMessage[], wantFiles: boolean) => {
     const chatId = pairChatId(device.id);
+    let restored = 0;
+    let restoredFiles = 0;
     const ours = (id: string | undefined) => (id === self.id ? "self" : id);
     for (const m of messages) {
       const senderId = ours(m.senderId);
@@ -246,11 +255,15 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       };
       if (!message.text && !message.attachment) continue;
       if (contacts.addMessage(message, m.network ?? ctx.networkId)) {
+        restored++;
+        if (message.attachment) restoredFiles++;
         ctx.tellWindow((w) => ({ type: "message:created", message: shown(message, w.device) }));
         void fetchFile(device, message);
       }
     }
+    return { restored, restoredFiles };
   };
+  const filesIn = (messages: HistoryMessage[]) => messages.filter((m) => m.attachment).length;
 
   // ---------- Receiving ----------
 
@@ -366,6 +379,8 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       }
       case "history:request": {
         asks.set(device.id, { requestId: event.requestId, wantFiles: event.wantFiles });
+        contacts.logHistory(event.requestId, { deviceId: device.id, role: "gave", wantFiles: event.wantFiles, askedAt: Date.now() });
+        ctx.onHistoryNews("history-request", device, event.requestId);
         const messages = givable(device, event.wantFiles);
         const bytes = messages.reduce((sum, m) => sum + (m.attachment?.size ?? 0), 0);
         ctx.tellWindow(() => ({ type: "history:asked", requestId: event.requestId, deviceId: device.id, total: messages.length, bytes }));
@@ -374,11 +389,16 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       case "history:answer": {
         const asked = contacts.historyAsked(device.id);
         if (asked?.requestId !== event.requestId) break;
+        const now = Date.now();
         if (!event.allowed || !event.total) {
           contacts.setHistoryAsked(device.id, undefined);
+          contacts.logHistory(event.requestId, { answeredAt: now, allowed: event.allowed, total: event.total ?? 0, files: 0, doneAt: now, restored: 0, restoredFiles: 0 });
+          ctx.onHistoryNews(event.allowed ? "history-restored" : "history-declined", device, event.requestId);
           progress(device, 0, 0, event.allowed ? undefined : true);
           break;
         }
+        contacts.logHistory(event.requestId, { answeredAt: now, allowed: true, total: event.total, ...(event.files !== undefined && { files: event.files }), restored: 0, restoredFiles: 0 });
+        ctx.onHistoryNews("history-allowed", device, event.requestId);
         contacts.setHistoryAsked(device.id, { ...asked, total: event.total });
         progress(device, asked.got, event.total);
         break;
@@ -386,7 +406,14 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       case "history:batch": {
         const asked = contacts.historyAsked(device.id);
         if (asked?.requestId !== event.requestId) break;
-        merge(device, event.messages, asked.wantFiles);
+        const added = merge(device, event.messages, asked.wantFiles);
+        const log = contacts.historyLog(event.requestId);
+        contacts.logHistory(event.requestId, {
+          restored: (log?.restored ?? 0) + added.restored,
+          restoredFiles: (log?.restoredFiles ?? 0) + added.restoredFiles,
+          ...(event.done && { doneAt: Date.now() }),
+        });
+        if (event.done) ctx.onHistoryNews("history-restored", device, event.requestId);
         const got = asked.got + event.messages.length;
         const total = Math.max(asked.total ?? got, got);
         contacts.setHistoryAsked(device.id, event.done ? undefined : { ...asked, got });
@@ -557,6 +584,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       if (device.unpaired) throw new HttpError(403, "You're no longer paired with that device. Pair again to ask.");
       const requestId = randomUUID();
       contacts.setHistoryAsked(id, { requestId, wantFiles, got: 0 });
+      contacts.logHistory(requestId, { deviceId: id, role: "asked", wantFiles, askedAt: Date.now() });
       tell(id, { type: "history:request", requestId, wantFiles });
     },
 
@@ -566,10 +594,15 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const ask = asks.get(id);
       if (!device || ask?.requestId !== requestId) throw new HttpError(404, "That request isn't waiting any more");
       asks.delete(id);
-      if (!allowed || device.unpaired) return tell(id, { type: "history:answer", requestId, allowed: false });
+      if (!allowed || device.unpaired) {
+        contacts.logHistory(requestId, { answeredAt: Date.now(), allowed: false });
+        return tell(id, { type: "history:answer", requestId, allowed: false });
+      }
       const messages = givable(device, ask.wantFiles);
       const bytes = messages.reduce((sum, m) => sum + (m.attachment?.size ?? 0), 0);
-      tell(id, { type: "history:answer", requestId, allowed: true, total: messages.length, bytes });
+      const files = filesIn(messages);
+      contacts.logHistory(requestId, { answeredAt: Date.now(), allowed: true, total: messages.length, files, ...(!messages.length && { doneAt: Date.now() }) });
+      tell(id, { type: "history:answer", requestId, allowed: true, total: messages.length, bytes, files });
       // Each part waits in the outbox, so a restart on either side carries on where it stopped.
       let batch: HistoryMessage[] = [];
       let size = 0;

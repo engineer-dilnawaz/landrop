@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { MAX_SHARED_CLIPS, type ChatRead, type Message, type PairedSettings, type PeerEvent, type SharedClip } from "@landrop/protocol";
+import { MAX_SHARED_CLIPS, type ChatRead, type HistoryLog, type Message, type PairedSettings, type PeerEvent, type SharedClip } from "@landrop/protocol";
 import { StoreDatabase, type StorageProblem } from "./chat.js";
 import { exportPrivateKey, importIdentity, newIdentity, type Identity } from "./pair-crypto.js";
 
@@ -49,6 +49,8 @@ function setUpContacts(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS reads (chat_id TEXT NOT NULL, device_id TEXT NOT NULL, up_to INTEGER NOT NULL, PRIMARY KEY (chat_id, device_id));
     -- Clips paired devices shared with this laptop: only its own window sees them, never the Wi-Fi's guests.
     CREATE TABLE IF NOT EXISTS clips (id TEXT PRIMARY KEY, text TEXT NOT NULL, device_id TEXT NOT NULL, at INTEGER NOT NULL);
+    -- Every request for a paired chat's history, either way, so the window can show its story later.
+    CREATE TABLE IF NOT EXISTS history_log (request_id TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
   `);
 }
 
@@ -233,6 +235,15 @@ export class ContactsStore {
     this.db.prepare("INSERT INTO settings (key, value) VALUES ('pairedHistory', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(value);
   }
 
+  pairMode(): PairedSettings["pairMode"] {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = 'pairMode'").get() as { value: string } | undefined;
+    return row?.value === "compare" ? "compare" : "type";
+  }
+
+  setPairMode(value: PairedSettings["pairMode"]): void {
+    this.db.prepare("INSERT INTO settings (key, value) VALUES ('pairMode', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(value);
+  }
+
   /** The history this laptop asked a paired device for, while it's on its way; kept so a restart still takes it. */
   historyAsked(deviceId: string): HistoryAsked | undefined {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(`history:${deviceId}`) as { value: string } | undefined;
@@ -242,6 +253,21 @@ export class ContactsStore {
   setHistoryAsked(deviceId: string, asked: HistoryAsked | undefined): void {
     if (!asked) this.db.prepare("DELETE FROM settings WHERE key = ?").run(`history:${deviceId}`);
     else this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(`history:${deviceId}`, JSON.stringify(asked));
+  }
+
+  /** One history request's record, by its id. */
+  historyLog(requestId: string): HistoryLog | undefined {
+    const row = this.db.prepare("SELECT json FROM history_log WHERE request_id = ?").get(requestId) as { json: string } | undefined;
+    return row && (JSON.parse(row.json) as HistoryLog);
+  }
+
+  /** Starts a request's record, or adds to it; returns it as it is now. */
+  logHistory(requestId: string, change: Partial<HistoryLog>): HistoryLog {
+    const log = { ...this.historyLog(requestId), ...change, requestId } as HistoryLog;
+    this.db
+      .prepare("INSERT INTO history_log (request_id, at, json) VALUES (?, ?, ?) ON CONFLICT (request_id) DO UPDATE SET json = excluded.json")
+      .run(requestId, log.askedAt, JSON.stringify(log));
+    return log;
   }
 
   /** True the first time a nonce is seen; old ones are forgotten, since requests that old are refused anyway. */
