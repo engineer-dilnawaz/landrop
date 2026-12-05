@@ -32,6 +32,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -81,6 +82,8 @@ public class MainActivity extends Activity {
     static final String LINK = "link";
     /** Where each computer serves the app, and its version beside it. */
     private static final String VERSION_FILE = "/LANDrop-version.json";
+    /** What this version keeps; older saved data is cleared once (see cleanStart). Matches the computers' data-version. */
+    private static final int DATA_VERSION = 2;
     private static final String APK_FILE = "/LANDrop.apk";
 
     /**
@@ -131,6 +134,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("landrop", MODE_PRIVATE);
+        cleanStart();
         pendingLink = getIntent().getStringExtra(LINK);
 
         FrameLayout root = new FrameLayout(this);
@@ -142,6 +146,19 @@ public class MainActivity extends Activity {
         setUpWebView();
         handleBack();
         find();
+    }
+
+    /**
+     * Pairing replaced how computers link, and the computers start their history over: the first start of this
+     * version forgets the computer it used, the page's saved data and each Wi-Fi's space, once. The page then says so
+     * (Bridge.takeResetNote), if there was anything to forget.
+     */
+    private void cleanStart() {
+        if (prefs.getInt("dataVersion", 0) >= DATA_VERSION) return;
+        boolean had = prefs.contains("host") || prefs.contains("spaces");
+        prefs.edit().remove("host").remove("hostName").remove("storage").remove("spaces").remove("space")
+                .putInt("dataVersion", DATA_VERSION).putBoolean("resetNote", had).apply();
+        WebStorage.getInstance().deleteAllData();
     }
 
     /** A notification was tapped while LANDrop was already running: go where it points. */
@@ -583,6 +600,14 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "{}";
             }
+        }
+
+        /** True once, after cleanStart forgot an older version's data, so the page tells its user. */
+        @JavascriptInterface
+        public boolean takeResetNote() {
+            boolean note = prefs.getBoolean("resetNote", false);
+            if (note) prefs.edit().remove("resetNote").apply();
+            return note;
         }
 
         /** The page's saved data, kept by the app so it survives the computer's address changing. */

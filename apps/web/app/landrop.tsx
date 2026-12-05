@@ -823,8 +823,8 @@ export default function LanDrop() {
           }
         }
         if (event.type === "session:welcome") dispatch({ type: "loadRead", stored: loadReadState() });
-        // Said once, by the server, after this version's first start cleared the older LANDrop's data.
-        if (event.type === "session:welcome" && event.reset) {
+        // Said once, by the computer or the Android app, after this version's first start cleared an older one's data.
+        if (event.type === "session:welcome" && (event.reset || appResetNote())) {
           dispatch({ type: "notice", notice: "LANDrop was reset for the new pairing. Old chats were removed.", done: true });
         }
         // Messages arriving in the chat on screen are read as they arrive.
@@ -2394,6 +2394,12 @@ function appDeviceKey(): Pick<Identity, "deviceId" | "deviceSecret"> | undefined
     // An app this page doesn't understand: a made-up identity, as in a browser.
   }
   return undefined;
+}
+
+/** True once in the Android app, after its first start of this version cleared what an older one saved. */
+function appResetNote(): boolean {
+  const app = (window as { LANDropApp?: { takeResetNote?(): boolean } }).LANDropApp;
+  return !!app?.takeResetNote?.();
 }
 
 /** A phone or tablet: Face ID restore is offered there, where a lost or new device is likely. */

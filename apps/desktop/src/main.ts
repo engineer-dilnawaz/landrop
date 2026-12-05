@@ -77,7 +77,8 @@ type UpdateState =
   | { phase: "failed"; version: string; message: string };
 
 const settingsFile = () => join(app.getPath("userData"), "settings.json");
-let settings: Settings = { askedAboutLogin: false, keepAwake: false, notifications: true, previews: true, usage: true, autoUpdate: true, clipboard: DEFAULT_CLIPBOARD_SETTINGS };
+const DEFAULT_SETTINGS: Settings = { askedAboutLogin: false, keepAwake: false, notifications: true, previews: true, usage: true, autoUpdate: true, clipboard: DEFAULT_CLIPBOARD_SETTINGS };
+let settings: Settings = { ...DEFAULT_SETTINGS };
 let availableUpdate: Release | undefined;
 let updateState: UpdateState = { phase: "idle" };
 /** The installer that finished downloading, ready to run when LANDrop restarts. */
@@ -146,10 +147,17 @@ async function start() {
   void session.defaultSession.clearCache();
 
   let server: Awaited<ReturnType<typeof startHost>>;
+  /** This start cleared an older LANDrop's data (pairing replaced how computers link): start this app fresh too. */
+  let wiped = false;
   try {
     server = await startHost({
       dataDir: DATA_DIR,
       port: PORT,
+      extraResetFiles: ["settings.json", "clipboard.json", "perf.json"].map((file) => join(app.getPath("userData"), file)),
+      onReset: () => {
+        wiped = true;
+        settings = { ...DEFAULT_SETTINGS };
+      },
       appVersion: app.getVersion(),
       webDir: existsSync(join(WEB_DIR, "index.html")) ? WEB_DIR : undefined,
       onMessage: notifyMessage,
@@ -179,6 +187,8 @@ async function start() {
     return app.exit(1);
   }
   app.on("will-quit", () => void server.close());
+  // The window's own storage keeps its name and identity: cleared before any window opens, so it starts from nothing.
+  if (wiped) await session.defaultSession.clearStorageData();
 
   app.setAboutPanelOptions({
     applicationName: "LANDrop",

@@ -9,6 +9,17 @@ export interface Feature {
 /** What each release added, newest first. Add an entry here when a release ships something people will notice. */
 export const RELEASES: { version: string; features: Feature[] }[] = [
   {
+    version: "0.2.18",
+    features: [
+      {
+        title: "Pair with another laptop",
+        description:
+          "Pair two LANDrop laptops once, by comparing or typing a 6-digit code, and keep one private chat between them. Messages and files are sealed so only those two laptops can read them, and messages sent while the other is away arrive when it's back. Unpair any time, and ask a paired laptop for your history if you deleted it. To start this fresh, LANDrop was reset once: old chats were removed.",
+        tryIt: "Open Devices, find the other laptop under Other LANDrop computers and press Pair.",
+      },
+    ],
+  },
+  {
     version: "0.2.17",
     features: [
       {

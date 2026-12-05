@@ -61,8 +61,10 @@ export function bonjourDiscovery(): Discovery {
       last = key;
       mine = id;
       published?.stop?.();
-      // The service name must be unique on the Wi-Fi; the id is, and the person's name travels in TXT.
-      published = bonjour.publish({ name: `LANDrop ${id.slice(0, 12)}`, type: SERVICE_TYPE, port, txt: { id, name, v: String(v) } });
+      // The service name must be unique on the Wi-Fi; the id is, and the person's name travels in TXT. So no probe
+      // first: probing takes ~750 ms, and a rename in that time had the replaced announcement go out after all,
+      // and the new one stop on finding it ("Service name is already in use"), leaving a stale name or none.
+      published = bonjour.publish({ name: `LANDrop ${id.slice(0, 12)}`, type: SERVICE_TYPE, port, txt: { id, name, v: String(v) }, probe: false });
     },
     onSeen(listener) {
       listeners.add(listener);
