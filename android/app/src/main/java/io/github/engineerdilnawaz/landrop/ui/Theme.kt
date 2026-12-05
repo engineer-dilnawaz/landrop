@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.SideEffect
@@ -103,6 +104,7 @@ val chatText: TextStyle
         else -> TextStyle(fontSize = 14.5.sp, lineHeight = 20.sp)
     }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun LanDropTheme(look: Look = Look(), content: @Composable () -> Unit) {
     val dark = when (look.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
@@ -128,7 +130,10 @@ fun LanDropTheme(look: Look = Look(), content: @Composable () -> Unit) {
         }
     }
     CompositionLocalProvider(LocalColors provides c, LocalLook provides look) {
-        MaterialTheme(colorScheme = scheme, typography = Typography(), content = content)
+        MaterialTheme(colorScheme = scheme, typography = Typography()) {
+            // No press effect anywhere: taps act without a ripple or highlight.
+            CompositionLocalProvider(LocalRippleConfiguration provides null, content = content)
+        }
     }
 }
 

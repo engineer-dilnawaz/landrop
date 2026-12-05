@@ -1,5 +1,9 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import io.github.engineerdilnawaz.landrop.core.captureClipboard
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -97,6 +101,17 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
     val incoming = views.values.filter { it.stage == PairView.Stage.Incoming }
     go.alerts = incoming.size
     val unread = query(node, 0) { node.store.paired().sumOf { node.store.unread(pairChatId(it.id)) } }
+
+    // What this phone copies is noted for the Clipboard tab: on coming to the front, and while open.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) { if (focused) node.scope.launch(Dispatchers.IO) { captureClipboard(context, node.store) } }
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(android.content.ClipboardManager::class.java)
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener { node.scope.launch(Dispatchers.IO) { captureClipboard(context, node.store) } }
+        manager.addPrimaryClipChangedListener(listener)
+        onDispose { manager.removePrimaryClipChangedListener(listener) }
+    }
 
     // A notification's destination.
     LaunchedEffect(route.value) {

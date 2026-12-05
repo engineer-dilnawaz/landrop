@@ -1,5 +1,8 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.removeCopied
+import io.github.engineerdilnawaz.landrop.core.copied
+import io.github.engineerdilnawaz.landrop.core.Copied
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.ClipboardManager
 import android.content.Context
@@ -57,6 +60,9 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
     val context = LocalContext.current
     var search by rememberSaveable { mutableStateOf("") }
     var whoCopied by remember { mutableStateOf<Clip?>(null) }
+    // Copied: what this phone copied, kept only here. Shared: what you and your paired devices shared.
+    var tab by rememberSaveable { mutableStateOf("copied") }
+    val copiedList = query(node, null as List<Copied>?) { node.store.copied() }
 
     val q = search.trim().lowercase()
     val shown = clips.orEmpty().filter { q.isEmpty() || it.text.lowercase().contains(q) }
@@ -81,19 +87,31 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    ShareCard {
-                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val text = manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-                        if (text.isNullOrBlank()) toaster.show("Nothing copied yet. Copy some text, then come back.", alert = true)
-                        else { node.paired.shareClip(text); toaster.show("Shared with your paired devices") }
-                    }
-                    SearchField(search, { search = it }, "Search copied text", Modifier.padding(vertical = 12.dp))
+                    Segmented(listOf("copied" to "Copied", "shared" to "Shared"), tab, Modifier.padding(top = 4.dp)) { tab = it }
+                    SearchField(search, { search = it }, if (tab == "copied") "Search what you copied" else "Search shared text", Modifier.padding(vertical = 12.dp))
                 }
+            }
+            if (tab == "copied") {
+                val items = copiedList.orEmpty().filter { q.isEmpty() || it.text.lowercase().contains(q) }
+                val sharedTexts = clips.orEmpty().filter(::mine).map { it.text }.toSet()
+                if (copiedList != null && items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    if (q.isNotEmpty()) EmptyState(Ico.Search, "Nothing found", "Nothing you copied matches “$search”.")
+                    else EmptyState(Ico.Copy, "Nothing copied yet", "Copy text in any app, then open LANDrop: it's kept here, on this phone only. Share any of it with one tap.")
+                }
+                items(items, key = { it.id }) { c ->
+                    CopiedEntry(
+                        c, grid, shared = c.text in sharedTexts,
+                        onCopy = { clipboard.setText(AnnotatedString(c.text)); toaster.show("Copied") },
+                        onShare = { node.paired.shareClip(c.text); toaster.show("Shared with your paired devices") },
+                        onRemove = { node.scope.launch { node.store.removeCopied(c.id) } },
+                    )
+                }
+                return@LazyVerticalGrid
             }
             if (clips != null && shown.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     if (q.isNotEmpty()) EmptyState(Ico.Search, "Nothing found", "No shared text matches “$search”.")
-                    else EmptyState(Ico.Clipboard, "Nothing shared yet", "When someone shares from a computer's clipboard, it shows up here.")
+                    else EmptyState(Ico.Clipboard, "Nothing shared yet", "Share something from Copied, or wait for a paired device to share; it shows up here.")
                 }
             }
             items(shown, key = { it.deviceId + it.id }) { c ->
@@ -147,22 +165,27 @@ private fun ToggleIcon(icon: ImageVector, label: String, on: Boolean, onClick: (
 }
 
 /** The card that sends what this phone copied to paired devices. */
+/** Something this phone copied: tap to copy it again, share it with paired devices, or remove it. */
 @Composable
-private fun ShareCard(onShare: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp).clip(Squircle(24.dp)).background(colors.chipOn).padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun CopiedEntry(c: Copied, grid: Boolean, shared: Boolean, onCopy: () -> Unit, onShare: () -> Unit, onRemove: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(if (grid) Squircle(22.dp) else Squircle(18.dp)).background(if (grid) colors.field else colors.panel)
+            .clickable(onClick = onCopy).padding(horizontal = if (grid) 14.dp else 8.dp, vertical = 12.dp),
     ) {
-        Box(Modifier.size(44.dp).clip(Squircle(14.dp)).background(colors.accentFill), contentAlignment = Alignment.Center) {
-            Icon(Ico.Clipboard, null, Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.White)
+        Text(c.text, fontSize = 15.sp, color = colors.foreground, maxLines = if (grid) 5 else 3, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(ago(c.at), fontSize = 12.sp, color = colors.muted, maxLines = 1, modifier = Modifier.weight(1f))
+            Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
+                Icon(Ico.Trash, "Remove", Modifier.size(17.dp), tint = colors.muted)
+            }
+            Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onCopy), contentAlignment = Alignment.Center) {
+                Icon(Ico.Copy, "Copy", Modifier.size(17.dp), tint = colors.muted)
+            }
         }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text("Share what you copied", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
-            Text("Paired devices can copy it in one tap", fontSize = 13.sp, color = colors.chipOnInk)
-        }
-        Spacer(Modifier.width(8.dp))
-        FilledAction("Share", onClick = onShare)
+        Spacer(Modifier.height(4.dp))
+        if (shared) Text("Shared", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.chipOnInk)
+        else ChipAction("Share", onClick = onShare)
     }
 }
 
