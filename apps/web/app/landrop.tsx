@@ -1683,7 +1683,12 @@ export default function LanDrop() {
   async function startPair() {
     if (!pairingWith) return;
     try {
-      const { requestId } = await api<{ requestId: string }>(routes.pairStart, "POST", { deviceId: pairingWith.id });
+      const { requestId, incoming } = await api<{ requestId: string; incoming?: true }>(routes.pairStart, "POST", { deviceId: pairingWith.id });
+      // They had already asked, and it was put off with Later: their request opens, to Allow, Decline or put off again.
+      if (incoming) {
+        setPairingWith(undefined);
+        return setLaterPairings((later) => new Set([...later].filter((id) => id !== requestId)));
+      }
       setPairingWith((p) => p && { ...p, requestId });
     } catch (err) {
       setPairingWith(undefined);

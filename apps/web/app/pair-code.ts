@@ -19,10 +19,10 @@ export function pairFailedText(reason: PairFailReason, name: string): string {
     case "expired":
       return "The pairing request ran out of time";
     case "cancelled":
-      return "Pairing was cancelled";
+      return `Pairing with ${name} was cancelled`;
     case "outdated":
       return `${name} needs the latest LANDrop. Update it there, then try again.`;
     case "unreachable":
-      return `Couldn't reach ${name}. Check you're on the same Wi-Fi.`;
+      return `Lost ${name}: it went offline or left this Wi-Fi, so pairing stopped.`;
   }
 }

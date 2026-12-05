@@ -159,6 +159,36 @@ describe("pairing two laptops", () => {
     }
   });
 
+  // Tapping Pair on someone whose request is waiting here means "yes, that one": it opens it rather than asking back.
+  it("opens the waiting request when John taps Pair on me after putting mine off", async () => {
+    const { me, john } = await two();
+    const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id }));
+    await john.window.waitFor("pair:incoming", (e) => e.requestId === requestId);
+    const back = await json<{ requestId: string; incoming?: boolean }>(john.window.api("POST", routes.pairStart, { deviceId: me.id }));
+    expect(back).toEqual({ requestId, incoming: true });
+    expect(me.window.events.some((e) => e.type === "pair:incoming")).toBe(false);
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, allow: true }));
+    await me.window.waitFor("pair:code", (e) => e.requestId === requestId);
+  });
+
+  // Nobody should be left typing a code for a laptop that has gone: it ends on its own and says why.
+  it("stops when the laptop showing the code goes away while John types", async () => {
+    const { me, john } = await two();
+    const { requestId } = await untilDigits(me, john, "type");
+    open.splice(open.indexOf(me), 1);
+    await me.close();
+    const failed = await john.window.waitFor("pair:failed", (e) => e.requestId === requestId, 12_000);
+    expect(failed.reason).toBe("unreachable");
+  }, 15_000);
+
+  it("stops on John's side when I cancel while he types", async () => {
+    const { me, john } = await two();
+    const { requestId } = await untilDigits(me, john, "type");
+    await json(me.window.api("POST", routes.pairCancel, { requestId }));
+    const failed = await john.window.waitFor("pair:failed", (e) => e.requestId === requestId);
+    expect(failed.reason).toBe("cancelled");
+  });
+
   it("tells me when John declines", async () => {
     const { me, john } = await two();
     const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id, mode: "compare" }));

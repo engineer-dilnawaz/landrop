@@ -31,6 +31,8 @@ const PAIR_EXPIRY_MS = 10 * 60 * 1000;
 const PAIR_TRIES = 3;
 /** One step between the two laptops; a laptop that doesn't answer in this long is gone. */
 const STEP_TIMEOUT_MS = 8_000;
+/** How often an open pairing checks the other laptop is still there; two missed checks in a row end it. */
+const WATCH_MS = 2_000;
 export const OUTDATED = "That device needs the latest LANDrop. Update it there, then try again.";
 
 type FailReason = Extract<ServerEvent, { type: "pair:failed" }>["reason"];
@@ -59,6 +61,9 @@ interface Pairing {
   confirmedThere?: boolean;
   triesLeft: number;
   expires: NodeJS.Timeout;
+  /** Checks in a row the other laptop didn't answer. */
+  missed?: number;
+  watching?: boolean;
 }
 
 export interface PairingContext {
@@ -222,11 +227,40 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
     return p;
   };
 
+  /** Whether the other laptop still answers, as itself. */
+  const answers = async (p: Pairing) => {
+    try {
+      const res = await fetch(p.other.url + routes.health, { signal: AbortSignal.timeout(WATCH_MS) });
+      return ((await res.json()) as { id?: string }).id === p.other.id;
+    } catch {
+      return false;
+    }
+  };
+  // A laptop that quit, slept or left the Wi-Fi mid-way ends its pairings here too, rather than leaving someone waiting.
+  const watch = setInterval(() => {
+    for (const p of pairings.values()) {
+      if (p.watching) continue;
+      p.watching = true;
+      void answers(p).then((ok) => {
+        p.watching = false;
+        p.missed = ok ? 0 : (p.missed ?? 0) + 1;
+        if (p.missed >= 2 && pairings.has(p.requestId)) end(p, "unreachable", false);
+      });
+    }
+  }, WATCH_MS);
+  watch.unref();
+
   // ---------- From this laptop's window ----------
 
   app.post(routes.pairStart, async (request) => {
     ctx.windowOnly(request);
     const { deviceId, mode = ctx.contacts.pairMode() } = parse(PairStartRequestSchema, request.body);
+    // That laptop already asked and its request waits here (put off with Later): open it rather than asking back.
+    const waitingHere = [...pairings.values()].find((p) => p.other.id === deviceId && p.role === "asked" && !p.allowed);
+    if (waitingHere) {
+      ctx.tellWindow({ type: "pair:incoming", requestId: waitingHere.requestId, name: waitingHere.other.name, mode: waitingHere.mode });
+      return { requestId: waitingHere.requestId, incoming: true };
+    }
     const other = ctx.heard(deviceId);
     if (!other) throw new HttpError(404, "That device isn't on this Wi-Fi now. Check LANDrop is open there.");
     if (other.v < PROTOCOL_VERSION) throw new HttpError(426, OUTDATED);
@@ -424,6 +458,7 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
         .map((p) => ({ type: "pair:incoming", requestId: p.requestId, name: p.other.name, mode: p.mode }));
     },
     close() {
+      clearInterval(watch);
       for (const p of pairings.values()) clearTimeout(p.expires);
       pairings.clear();
     },
