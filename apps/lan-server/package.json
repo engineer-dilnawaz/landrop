@@ -20,6 +20,7 @@
     "@fastify/static": "^9.3.0",
     "@fastify/websocket": "^11",
     "@landrop/protocol": "*",
+    "bonjour-service": "^1.4.4",
     "fastify": "^5",
     "qrcode": "^1.5.4",
     "tsx": "^4"

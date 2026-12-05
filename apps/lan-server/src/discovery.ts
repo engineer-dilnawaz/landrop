@@ -1,0 +1,94 @@
+import { Bonjour, type Service } from "bonjour-service";
+
+/** What a LANDrop says about itself on the Wi-Fi. */
+export interface Announcement {
+  id: string;
+  name: string;
+  port: number;
+  /** Its protocol version, so a pairing with an older one is refused with a reason. */
+  v: number;
+}
+
+/** Another LANDrop heard on the Wi-Fi, and where it answers now. */
+export interface Seen {
+  id: string;
+  name: string;
+  url: string;
+  v: number;
+}
+
+/**
+ * How LANDrops find each other by who they are rather than where they are: each announces its id, and hears the
+ * others'. Announcing again (a new port, a new name) replaces the last announcement.
+ */
+export interface Discovery {
+  announce(info: Announcement): void;
+  /** Called for each other LANDrop heard, now and whenever it's heard again; returns a way to stop listening. */
+  onSeen(listener: (device: Seen) => void): () => void;
+  stop(): Promise<void>;
+}
+
+const SERVICE_TYPE = "landrop";
+
+/** Bonjour (mDNS), which macOS, Windows and Android all speak. */
+export function bonjourDiscovery(): Discovery {
+  const bonjour = new Bonjour();
+  let mine: string | undefined;
+  let published: Service | undefined;
+  const listeners = new Set<(d: Seen) => void>();
+  const heard = (service: Service) => {
+    const txt = (service.txt ?? {}) as Record<string, string>;
+    const address = service.addresses?.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
+    if (!txt.id || txt.id === mine || !address) return;
+    const seen: Seen = { id: txt.id, name: txt.name ?? service.name, url: `http://${address}:${service.port}`, v: Number(txt.v) || 0 };
+    for (const listener of listeners) listener(seen);
+  };
+  const browser = bonjour.find({ type: SERVICE_TYPE }, heard);
+  browser.on("txt-update", heard);
+  return {
+    announce({ id, name, port, v }) {
+      mine = id;
+      published?.stop?.();
+      // The service name must be unique on the Wi-Fi; the id is, and the person's name travels in TXT.
+      published = bonjour.publish({ name: `LANDrop ${id.slice(0, 12)}`, type: SERVICE_TYPE, port, txt: { id, name, v: String(v) } });
+    },
+    onSeen(listener) {
+      listeners.add(listener);
+      for (const service of browser.services) heard(service);
+      return () => listeners.delete(listener);
+    },
+    async stop() {
+      listeners.clear();
+      browser.stop();
+      await new Promise<void>((resolve) => bonjour.unpublishAll(() => resolve()));
+      bonjour.destroy();
+    },
+  };
+}
+
+type Bus = Set<{ id?: string; last?: Seen; hear: (d: Seen) => void }>;
+
+/** For tests: LANDrops on one bus hear each other at 127.0.0.1, at once, without any network. */
+export function fakeDiscovery(bus: Bus): Discovery & { seen(device: Seen): void } {
+  const listeners = new Set<(d: Seen) => void>();
+  const me: { id?: string; last?: Seen; hear: (d: Seen) => void } = { hear: (d) => listeners.forEach((l) => l(d)) };
+  bus.add(me);
+  return {
+    announce({ id, name, port, v }) {
+      me.id = id;
+      me.last = { id, name, url: `http://127.0.0.1:${port}`, v };
+      for (const other of bus) if (other !== me && other.id !== id) other.hear({ id, name, url: `http://127.0.0.1:${port}`, v });
+    },
+    onSeen(listener) {
+      listeners.add(listener);
+      for (const other of bus) if (other !== me && other.last && other.id !== me.id) listener(other.last);
+      return () => listeners.delete(listener);
+    },
+    seen: (device) => me.hear(device),
+    async stop() {
+      listeners.clear();
+      bus.delete(me);
+    },
+  };
+}
+fakeDiscovery.bus = (): Bus => new Set();
