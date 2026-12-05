@@ -1039,6 +1039,9 @@ export default function LanDrop() {
     if (!body && toUpload.length === 0) return;
     // The reply quote goes on the first message sent: the text, or else the first attachment.
     let replyToId = replyTo?.id;
+    const quoting = replyTo;
+    /** How many of `toUpload` reached the host; the rest go back to the tray if sending stops. */
+    let announced = 0;
     setDrafts((d) => ({ ...d, [chatId]: "" }));
     setFiles([]);
     setStreamChoice(new Map());
@@ -1049,9 +1052,21 @@ export default function LanDrop() {
       try {
         await sendFiles(chatId);
       } finally {
-        if (body) await api<Message>(routes.messages, "POST", { chatId, text: body, replyToId });
+        if (body) {
+          try {
+            await api<Message>(routes.messages, "POST", { chatId, text: body, replyToId });
+          } catch (err) {
+            // Not sent, so it goes back in the box (before anything typed since), with its quote, to send again.
+            setDrafts((d) => ({ ...d, [chatId]: d[chatId] ? `${body}\n${d[chatId]}` : body }));
+            if (replyToId && quoting) setReplyTo((r) => r ?? quoting);
+            throw err;
+          }
+        }
       }
     } catch (err) {
+      // Files the host never heard of go back to the tray, ahead of any picked since.
+      const unsent = toUpload.slice(announced);
+      if (unsent.length) setFiles((f) => [...unsent, ...f]);
       dispatch({ type: "notice", notice: `Couldn't send: ${(err as Error).message}` });
     }
 
@@ -1072,6 +1087,7 @@ export default function LanDrop() {
             : api<Message>(routes.messages, "POST", request);
           if (live || folder) liveAnnouncementsRef.current.add(announcement);
           const message = await announcement.finally(() => liveAnnouncementsRef.current.delete(announcement));
+          announced++;
           replyToId = undefined;
           if (live || folder) liveFilesRef.current.set(message.id, file);
           // Your own photos show from the file here at once, streamed or not, instead of loading back.
