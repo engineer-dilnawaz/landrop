@@ -689,6 +689,8 @@ export type ServerEvent =
       clips: SharedClip[];
       /** This device's notifications, newest first. */
       notifications: AppNotification[];
+      /** Set once, for this laptop's own window, after a start that cleared an older LANDrop's data. */
+      reset?: true;
     }
   /**
    * Answers a fresh browser's hello: it's on a phone the host already knows, so it should be that device. The page

@@ -220,7 +220,7 @@ export function ChatSheet({
           <button onClick={onClose} className={TEXT_BUTTON} autoFocus>
             Cancel
           </button>
-          <button onClick={onConfirm} className={`${FILLED_BUTTON} bg-danger`}>
+          <button onClick={onConfirm} className={`${FILLED_BUTTON} bg-danger !text-panel`}>
             {text[2]}
           </button>
         </div>

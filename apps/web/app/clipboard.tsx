@@ -526,7 +526,7 @@ function DeleteSheet({ text, shared, onDelete, onClose }: { text: string; shared
         <button onClick={onClose} className={TEXT_BUTTON} autoFocus>
           Cancel
         </button>
-        <button onClick={onDelete} className={`${FILLED_BUTTON} !bg-danger`}>
+        <button onClick={onDelete} className={`${FILLED_BUTTON} !bg-danger !text-panel`}>
           Delete
         </button>
       </div>

@@ -109,7 +109,7 @@ export type SettingsPage = "profile" | "appearance" | "chats" | "notifications" 
 const PAGES: { id: SettingsPage; label: string; hint: string; icon: ReactNode }[] = [
   { id: "profile", label: "Profile", hint: "Your name and avatar", icon: <PeopleIcon /> },
   { id: "appearance", label: "Appearance", hint: "Light, dark or follow this device", icon: <SunIcon /> },
-  { id: "chats", label: "Chats", hint: "Live typing, sending files and how chats look", icon: <ChatsIcon /> },
+  { id: "chats", label: "Chats", hint: "Live typing, sending files, paired chats and how chats look", icon: <ChatsIcon /> },
   { id: "notifications", label: "Notifications", hint: "Alerts for new messages", icon: <BellIcon /> },
   { id: "feedback", label: "Send feedback", hint: "Report a problem or suggest an idea", icon: <NewChatIcon /> },
   { id: "about", label: "About LANDrop", hint: "Version, what's new and updates", icon: <InfoIcon size={24} /> },
@@ -209,9 +209,12 @@ export function SettingsDetail({
   onPhoto,
   onFeedback,
   onHostVersion,
+  pairedHistory,
   onBack,
 }: {
   page: SettingsPage;
+  /** This laptop's own window only: how paired chats' history shows. */
+  pairedHistory?: { value: PairedHistory; onChange: (value: PairedHistory) => void };
   selfName?: string;
   selfId?: string;
   /** Saves a new name. */
@@ -238,7 +241,7 @@ export function SettingsDetail({
         <div key={page} className="page-in mx-auto w-full max-w-xl">
           {page === "profile" && <ProfilePage selfName={selfName} selfId={selfId} onRename={onRename} onPhoto={onPhoto} />}
           {page === "appearance" && <AppearancePage />}
-          {page === "chats" && <ChatLooks />}
+          {page === "chats" && <ChatLooks pairedHistory={pairedHistory} />}
           {page === "notifications" && <HostNotifications />}
           {page === "feedback" && <FeedbackPage onSend={onFeedback} />}
           {page === "about" && <AboutPage onHostVersion={onHostVersion} />}
@@ -829,39 +832,6 @@ function SendingSetting() {
   );
 }
 
-const STREAM_TO_COMPUTERS_KEY = "landrop.streamToComputers";
-
-/**
- * Off (the default), files sent to a joined computer are copied to it, so they stay in its history.
- * On, they stream from this device whenever that computer opens them. Kept per device.
- */
-export function streamToComputers(): boolean {
-  try {
-    return localStorage.getItem(STREAM_TO_COMPUTERS_KEY) === "on";
-  } catch {
-    return false;
-  }
-}
-
-function ComputerSendingSetting() {
-  const [on, setOn] = useState(streamToComputers);
-  return (
-    <SwitchRow
-      label="Stream files to other computers"
-      hint={
-        on
-          ? "Files you send to a computer you joined stay on this device and stream when they open them. They leave that chat when this device goes offline."
-          : `Files are copied to the other computer and stay in its chat. Files over ${formatBytes(MAX_ATTACHMENT_BYTES)} still stream.`
-      }
-      checked={on}
-      onChange={(next) => {
-        save(STREAM_TO_COMPUTERS_KEY, next ? "on" : "off");
-        setOn(next);
-      }}
-    />
-  );
-}
-
 const LIVE_TYPING_KEY = "landrop.liveTyping";
 /** Fired on window when Live typing is switched, so the open connection tells the host. */
 export const LIVE_TYPING_EVENT = "landrop:live-typing";
@@ -898,7 +868,34 @@ function LiveTypingSetting() {
   );
 }
 
-function ChatLooks() {
+type PairedHistory = "everywhere" | "perWifi";
+
+/** This laptop's own window only: whether paired chats show every message, or only those sent on this Wi-Fi. */
+function PairedHistorySetting({ value, onChange }: { value: PairedHistory; onChange: (value: PairedHistory) => void }) {
+  return (
+    <div className="mt-5">
+      <h3 id="paired-history-title" className="text-[14px] text-muted">
+        Paired chats history
+      </h3>
+      <Segmented
+        label="paired-history-title"
+        options={[
+          ["everywhere", "One conversation everywhere"],
+          ["perWifi", "Separate per Wi-Fi"],
+        ]}
+        value={value}
+        onChange={onChange}
+      />
+      <p className="mt-2 text-[13px] text-muted">
+        {value === "perWifi"
+          ? "Messages from other Wi-Fi networks are hidden, not deleted. Switch back any time to see them."
+          : "Every message with a paired laptop shows, whichever Wi-Fi it was sent on."}
+      </p>
+    </div>
+  );
+}
+
+function ChatLooks({ pairedHistory }: { pairedHistory?: { value: PairedHistory; onChange: (value: PairedHistory) => void } }) {
   const [accent, setAccent] = useLook("accent");
   const [text, setText] = useLook("text");
   const [wall, setWall] = useLook("wall");
@@ -909,7 +906,7 @@ function ChatLooks() {
       </h3>
       <LiveTypingSetting />
       <SendingSetting />
-      <ComputerSendingSetting />
+      {pairedHistory && <PairedHistorySetting {...pairedHistory} />}
 
       {/* The real bubble and wallpaper styles, so the preview is exactly what chats will look like. */}
       <div aria-hidden className="wallpaper mt-3 flex flex-col gap-1 overflow-hidden rounded-xl px-4 py-4">

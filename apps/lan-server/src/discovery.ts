@@ -37,6 +37,7 @@ export function bonjourDiscovery(): Discovery {
   const bonjour = new Bonjour();
   let mine: string | undefined;
   let published: Service | undefined;
+  let last: string | undefined;
   const listeners = new Set<(d: Seen) => void>();
   const heard = (service: Service) => {
     const txt = (service.txt ?? {}) as Record<string, string>;
@@ -54,6 +55,10 @@ export function bonjourDiscovery(): Discovery {
   });
   return {
     announce({ id, name, port, v }) {
+      // The same announcement again changes nothing; publishing anew would send a goodbye first.
+      const key = JSON.stringify([id, name, port, v]);
+      if (published && key === last) return;
+      last = key;
       mine = id;
       published?.stop?.();
       // The service name must be unique on the Wi-Fi; the id is, and the person's name travels in TXT.

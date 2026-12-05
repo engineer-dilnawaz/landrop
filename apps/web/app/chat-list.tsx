@@ -38,8 +38,10 @@ export interface ChatSummary {
   pinned?: boolean;
   /** "typing…" or "Sam is typing…", shown in place of the last message. */
   typing?: string;
-  /** For a private chat: another computer's LANDrop joined with Devices → Join, or a phone or browser on this one. */
+  /** For a private chat: a paired laptop's LANDrop, or a phone or browser on this one. */
   device?: "computer" | "phone";
+  /** For a paired laptop: "Here", "Away" or "Unpaired", shown beside its name. */
+  status?: string;
 }
 
 /** WhatsApp's filter chips. */
@@ -59,8 +61,11 @@ export function ChatList({
   onNewChat,
   onNewGroup,
   onSettings,
+  top,
 }: {
   chats: ChatSummary[];
+  /** Cards that wait for an answer, above the chats: a pairing request, a history request. */
+  top?: ReactNode;
   activeId?: string;
   onOpen: (id: string) => void;
   /** Press and hold, or right-click: the chat's menu. */
@@ -109,6 +114,7 @@ export function ChatList({
 
       {app.banner && <InstallBanner install={app.install} onDismiss={app.dismiss} />}
       {app.sheet}
+      {top}
 
       <label className="mx-3 flex h-10 shrink-0 items-center gap-2.5 rounded-xl bg-field px-3 text-muted transition-colors focus-within:bg-hover">
         <SearchIcon size={18} />
@@ -172,11 +178,12 @@ export function ChatList({
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="flex min-w-0 items-center gap-1.5 text-[15.5px] font-medium">
                     {chat.device && (
-                      <span className="shrink-0 text-muted" title={chat.device === "computer" ? "Another computer's LANDrop" : "On this computer's LANDrop"}>
+                      <span className="shrink-0 text-muted" title={chat.device === "computer" ? "A paired laptop" : "On this computer's LANDrop"}>
                         {chat.device === "computer" ? <ComputerIcon /> : <PhoneIcon />}
                       </span>
                     )}
                     <span className="truncate">{chat.title}</span>
+                    {chat.status && <span className="shrink-0 text-[12px] font-normal text-muted">· {chat.status}</span>}
                   </p>
                   {chat.lastAt !== undefined && (
                     <span className={`shrink-0 text-[12px] tabular-nums ${chat.unread ? "font-medium text-accent" : "text-muted"}`}>

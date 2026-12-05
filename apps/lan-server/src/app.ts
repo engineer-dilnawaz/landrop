@@ -112,6 +112,8 @@ export interface AppOptions {
   onStorageProblem?: (problem: StorageProblem) => void;
   /** Something new in the Notifications tab of this computer's own LANDrop, worded, so the host app can show an alert. */
   onNotification?: (notification: { text: string; link: string }) => void;
+  /** True the first time it's asked after a start that cleared an older LANDrop's data, so the window says so once. */
+  takeResetNote?: () => boolean;
 }
 
 interface Session {
@@ -164,6 +166,7 @@ export async function buildApp({
   onFeedback,
   onStorageProblem,
   paired,
+  takeResetNote,
 }: AppOptions) {
   const app = Fastify({
     // Shutdown must not wait on a client that never finishes reading a response (e.g. a sleeping phone).
@@ -436,8 +439,23 @@ export async function buildApp({
     if (!session.host || !pairedChat) throw new HttpError(403, "Only this computer's own LANDrop can do that");
     return { session, chat: pairedChat };
   };
+  /** Whether the LANDrop heard as `seen` still answers at its address, as itself. */
+  const answers = async (seen: Seen) => {
+    try {
+      const res = await fetch(seen.url + routes.health, { signal: AbortSignal.timeout(1500) });
+      return ((await res.json()) as { id?: string }).id === seen.id;
+    } catch {
+      return false;
+    }
+  };
   if (paired) {
-    const stopHearing = paired.discovery.onSeen((d) => {
+    let closed = false;
+    const stopHearing = paired.discovery.onSeen(async (d) => {
+      const was = heard.get(d.id);
+      // A goodbye can come from an announcement just replaced (a new name): it's gone only if it doesn't answer.
+      if (d.gone && was && (await answers(was))) return;
+      // The check takes a moment, and this app may have closed (with the contacts) meanwhile.
+      if (closed) return;
       const wasHere = heard.has(d.id);
       if (d.gone) heard.delete(d.id);
       else heard.set(d.id, d);
@@ -452,6 +470,7 @@ export async function buildApp({
     });
     app.addHook("onListen", async () => announce());
     app.addHook("onClose", async () => {
+      closed = true;
       stopHearing();
       pairing?.close();
       pairedChat?.close();
@@ -626,6 +645,7 @@ export async function buildApp({
               ? []
               : [...store.clips(session.device.id), ...(session.host && pairedChat ? pairedChat.clips() : [])].sort((a, b) => b.at - a.at),
             notifications: session.background ? [] : store.notificationsFor(session.device.id),
+            ...(session.host && !session.background && takeResetNote?.() && { reset: true as const }),
           });
           if (session.background) return;
           if (isHost(request.socket.remoteAddress)) {
@@ -726,6 +746,8 @@ export async function buildApp({
       if (message.type === "profile:update") {
         store.rename(session.device.id, message.name);
         for (const s of sessions.values()) if (s.device.id === session.device.id) s.device.name = message.name;
+        // Other LANDrops know this laptop by its window's name.
+        if (session.host) announce();
         broadcast({ type: "presence:update", online: online() });
       }
     };

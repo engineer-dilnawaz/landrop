@@ -95,6 +95,18 @@ export interface OpenChat {
   subtitle: string;
   /** "typing…" or "Sam is typing…", shown above the message box, for those whose drafts don't show there. */
   typing?: string;
+  /** A chat with a paired laptop: what only those chats can do. */
+  paired?: PairedChat;
+}
+
+export interface PairedChat {
+  /** Either side unpaired: the history stays readable, nothing can be sent. */
+  unpaired: boolean;
+  /** A history coming back from the other laptop: how much has come. */
+  restoring?: { got: number; total: number };
+  onUnpair: () => void;
+  onAskHistory: () => void;
+  onPairAgain: () => void;
 }
 
 export function ChatView({
@@ -464,11 +476,13 @@ export function ChatView({
           items={[
             ...(chat.kind === "group" ? [{ label: "Group info", onSelect: onGroupInfo }] : []),
             { label: "Media and files", onSelect: onShowFiles },
+            ...(chat.paired && !chat.paired.unpaired ? [{ label: `Ask ${chat.title} for history`, onSelect: chat.paired.onAskHistory }] : []),
             { label: chatPinned ? "Unpin chat" : "Pin chat to top", onSelect: onTogglePinChat },
             ...(chat.kind === "everyone" ? [{ label: "Rename chat", onSelect: onRename }] : []),
             { label: "Close chat", onSelect: onBack },
             { label: chat.kind === "private" ? "Delete chat" : "Clear chat", onSelect: onClearChat, danger: true },
             ...(chat.kind === "group" ? [{ label: "Leave group", onSelect: onLeaveGroup, danger: true }] : []),
+            ...(chat.paired && !chat.paired.unpaired ? [{ label: "Unpair", onSelect: chat.paired.onUnpair, danger: true }] : []),
           ]}
         />
       </header>
@@ -513,8 +527,15 @@ export function ChatView({
                     ? "Messages here go to everyone on this Wi-Fi who opens LANDrop. Nothing goes to the internet."
                     : chat.kind === "group"
                       ? "Only the devices in this group see its messages and files. They stay on this Wi-Fi."
-                      : `Messages here are only between you and ${chat.title}, and stay on this Wi-Fi.`}
+                      : chat.paired
+                        ? `Messages and files here are sealed so only your laptop and ${chat.title} can read them. Nothing goes to the internet.`
+                        : `Messages here are only between you and ${chat.title}, and stay on this Wi-Fi.`}
                 </p>
+                {chat.paired && !chat.paired.unpaired && !chat.paired.restoring && messages.length === 0 && (
+                  <button onClick={chat.paired.onAskHistory} className="mt-1.5 text-[13px] font-medium text-chip-on-ink hover:underline">
+                    Ask {chat.title} for your history
+                  </button>
+                )}
               </div>
             </div>
             )}
@@ -612,6 +633,19 @@ export function ChatView({
         )}
       </div>
 
+      {chat.paired?.restoring && (
+        <p role="status" className="flex items-center justify-center gap-2 bg-bar px-4 pt-2 text-[13px] text-muted">
+          <Spinner size={12} /> Getting history… {chat.paired.restoring.got.toLocaleString()} of {chat.paired.restoring.total.toLocaleString()}
+        </p>
+      )}
+      {chat.paired?.unpaired ? (
+        <footer className="z-10 flex items-center justify-center gap-3 bg-bar px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <p className="text-[14px] text-muted">You’re no longer paired with {chat.title}.</p>
+          <button onClick={chat.paired.onPairAgain} className={FILLED_BUTTON}>
+            Pair again
+          </button>
+        </footer>
+      ) : (
       <footer className="z-10 bg-bar px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] md:px-4">
         <div className="flex flex-col gap-1.5">
           {composer.readingFolders.length > 0 && (
@@ -690,6 +724,7 @@ export function ChatView({
           </div>
         </div>
       </footer>
+      )}
     </div>
   );
 }

@@ -101,7 +101,7 @@ export function ConfirmRemoveSheet({ count, onConfirm, onClose }: { count: numbe
         <button onClick={onClose} className={TEXT_BUTTON} autoFocus>
           Cancel
         </button>
-        <button onClick={onConfirm} className={`${FILLED_BUTTON} !bg-danger`}>
+        <button onClick={onConfirm} className={`${FILLED_BUTTON} !bg-danger !text-panel`}>
           Remove
         </button>
       </div>

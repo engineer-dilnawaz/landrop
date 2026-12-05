@@ -43,3 +43,34 @@ describe("clean start", () => {
     expect(await readFile(join(dir, "data-version"), "utf8")).toBe("2");
   });
 });
+
+// The person should know why their old chats are gone, but hear it once, in their own window only.
+describe("the reset note", () => {
+  it("tells this laptop's own window once, after a start that wiped old data", async () => {
+    const { startHost } = await import("../src/host.js");
+    const { fakeDiscovery } = await import("../src/discovery.js");
+    const { connect } = await import("./peers.js");
+    const { createServer } = await import("node:http");
+    const dir = await mkdtemp(join(tmpdir(), "landrop-reset-"));
+    await writeFile(join(dir, "landrop.db"), "older");
+    const port = await new Promise<number>((resolve) => {
+      const probe = createServer().listen(0, "127.0.0.1", () => {
+        const { port } = probe.address() as { port: number };
+        probe.close(() => resolve(port));
+      });
+    });
+    const host = await startHost({ dataDir: dir, port, readNetwork: async () => undefined, discovery: fakeDiscovery(fakeDiscovery.bus()) });
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const first = await connect(base, "Sayyam's Mac");
+      const welcome = await first.waitFor("session:welcome");
+      expect(welcome.reset).toBe(true);
+      first.close();
+      const again = await connect(base, "Sayyam's Mac");
+      expect((await again.waitFor("session:welcome")).reset).toBeUndefined();
+      again.close();
+    } finally {
+      await host.close();
+    }
+  });
+});

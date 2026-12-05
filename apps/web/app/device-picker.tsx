@@ -29,7 +29,8 @@ export function DevicePicker({
   onPick,
   onInvite,
   onJoinWithLink,
-  onJoinLanDrop,
+  onPair,
+  pairedIds,
   onRescan,
   localNetworkBlocked,
   onMerge,
@@ -43,8 +44,10 @@ export function DevicePicker({
   onInvite: () => void;
   /** Opens the join-with-a-link form beside the list. */
   onJoinWithLink: () => void;
-  /** Only on the host's own window: asks another LANDrop to join this one, so it shows in the chats. */
-  onJoinLanDrop?: (url: string) => Promise<void>;
+  /** Only on the host's own window: pairs with another laptop's LANDrop, so it shows in the chats from then on. */
+  onPair?: (device: { id: string; name: string }) => void;
+  /** Laptops already paired with (or unpaired since), by id. */
+  pairedIds?: ReadonlySet<string>;
   onRescan: () => void;
   /** Only on the host's own window: it alone can change the setting. */
   localNetworkBlocked?: boolean;
@@ -127,7 +130,7 @@ export function DevicePicker({
                 </button>
               </div>
             )}
-            <LanDropSection devices={otherLanDrops} onJoin={onJoinLanDrop} />
+            <LanDropSection devices={otherLanDrops} onPair={onPair} pairedIds={pairedIds} />
             {onLanDrop.length === 0 && otherLanDrops.length === 0 && (
               <EmptyState kind="devices" title="No other devices yet">
                 Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
@@ -235,12 +238,18 @@ function DeviceSection({
 }
 
 /**
- * Other computers on the Wi-Fi running their own LANDrop. From the host's own window, Join asks that
- * computer to join this LANDrop, so it appears in the chats; elsewhere it opens theirs, as their QR code would.
+ * Other computers on the Wi-Fi running their own LANDrop. From the host's own window, Pair starts pairing with it, so
+ * the two laptops chat from then on; elsewhere Join opens theirs, as their QR code would.
  */
-function LanDropSection({ devices, onJoin }: { devices: NetworkDevice[]; onJoin?: (url: string) => Promise<void> }) {
-  /** The address waiting for its user to accept. */
-  const [asking, setAsking] = useState<string>();
+function LanDropSection({
+  devices,
+  onPair,
+  pairedIds,
+}: {
+  devices: NetworkDevice[];
+  onPair?: (device: { id: string; name: string }) => void;
+  pairedIds?: ReadonlySet<string>;
+}) {
   const [open, setOpen] = useState(true);
   if (!devices.length) return null;
   return (
@@ -249,29 +258,30 @@ function LanDropSection({ devices, onJoin }: { devices: NetworkDevice[]; onJoin?
         Other LANDrop computers
       </SectionTitle>
       <ul className="px-2" hidden={!open}>
-        {devices.map((d) => (
-          <li key={d.address} className="flex h-[68px] items-center gap-3.5 rounded-2xl px-3">
-            <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
-              <DevicesIcon />
-            </span>
-            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-              <p className="truncate text-[15.5px] font-medium">{d.landrop!.name}</p>
-              <p className="truncate text-[13.5px] text-muted">{asking === d.address ? "Waiting for them to accept…" : d.address}</p>
-            </div>
-            <button
-              onClick={() => {
-                if (!onJoin) return void window.open(d.landrop!.url, "_blank");
-                setAsking(d.address);
-                void onJoin(d.landrop!.url).finally(() => setAsking(undefined));
-              }}
-              disabled={asking !== undefined}
-              aria-label={onJoin ? `Ask ${d.landrop!.name} to join` : `Join ${d.landrop!.name}'s LANDrop`}
-              className="shrink-0 rounded-lg bg-chip-on px-3.5 py-1.5 text-[13.5px] font-medium text-chip-on-ink transition-[filter] hover:brightness-95 active:scale-95"
-            >
-              {asking === d.address ? "Waiting…" : "Join"}
-            </button>
-          </li>
-        ))}
+        {devices.map((d) => {
+          const { name, url, id } = d.landrop!;
+          const paired = !!id && pairedIds?.has(id);
+          return (
+            <li key={d.address + url} className="flex h-[68px] items-center gap-3.5 rounded-2xl px-3">
+              <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
+                <DevicesIcon />
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                <p className="truncate text-[15.5px] font-medium">{name}</p>
+                <p className="truncate text-[13.5px] text-muted">{paired ? "Paired" : d.address}</p>
+              </div>
+              {!paired && (
+                <button
+                  onClick={() => (onPair && id ? onPair({ id, name }) : void window.open(url, "_blank"))}
+                  aria-label={onPair && id ? `Pair with ${name}` : `Join ${name}'s LANDrop`}
+                  className="shrink-0 rounded-lg bg-chip-on px-3.5 py-1.5 text-[13.5px] font-medium text-chip-on-ink transition-[filter] hover:brightness-95 active:scale-95"
+                >
+                  {onPair && id ? "Pair" : "Join"}
+                </button>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

@@ -60,7 +60,7 @@ export function ClipboardSettingsSheet({ history, bridge, onClose }: { history: 
               void bridge.clear();
               onClose();
             }}
-            className={`${FILLED_BUTTON} !bg-danger`}
+            className={`${FILLED_BUTTON} !bg-danger !text-panel`}
           >
             Clear history
           </button>

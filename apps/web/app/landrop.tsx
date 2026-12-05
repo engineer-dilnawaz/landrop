@@ -11,9 +11,13 @@ import {
   chatMembers,
   isAvailable,
   isGroupId,
+  isPairChat,
+  pairChatId,
   previewKind,
   privateChatId,
   routes,
+  type PairMode,
+  type PairedSettings,
   type ClientMessage,
   type AppNotification,
   MAX_NOTIFICATIONS,
@@ -38,6 +42,9 @@ import { claimHandover, finishPasskey, moveToLocalName, passkeyLabel, shouldTryL
 import { DevicePicker, JoinLinkPane, type PickableDevice } from "./device-picker";
 import { GroupInfoSheet, GroupMembersSheet, type Contact } from "./group-sheets";
 import { JoinPane } from "./join-dialog";
+import { HistoryCard, PairCard } from "./pair-card";
+import { pairFailedText } from "./pair-code";
+import { PairSheet, type Pairing } from "./pair-sheet";
 import {
   FolderArchive,
   archiveFolder,
@@ -66,7 +73,7 @@ import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet, SelectionBar, type FilterChip, type SelectionActions } from "./selection";
 import { activeFilters, pickWith, selectFilters } from "./select-filters";
 import { groupAlbums, tileKind } from "./albums";
-import { Settings, SettingsDetail, liveTyping, streamToComputers, uploadsUnderCap, type SettingsPage } from "./settings";
+import { Settings, SettingsDetail, liveTyping, uploadsUnderCap, type SettingsPage } from "./settings";
 import { TYPING_SHOWS_MS, typingLabel, useTypingSender, type Typist } from "./typing";
 import { Sidebar } from "./sidebar";
 import { ConnectionBar } from "./connection-bar";
@@ -75,6 +82,9 @@ import {
   AvatarPhotos,
   ChatActionsSheet,
   ChatSheet,
+  FILLED_BUTTON,
+  Sheet,
+  TEXT_BUTTON,
   Toast,
   toastMs,
   CopyIcon,
@@ -149,6 +159,12 @@ interface State {
   typing: Record<string, Record<string, Typist>>;
   /** This device's Notifications tab, newest first. */
   notifications: AppNotification[];
+  /** Pairings in progress on this laptop, by request id: ones it asked for, and ones asked of it. */
+  pairings: Record<string, Pairing>;
+  /** Paired laptops asking for this laptop's copy of the chat, waiting for Allow or Decline. */
+  historyAsks: { requestId: string; deviceId: string; total: number; bytes: number }[];
+  /** Histories coming back from paired laptops, by chat. */
+  restoring: Record<string, { got: number; total: number }>;
   notice?: string;
   /** The message a notice is about, which its Show button opens. */
   noticeAt?: { chatId: string; messageId: string };
@@ -164,9 +180,12 @@ type Action =
   | { type: "loadRead"; stored: Record<string, number> | null }
   | { type: "read"; chatId: string }
   /** Drops typists not heard from in a while. */
-  | { type: "typingExpired"; now: number };
+  | { type: "typingExpired"; now: number }
+  /** This window answered part of a pairing; undefined drops it (cancelled here). */
+  | { type: "pairing"; requestId: string; patch?: Partial<Pairing> }
+  | { type: "historyAnswered"; requestId: string };
 
-const initialState: State = { connection: "connecting", isHost: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {}, qrScans: 0, clips: [], typing: {}, notifications: [] };
+const initialState: State = { connection: "connecting", isHost: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {}, qrScans: 0, clips: [], typing: {}, notifications: [], pairings: {}, historyAsks: [], restoring: {} };
 
 function upsert(messages: Message[], message: Message): Message[] {
   const index = messages.findIndex((m) => m.id === message.id);
@@ -230,6 +249,12 @@ function reducer(state: State, action: Action): State {
     return typing === state.typing ? state : { ...state, typing };
   }
   if (action.type === "notice") return { ...state, notice: action.notice, noticeAt: undefined, noticeDone: action.done };
+  if (action.type === "pairing") {
+    const { [action.requestId]: current, ...rest } = state.pairings;
+    if (!action.patch) return { ...state, pairings: rest };
+    return current ? { ...state, pairings: { ...rest, [action.requestId]: { ...current, ...action.patch } } } : state;
+  }
+  if (action.type === "historyAnswered") return { ...state, historyAsks: state.historyAsks.filter((a) => a.requestId !== action.requestId) };
   if (action.type === "loadRead") {
     if (state.readAt) return state;
     // A device's first visit: everything already in the history counts as read.
@@ -336,16 +361,43 @@ function reducer(state: State, action: Action): State {
       return { ...state, messages: state.messages.filter((m) => m.id !== e.messageId), progress };
     }
     case "stream:request":
-    // Pairing and history requests are shown by their own cards, outside the chat state.
-    case "pair:incoming":
-    case "pair:code":
-    case "pair:waiting":
-    case "pair:done":
-    case "pair:failed":
-    case "pair:retry":
-    case "history:asked":
-    case "history:progress":
       return state;
+    case "pair:incoming":
+    case "pair:waiting": {
+      const asker = e.type === "pair:waiting";
+      const known = state.pairings[e.requestId];
+      return { ...state, pairings: { ...state.pairings, [e.requestId]: { ...known, requestId: e.requestId, name: e.name, mode: e.mode, asker } } };
+    }
+    case "pair:code": {
+      const known = state.pairings[e.requestId];
+      if (!known) return state;
+      return { ...state, pairings: { ...state.pairings, [e.requestId]: { ...known, digits: e.digits } } };
+    }
+    case "pair:retry": {
+      const known = state.pairings[e.requestId];
+      if (!known) return state;
+      return { ...state, pairings: { ...state.pairings, [e.requestId]: { ...known, triesLeft: e.triesLeft } } };
+    }
+    case "pair:done": {
+      const pairings = { ...state.pairings };
+      delete pairings[e.requestId];
+      return { ...state, pairings, devices: { ...state.devices, [e.device.id]: e.device }, notice: `Paired with ${e.device.name}`, noticeAt: undefined, noticeDone: true };
+    }
+    case "pair:failed": {
+      const { [e.requestId]: failed, ...pairings } = state.pairings;
+      if (!failed) return { ...state, pairings };
+      return { ...state, pairings, notice: pairFailedText(e.reason, failed.name), noticeAt: undefined, noticeDone: false };
+    }
+    case "history:asked":
+      return { ...state, historyAsks: [...state.historyAsks.filter((a) => a.deviceId !== e.deviceId), { requestId: e.requestId, deviceId: e.deviceId, total: e.total, bytes: e.bytes }] };
+    case "history:progress": {
+      const restoring = { ...state.restoring };
+      delete restoring[e.chatId];
+      const name = state.devices[e.chatId.slice("pair:".length)]?.name ?? "The other laptop";
+      if (e.declined) return { ...state, restoring, notice: `${name} declined to send your history`, noticeAt: undefined, noticeDone: false };
+      if (e.got >= e.total) return { ...state, restoring, notice: e.total ? "History restored" : `${name} has no history to send`, noticeAt: undefined, noticeDone: true };
+      return { ...state, restoring: { ...restoring, [e.chatId]: { got: e.got, total: e.total } } };
+    }
     case "attachment:progress":
       return { ...state, progress: { ...state.progress, [e.messageId]: e } };
     case "error":
@@ -394,7 +446,7 @@ async function serveLiveRange(
 function chatIdFromHash(): string | undefined {
   const match = /^#\/chat\/([^/]+)/.exec(location.hash);
   const id = match && decodeURIComponent(match[1]);
-  return id && (chatMembers(id) || isGroupId(id)) ? id : undefined;
+  return id && (chatMembers(id) || isGroupId(id) || isPairChat(id)) ? id : undefined;
 }
 
 /** Addresses that open a tab, as alerts and the Android app's notifications link to them. */
@@ -440,6 +492,10 @@ export default function LanDrop() {
   /** What the chat everyone shares is called; anyone can rename it and every device sees it. */
   const loungeName = state.meta[GROUP_CHAT_ID]?.name ?? DEFAULT_LOUNGE_NAME;
   const [renamingLounge, setRenamingLounge] = useState(false);
+  /** The laptop being paired with from this one, and its request once sent. */
+  const [pairingWith, setPairingWith] = useState<{ id: string; name: string; requestId?: string }>();
+  const [unpairing, setUnpairing] = useState<KnownDevice>();
+  const [askingHistory, setAskingHistory] = useState<KnownDevice>();
   /** Picking devices for a new group, or to add to the open group. */
   const [groupPicker, setGroupPicker] = useState<"create" | "add">();
   const [groupInfo, setGroupInfo] = useState(false);
@@ -767,6 +823,10 @@ export default function LanDrop() {
           }
         }
         if (event.type === "session:welcome") dispatch({ type: "loadRead", stored: loadReadState() });
+        // Said once, by the server, after this version's first start cleared the older LANDrop's data.
+        if (event.type === "session:welcome" && event.reset) {
+          dispatch({ type: "notice", notice: "LANDrop was reset for the new pairing. Old chats were removed.", done: true });
+        }
         // Messages arriving in the chat on screen are read as they arrive.
         const open = chatIdRef.current;
         // The reducer ignores messages from other chats; the open one may span several browsers of one phone.
@@ -1023,10 +1083,10 @@ export default function LanDrop() {
     if (mustStream(file)) return true;
     const chosen = streamChoice.get(file);
     if (chosen !== undefined) return chosen;
-    // A computer you joined has its own switch: files to it are copied unless Settings says stream them.
-    const toComputer = !!people.find((p) => p.id === chatId)?.computer;
+    // A paired laptop keeps its own copy of every file: they're always uploaded, never streamed.
+    if (isPairChat(chatId)) return false;
     // With uploads turned off in Settings, every file streams from here: it opens at once and leaves when this device does.
-    return toComputer ? streamToComputers() : !uploadsUnderCap();
+    return !uploadsUnderCap();
   };
 
   function chooseFiles(picked: File[]) {
@@ -1236,7 +1296,10 @@ export default function LanDrop() {
     preview: `${serverBase()}${routes.attachmentPreview(messageId)}?token=${state.token}`,
   });
 
-  const otherDevices = selfId ? Object.values(state.devices).filter((d) => d.id !== selfId) : [];
+  // Paired laptops have chats of their own (pair:<id>), apart from the Wi-Fi's devices.
+  const otherDevices = selfId ? Object.values(state.devices).filter((d) => d.id !== selfId && !d.paired) : [];
+  const pairedDevices = Object.values(state.devices).filter((d) => d.paired);
+  const pairedStatus = (d: KnownDevice) => (d.unpaired ? "Unpaired" : d.here ? "Here" : "Away");
   const selfMachine = selfId ? state.devices[selfId]?.machine : undefined;
   const people = selfId
     ? contacts(otherDevices, state.devices[selfId]?.machine).map((members) => {
@@ -1251,7 +1314,6 @@ export default function LanDrop() {
           lastSeen,
           chatIds: members.map((d) => privateChatId(selfId, d.id)),
           deviceIds: members.map((d) => d.id),
-          computer: members.some((d) => d.paired),
         };
       })
     : [];
@@ -1272,6 +1334,25 @@ export default function LanDrop() {
     if (group) {
       const names = group.members.filter((id) => id !== selfId).map((id) => nameOf(id, "Unknown device"));
       return { id: chatId, chatIds: [chatId], title: group.name, kind: "group", online: false, subtitle: [...names, "You"].join(", ") };
+    }
+    if (isPairChat(chatId)) {
+      const device = state.devices[chatId.slice("pair:".length)];
+      if (!device) return undefined;
+      return {
+        id: chatId,
+        chatIds: [chatId],
+        title: device.name,
+        kind: "private",
+        online: !!device.here && !device.unpaired,
+        subtitle: device.unpaired ? "Unpaired" : device.here ? "Here, on this Wi-Fi" : `Away · messages wait until ${device.name} is back`,
+        paired: {
+          unpaired: !!device.unpaired,
+          restoring: state.restoring[chatId],
+          onUnpair: () => setUnpairing(device),
+          onAskHistory: () => setAskingHistory(device),
+          onPairAgain: () => setPairingWith({ id: device.id, name: device.name }),
+        },
+      };
     }
     const members = chatMembers(chatId);
     if (members === "everyone") {
@@ -1336,9 +1417,14 @@ export default function LanDrop() {
     ? [
         summarize(GROUP_CHAT_ID, loungeName, "everyone", false),
         ...Object.values(state.groups).map((g) => summarize(g.id, g.name, "group", false)),
-        ...people.map((p) => ({ ...summarize(p.id, p.name, "private", p.online, p.chatIds), device: p.computer ? ("computer" as const) : ("phone" as const) })),
+        ...people.map((p) => ({ ...summarize(p.id, p.name, "private", p.online, p.chatIds), device: "phone" as const })),
+        ...pairedDevices.map((d) => ({
+          ...summarize(pairChatId(d.id), d.name, "private", !!d.here && !d.unpaired),
+          device: "computer" as const,
+          status: pairedStatus(d),
+        })),
       ]
-        .filter((c) => c.kind !== "private" || c.lastAt !== undefined || c.id === activeChat?.id)
+        .filter((c) => c.kind !== "private" || c.lastAt !== undefined || c.id === activeChat?.id || isPairChat(c.id))
         .map((c) => ({ ...c, pinned: pins.chats.includes(c.id) }))
         // Pinned chats first, then the most recent conversation; an empty one just opened sits at the end.
         .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.lastAt ?? -1) - (a.lastAt ?? -1))
@@ -1564,6 +1650,89 @@ export default function LanDrop() {
       for (const entry of entries) if (entry?.isDirectory) dropFolder(entry as FileSystemDirectoryEntry);
     },
   };
+  // ---------- Pairing with other laptops ----------
+
+  async function startPair(mode: PairMode) {
+    if (!pairingWith) return;
+    try {
+      const { requestId } = await api<{ requestId: string }>(routes.pairStart, "POST", { deviceId: pairingWith.id, mode });
+      setPairingWith((p) => p && { ...p, requestId });
+    } catch (err) {
+      setPairingWith(undefined);
+      dispatch({ type: "notice", notice: (err as Error).message });
+    }
+  }
+  /** Answers part of a pairing from this window: Allow, the digits matched, or the digits typed. */
+  async function answerPair(requestId: string, answer: { allow?: boolean; match?: boolean; digits?: string }, patch?: Partial<Pairing>) {
+    try {
+      await api(routes.pairAnswer, "POST", { requestId, ...answer });
+      if (patch) dispatch({ type: "pairing", requestId, patch });
+    } catch (err) {
+      dispatch({ type: "notice", notice: (err as Error).message });
+    }
+  }
+  function closePairSheet() {
+    const requestId = pairingWith?.requestId;
+    if (requestId && state.pairings[requestId]) {
+      void api(routes.pairCancel, "POST", { requestId }).catch(() => {});
+      dispatch({ type: "pairing", requestId });
+    }
+    setPairingWith(undefined);
+  }
+  // The sheet closes itself once its pairing is done or has failed; the toast says which.
+  const pairingSeen = useRef<string | undefined>(undefined);
+  const myPairing = pairingWith?.requestId ? state.pairings[pairingWith.requestId] : undefined;
+  if (myPairing) pairingSeen.current = myPairing.requestId;
+  useEffect(() => {
+    if (pairingWith?.requestId && !myPairing && pairingSeen.current === pairingWith.requestId) setPairingWith(undefined);
+  }, [pairingWith, myPairing]);
+  const incomingPairings = Object.values(state.pairings).filter((p) => !p.asker);
+
+  async function unpair(device: KnownDevice) {
+    setUnpairing(undefined);
+    try {
+      await api(routes.unpair(device.id), "POST");
+    } catch (err) {
+      dispatch({ type: "notice", notice: (err as Error).message });
+    }
+  }
+  async function askHistory(device: KnownDevice, wantFiles: boolean) {
+    setAskingHistory(undefined);
+    try {
+      await api(routes.historyAsk(device.id), "POST", { wantFiles });
+      dispatch({ type: "notice", notice: `Asked ${device.name}. Nothing comes until they allow it.`, done: true });
+    } catch (err) {
+      dispatch({ type: "notice", notice: (err as Error).message });
+    }
+  }
+  async function answerHistory(ask: { requestId: string; deviceId: string }, allowed: boolean) {
+    dispatch({ type: "historyAnswered", requestId: ask.requestId });
+    try {
+      await api(routes.historyAnswer(ask.deviceId), "POST", { requestId: ask.requestId, allowed });
+    } catch (err) {
+      dispatch({ type: "notice", notice: (err as Error).message });
+    }
+  }
+  /** "Paired chats history", read when Settings opens on this laptop's own window. */
+  const [pairedHistory, setPairedHistory] = useState<PairedSettings["pairedHistory"]>();
+  useEffect(() => {
+    if (panel !== "settings" || !state.isHost || !state.token) return;
+    api<PairedSettings>(routes.pairedSettings, "GET").then(
+      (s) => setPairedHistory(s.pairedHistory),
+      () => {},
+    );
+  }, [panel, state.isHost, state.token]);
+  async function changePairedHistory(value: PairedSettings["pairedHistory"]) {
+    try {
+      await api(routes.pairedSettings, "PUT", { pairedHistory: value } satisfies PairedSettings);
+      setPairedHistory(value);
+      // The chats come again with the new choice: connecting again brings the list as it is now.
+      socketRef.current?.close();
+    } catch (err) {
+      dispatch({ type: "notice", notice: (err as Error).message });
+    }
+  }
+
   // Presence carries the latest name, including renames made in another tab of this browser.
   const selfName = (selfId && state.devices[selfId]?.name) || state.self?.name;
   const totalUnread = chats.reduce((sum, c) => sum + c.unread, 0);
@@ -1630,6 +1799,8 @@ export default function LanDrop() {
                 openChat(id);
               }}
               onJoinWithLink={() => setJoiningLink(true)}
+              onPair={state.isHost ? (d) => setPairingWith(d) : undefined}
+              pairedIds={new Set(pairedDevices.map((d) => d.id))}
               onInvite={() => setInviting(true)}
               onRescan={() => {
                 setNetworkDevices(undefined);
@@ -1657,6 +1828,27 @@ export default function LanDrop() {
             />
           ) : (
             <ChatList
+              top={
+                incomingPairings.length + state.historyAsks.length > 0 && (
+                  <div className="pb-1">
+                    {incomingPairings.map((p) => (
+                      <PairCard
+                        key={p.requestId}
+                        pairing={p}
+                        onAllow={(allow) => {
+                          if (!allow) dispatch({ type: "pairing", requestId: p.requestId });
+                          void answerPair(p.requestId, { allow }, allow ? { allowed: true } : undefined);
+                        }}
+                        onMatch={(match) => void answerPair(p.requestId, { match }, match ? { confirmed: true } : undefined)}
+                        onDigits={(digits) => void answerPair(p.requestId, { digits })}
+                      />
+                    ))}
+                    {state.historyAsks.map((a) => (
+                      <HistoryCard key={a.requestId} name={nameOf(a.deviceId, "A paired laptop")} total={a.total} bytes={a.bytes} onAnswer={(ok) => void answerHistory(a, ok)} />
+                    ))}
+                  </div>
+                )
+              }
               chats={chats}
               activeId={activeChat?.id}
               onOpen={openChat}
@@ -1718,6 +1910,7 @@ export default function LanDrop() {
                   .then((res) => res.json() as Promise<{ version?: string }>)
                   .then((health) => health.version)
               }
+              pairedHistory={state.isHost && pairedHistory ? { value: pairedHistory, onChange: (v) => void changePairedHistory(v) } : undefined}
               onBack={() => setSettingsPage(undefined)}
             />
           ) : activeChat ? (
@@ -1980,6 +2173,59 @@ export default function LanDrop() {
           />
         )}
 
+        {pairingWith && (
+          <PairSheet
+            name={pairingWith.name}
+            pairing={myPairing}
+            onStart={startPair}
+            onMatch={(match) => myPairing && void answerPair(myPairing.requestId, { match }, match ? { confirmed: true } : undefined)}
+            onClose={closePairSheet}
+          />
+        )}
+        {unpairing && (
+          <Sheet labelledBy="unpair-title" onClose={() => setUnpairing(undefined)}>
+            <div className="px-6 pb-2 pt-3">
+              <h2 id="unpair-title" className="text-[20px] font-medium tracking-tight">
+                Unpair {unpairing.name}?
+              </h2>
+              <p className="mt-1 text-[14px] text-muted">
+                You both keep the chat to read, but nothing more can be sent either way. Anything still waiting to reach {unpairing.name} won’t be sent. You can pair
+                again later to carry on.
+              </p>
+              <div className="mt-4 flex justify-end gap-2">
+                <button onClick={() => setUnpairing(undefined)} className={TEXT_BUTTON}>
+                  Cancel
+                </button>
+                <button onClick={() => void unpair(unpairing)} className={`${FILLED_BUTTON} bg-danger !text-panel`}>
+                  Unpair
+                </button>
+              </div>
+            </div>
+          </Sheet>
+        )}
+        {askingHistory && (
+          <Sheet labelledBy="history-title" onClose={() => setAskingHistory(undefined)}>
+            <div className="px-6 pb-2 pt-3">
+              <h2 id="history-title" className="text-[20px] font-medium tracking-tight">
+                Ask {askingHistory.name} for your history
+              </h2>
+              <p className="mt-1 text-[14px] text-muted">
+                {askingHistory.name} sends their copy of this chat once they allow it. Messages you already have aren’t doubled.
+              </p>
+              <div className="mt-4 flex flex-wrap justify-end gap-2">
+                <button onClick={() => setAskingHistory(undefined)} className={TEXT_BUTTON}>
+                  Cancel
+                </button>
+                <button onClick={() => void askHistory(askingHistory, false)} className={TEXT_BUTTON}>
+                  Messages only
+                </button>
+                <button onClick={() => void askHistory(askingHistory, true)} className={FILLED_BUTTON}>
+                  Messages and files
+                </button>
+              </div>
+            </div>
+          </Sheet>
+        )}
         {renamingLounge && (
           <RenameChatSheet
             current={loungeName}

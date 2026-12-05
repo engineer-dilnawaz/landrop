@@ -44,7 +44,13 @@ export async function startHost({
   discovery = bonjourDiscovery(),
   ...options
 }: HostOptions) {
-  if (await cleanStart(dataDir, extraResetFiles)) onReset?.();
+  let resetNote = await cleanStart(dataDir, extraResetFiles);
+  if (resetNote) onReset?.();
+  const takeResetNote = () => {
+    const take = resetNote;
+    resetNote = false;
+    return take;
+  };
   // Paired devices and their chats aren't any one network's: kept open while the networks' histories come and go.
   const contacts = await ContactsStore.open(dataDir, options.onStorageProblem);
   const paired = { contacts, discovery };
@@ -52,7 +58,7 @@ export async function startHost({
   let current = network ? idOf(network) : NO_NETWORK;
   const open = async (id: string) => {
     if (network) await adoptHistoryByAddress(dataDir, network);
-    const app = await buildApp({ ...options, dataDir: join(dataDir, "networks", id), networkId: id, paired });
+    const app = await buildApp({ ...options, dataDir: join(dataDir, "networks", id), networkId: id, paired, takeResetNote });
     await app.listen({ host: "0.0.0.0", port });
     return app;
   };
