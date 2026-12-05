@@ -97,9 +97,10 @@ val colors: LanDropColors @Composable get() = LocalColors.current
 /** The size of chat text, from Settings → Chats → Text size (14.5 / 13 / 17 on the laptop). */
 val chatText: TextStyle
     @Composable get() = when (LocalLook.current.textSize) {
-        "small" -> TextStyle(fontSize = 14.sp, lineHeight = 19.sp)
-        "large" -> TextStyle(fontSize = 18.sp, lineHeight = 24.sp)
-        else -> TextStyle(fontSize = 16.sp, lineHeight = 21.sp)
+        // The laptop's sizes (globals.css --chat-text and --chat-leading).
+        "small" -> TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
+        "large" -> TextStyle(fontSize = 17.sp, lineHeight = 23.sp)
+        else -> TextStyle(fontSize = 14.5.sp, lineHeight = 20.sp)
     }
 
 @Composable
