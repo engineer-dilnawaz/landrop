@@ -391,7 +391,8 @@ const SMALL_BUTTON_ON =
 const ROW_ICON = `${ICON_BUTTON} size-8`;
 
 const LIST: Record<View, string> = {
-  list: "",
+  // Clear of the search box above, so a row's hover doesn't run into it.
+  list: "pt-1.5",
   grid: "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2.5 px-4 pt-1",
 };
 
@@ -423,7 +424,7 @@ function ClipRow({
       className={
         view === "grid"
           ? "flex flex-col rounded-2xl bg-field px-3.5 py-3 transition-colors [&_.chip]:bg-panel [&_.chip:hover]:bg-hover"
-          : "relative mx-2 rounded-xl px-3 py-2.5 transition-colors hover:bg-hover [&:not(:first-child)]:before:absolute [&:not(:first-child)]:before:inset-x-3 [&:not(:first-child)]:before:-top-px [&:not(:first-child)]:before:h-px [&:not(:first-child)]:before:bg-divider"
+          : "relative mx-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-hover/50 [&:not(:first-child)]:before:absolute [&:not(:first-child)]:before:inset-x-3 [&:not(:first-child)]:before:-top-px [&:not(:first-child)]:before:h-px [&:not(:first-child)]:before:bg-divider"
       }
     >
       <button
