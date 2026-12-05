@@ -74,8 +74,17 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
     var deleting by remember { mutableStateOf<ChatRow?>(null) }
 
     val q = search.trim().lowercase()
+    // Searching looks through every message; a chat found by its words shows the newest one that matched.
+    val found = query(node, emptyMap<String, Message>(), q) { if (q.isEmpty()) emptyMap() else node.store.newestMatches(q) }
     val shown = rows.orEmpty()
-        .filter { q.isEmpty() || it.device.name.lowercase().contains(q) || it.last?.text?.lowercase()?.contains(q) == true }
+        .mapNotNull { row ->
+            val hit = found[pairChatId(row.device.id)]
+            when {
+                q.isEmpty() || row.device.name.lowercase().contains(q) -> row
+                hit != null -> row.copy(last = hit)
+                else -> null
+            }
+        }
         .filter { when (filter) { ChatFilter.Unread -> it.unread > 0; ChatFilter.Groups -> false; else -> true } }
         .sortedByDescending { it.last?.createdAt ?: 0 }
     val pinned = shown.filter { pairChatId(it.device.id) in pins }.sortedBy { pins.indexOf(pairChatId(it.device.id)) }

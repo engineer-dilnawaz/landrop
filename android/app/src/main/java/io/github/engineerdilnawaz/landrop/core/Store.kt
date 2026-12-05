@@ -165,6 +165,14 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
             null,
         ).use { c -> buildMap { while (c.moveToNext()) c.message().let { put(it.chatId, it) } } }
 
+    /** For search: each chat's newest message whose words contain `q` (any case). */
+    fun newestMatches(q: String): Map<String, Message> {
+        val like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return readableDatabase.rawQuery(
+            "SELECT $messageColumns FROM messages WHERE text LIKE ? ESCAPE '\\' ORDER BY created_at, rowid", arrayOf(like),
+        ).use { c -> buildMap { while (c.moveToNext()) c.message().let { put(it.chatId, it) } } }
+    }
+
     /** Adds a message unless one with its id is already here; true when it's new. */
     fun addMessage(m: Message, vouch: String? = null): Boolean {
         val values = ContentValues().apply {

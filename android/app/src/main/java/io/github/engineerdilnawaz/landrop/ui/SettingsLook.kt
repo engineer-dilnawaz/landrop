@@ -172,13 +172,16 @@ private fun ChatAppearance(node: Node) {
                 for ((id, label) in row) {
                     val on = id == look.wallpaper
                     Column(Modifier.weight(1f).clickable { node.save { store.setSetting("wallpaper", id) } }, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier.fillMaxWidth().aspectRatio(1f).clip(squircle(20.dp)).background(if (on) colors.accent else Color.Transparent)
-                                .padding(if (on) 2.5.dp else 0.dp).clip(squircle(18.dp)).background(colors.panel).padding(if (on) 2.dp else 0.dp)
-                                .clip(squircle(16.dp)).background(colors.wall),
-                        ) { WallpaperPattern(id, Modifier.matchParentSize()) }
+                        // Picked: a tick in the corner, no outline (the app draws no borders).
+                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(squircle(18.dp)).background(colors.wall)) {
+                            WallpaperPattern(id, Modifier.matchParentSize())
+                            if (on) Box(
+                                Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(CircleShape).background(colors.accentFill),
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Ico.Tick, "Picked", Modifier.size(13.dp), tint = Color.White) }
+                        }
                         Spacer(Modifier.height(6.dp))
-                        Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) colors.accent else colors.muted)
+                        Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) colors.chipOnInk else colors.muted)
                     }
                 }
             }
