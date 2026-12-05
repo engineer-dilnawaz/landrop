@@ -3,7 +3,7 @@ const store = require("./_store");
 
 const KINDS = new Set(["problem", "idea", "other"]);
 const SOURCES = new Set(["app", "web"]);
-const AREAS = new Set(["joining", "sending", "chat", "folders", "install", "other"]);
+const AREAS = new Set(["joining", "sending", "chat", "clipboard", "folders", "install", "other"]);
 const FREQUENCIES = new Set(["always", "sometimes", "once"]);
 const TAGS = new Set(["wont-connect", "slow", "froze", "failed", "confusing", "looks-wrong"]);
 const PLATFORMS = new Set(["ios", "android", "desktop", "other"]);
