@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { codeDigits, triesLeftText } from "./pair-code";
+import { useEffect, useRef, useState } from "react";
+import { fillCode, triesLeftText } from "./pair-code";
 import { Digits, type Pairing } from "./pair-sheet";
 import { FILLED_BUTTON, formatBytes, Sheet, Spinner, TEXT_BUTTON } from "./ui";
 
@@ -88,15 +88,7 @@ export function PairRequestSheet({
             <label htmlFor={`code-${pairing.requestId}`} className="mt-1 block text-[14px] text-muted">
               Type the 6 digits shown on {name}
             </label>
-            <input
-              id={`code-${pairing.requestId}`}
-              autoFocus
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              value={code}
-              onChange={(e) => setCode(codeDigits(e.target.value))}
-              className="mt-3 h-12 w-full rounded-xl bg-field px-4 text-center font-mono text-[24px] tracking-[0.3em] text-foreground outline-none"
-            />
+            <CodeCells id={`code-${pairing.requestId}`} code={code} onChange={setCode} />
             {triesLeft !== undefined && (
               <p role="alert" className="mt-1.5 text-[13.5px]">
                 {triesLeftText(triesLeft)}
@@ -112,6 +104,70 @@ export function PairRequestSheet({
         )}
       </div>
     </Sheet>
+  );
+}
+
+/** The code as six cells, like a one-time code: typing moves on, Backspace moves back, a pasted code fills them all. */
+function CodeCells({ id, code, onChange }: { id: string; code: string; onChange: (code: string) => void }) {
+  const cells = useRef<(HTMLInputElement | null)[]>([]);
+  // The code as it is about to be, so a cell focused before the next render knows what's filled.
+  const latest = useRef(code);
+  useEffect(() => {
+    latest.current = code;
+  }, [code]);
+  const change = (next: string) => {
+    latest.current = next;
+    onChange(next);
+  };
+  const go = (i: number) => {
+    const cell = cells.current[Math.max(0, Math.min(i, 5))];
+    cell?.focus();
+    cell?.select();
+  };
+  const put = (i: number, typed: string) => {
+    const next = fillCode(code, i, typed);
+    change(next.code);
+    go(next.focus);
+  };
+  return (
+    <div className="mt-3 flex items-center justify-center gap-2">
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <input
+          key={i}
+          ref={(el) => {
+            cells.current[i] = el;
+          }}
+          id={i === 0 ? id : undefined}
+          autoFocus={i === 0}
+          aria-label={i === 0 ? undefined : `Digit ${i + 1} of 6`}
+          inputMode="numeric"
+          autoComplete={i === 0 ? "one-time-code" : "off"}
+          value={code[i] ?? ""}
+          // Cells fill in order: an empty one further on sends you to the first empty one.
+          onFocus={(e) => (i > latest.current.length ? go(latest.current.length) : e.target.select())}
+          onKeyDown={(e) => {
+            if (/^[0-9]$/.test(e.key)) {
+              e.preventDefault();
+              put(i, e.key);
+            } else if (e.key === "Backspace") {
+              e.preventDefault();
+              const at = code[i] ? i : i - 1;
+              if (at < 0) return;
+              change(code.slice(0, at) + code.slice(at + 1));
+              go(at);
+            } else if (e.key === "ArrowLeft") go(i - 1);
+            else if (e.key === "ArrowRight") go(i + 1);
+          }}
+          onPaste={(e) => {
+            e.preventDefault();
+            put(i, e.clipboardData.getData("text"));
+          }}
+          // What the keys above don't see: a phone keyboard, or the code filled in by the system.
+          onChange={(e) => put(i, code[i] && e.target.value.length > 1 ? e.target.value.replace(code[i]!, "") : e.target.value)}
+          className={`h-14 w-11 rounded-xl bg-field text-center font-mono text-[24px] text-foreground caret-accent outline-none transition-colors focus:bg-hover ${i === 3 ? "ml-3" : ""}`}
+        />
+      ))}
+    </div>
   );
 }
 

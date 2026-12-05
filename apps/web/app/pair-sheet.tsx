@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PairMode } from "@landrop/protocol";
-import { FILLED_BUTTON, Sheet, Spinner, TEXT_BUTTON } from "./ui";
+import { copyText, CopyIcon, FILLED_BUTTON, ICON_BUTTON, Sheet, Spinner, TEXT_BUTTON, TickIcon } from "./ui";
 
 /** A pairing in progress on this laptop, as its window shows it. */
 export interface Pairing {
@@ -31,6 +31,23 @@ export function Digits({ digits }: { digits: string }) {
     <p aria-label={`Code ${digits.split("").join(" ")}`} className="my-4 text-center font-mono text-[40px] font-medium tracking-[0.18em] tabular-nums">
       {digits.slice(0, 3)} {digits.slice(3)}
     </p>
+  );
+}
+
+/** Copies the code to type, and shows a tick for a moment once it has. */
+function CopyCode({ digits }: { digits: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button type="button" onClick={() => copyText(digits) && setCopied(true)} className={ICON_BUTTON} aria-label={copied ? "Code copied" : "Copy the code"} title={copied ? "Copied" : "Copy the code"}>
+      <span aria-live="polite" className={copied ? "text-accent" : undefined}>
+        {copied ? <TickIcon /> : <CopyIcon />}
+      </span>
+    </button>
   );
 }
 
@@ -73,7 +90,10 @@ export function PairSheet({
             <p className="mt-1 text-[14px] text-muted">
               {pairing.newCode ? `That code was wrong. Type this new one on ${name}:` : `Type this code on ${name}:`}
             </p>
-            <Digits digits={pairing.digits} />
+            <div className="flex items-center justify-center gap-2">
+              <Digits digits={pairing.digits} />
+              <CopyCode digits={pairing.digits} />
+            </div>
           </>
         ) : (
           <>
