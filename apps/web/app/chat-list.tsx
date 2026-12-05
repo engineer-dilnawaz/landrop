@@ -159,7 +159,7 @@ export function ChatList({
         ))}
       </div>
 
-      <ul className="flex-1 overflow-y-auto px-2 pb-20 md:pb-2" aria-label="Chats">
+      <ul className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-20 md:pb-2" aria-label="Chats">
         {shown.map((chat, i) => (
           <Fragment key={chat.id}>
             {/* With pinned chats, the list reads in two groups. */}
@@ -170,7 +170,8 @@ export function ChatList({
               {...pressable(chat)}
               aria-current={chat.id === activeId ? "page" : undefined}
               className={`flex h-[68px] w-full items-center gap-3.5 rounded-2xl px-3 text-left transition-colors ${
-                chat.id === activeId ? "bg-field" : "hover:bg-hover active:bg-field"
+                // Hover is a lighter tint than the open chat, so the two never read as one block.
+                chat.id === activeId ? "bg-field" : "hover:bg-hover/50 active:bg-field"
               }`}
             >
               <ChatAvatar chat={chat} />

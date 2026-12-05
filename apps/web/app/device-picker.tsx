@@ -5,8 +5,8 @@ import type { KnownDevice, NetworkDevice, NetworkDeviceKind } from "@landrop/pro
 import { ChatAvatar } from "./chat-list";
 import { useEffect, useState, type ReactNode } from "react";
 import { shareableLinks } from "./join-dialog";
-import { MAX_DEVICE_NAME_LENGTH, joinLinkFrom, routes } from "@landrop/protocol";
-import { BackIcon, ChevronIcon, CopyIcon, copyText, DevicesIcon, EditIcon, FILLED_BUTTON, ICON_BUTTON, Segmented, Sheet, Spinner, TEXT_BUTTON, TickIcon, WifiIcon } from "./ui";
+import { MAX_DEVICE_NAME_LENGTH, joinLinkFrom, pairChatId, routes } from "@landrop/protocol";
+import { Avatar, BackIcon, ChevronIcon, CopyIcon, copyText, DevicesIcon, EditIcon, FILLED_BUTTON, ICON_BUTTON, Segmented, Sheet, Spinner, TEXT_BUTTON, TickIcon, WifiIcon } from "./ui";
 
 export interface PickableDevice {
   /** The private chat with this device. */
@@ -34,13 +34,16 @@ export function DevicePicker({
   onUnpair,
   onRescan,
   localNetworkBlocked,
+  scanning,
   onMerge,
   onRenameNetwork,
   networkAddresses,
 }: {
   devices: PickableDevice[];
-  /** Everything else on the Wi-Fi, from the host's scan; undefined while it runs. */
+  /** Everything else on the Wi-Fi, from the host's last scan; undefined before the first. */
   network: NetworkDevice[] | undefined;
+  /** A scan is running now: what's listed stays, and new finds appear below it. */
+  scanning?: boolean;
   onPick: (chatId: string) => void;
   onInvite: () => void;
   /** Opens the join-with-a-link form beside the list. */
@@ -134,8 +137,9 @@ export function DevicePicker({
               </div>
             )}
             <LanDropSection devices={otherLanDrops} onPair={onPair} paired={paired} onUnpair={onUnpair} />
-            {onLanDrop.length === 0 && otherLanDrops.length === 0 && network === undefined && <LoadingRows />}
-            {onLanDrop.length === 0 && otherLanDrops.length === 0 && network !== undefined && (
+            {/* Placeholders only while there's nothing to show yet; otherwise one row below says more may come. */}
+            {(network === undefined || scanning) && (onLanDrop.length === 0 && otherLanDrops.length === 0 ? <LoadingRows /> : <LoadingRows count={1} />)}
+            {onLanDrop.length === 0 && otherLanDrops.length === 0 && network !== undefined && !scanning && (
               <EmptyState kind="devices" title="No other devices yet">
                 Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
               </EmptyState>
@@ -150,10 +154,10 @@ export function DevicePicker({
 }
 
 /** Placeholder rows, shaped like device rows, while the Wi-Fi is still being searched. */
-function LoadingRows() {
+function LoadingRows({ count = 3 }: { count?: number }) {
   return (
-    <ul aria-label="Looking for devices" aria-busy className="px-2 pt-5">
-      {[0, 1, 2].map((i) => (
+    <ul aria-label="Looking for devices" aria-busy className={`px-2 ${count > 1 ? "pt-5" : ""}`}>
+      {Array.from({ length: count }, (_, i) => (
         <li key={i} className="flex h-[68px] items-center gap-3.5 px-3">
           <span className="shimmer size-[49px] shrink-0 rounded-full bg-field" />
           <div className="flex flex-1 flex-col gap-2">
@@ -287,9 +291,14 @@ function LanDropSection({
           const isPaired = !!pairedDevice && !pairedDevice.unpaired;
           return (
             <li key={d.address + url} className="flex h-[68px] items-center gap-3.5 rounded-2xl px-3">
-              <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
-                <DevicesIcon />
-              </span>
+              {/* It runs LANDrop, so it has a face: the same one its chat shows. The plain icon is for what doesn't. */}
+              {id ? (
+                <Avatar name={name} seed={pairChatId(id)} size="list" />
+              ) : (
+                <span aria-hidden className="flex size-[49px] shrink-0 items-center justify-center rounded-full bg-field text-muted">
+                  <DevicesIcon />
+                </span>
+              )}
               <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                 <p className="truncate text-[15.5px] font-medium">{name}</p>
                 <p className="truncate text-[13.5px] text-muted">{isPaired ? "Paired" : pairedDevice ? "Unpaired" : d.address}</p>

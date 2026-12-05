@@ -28,6 +28,7 @@ import {
   type Group,
   type HistoryLog,
   type KnownDevice,
+  type PairEvent,
   type Message,
   type MessageInfo,
   type MergeDevicesRequest,
@@ -113,6 +114,24 @@ const LAN_PORT = Number(process.env.NEXT_PUBLIC_LANDROP_PORT ?? DEFAULT_LAN_PORT
 const serverHost = () => (process.env.NODE_ENV === "development" ? `${location.hostname}:${LAN_PORT}` : location.host);
 const HASH_SLICE_BYTES = 8 * 1024 * 1024;
 const RECONNECT_MS = 2000;
+const KEPT_DEVICES = "landrop:devices";
+function readKeptDevices(): NetworkDevice[] | undefined {
+  try {
+    const kept = typeof localStorage === "undefined" ? null : localStorage.getItem(KEPT_DEVICES);
+    return kept ? (JSON.parse(kept) as NetworkDevice[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function keepDevices(devices: NetworkDevice[]) {
+  try {
+    localStorage.setItem(KEPT_DEVICES, JSON.stringify(devices));
+  } catch {
+    // Storage full or off: the list still shows, it just isn't kept for next time.
+  }
+}
+/** One empty list for devices with no pairings recorded, so the chat isn't redrawn for a new one each time. */
+const NO_PAIR_EVENTS: readonly PairEvent[] = [];
 /** An attempt to reach an address that doesn't answer can hang for a minute; give up sooner and try again. */
 const CONNECT_TIMEOUT_MS = 5000;
 /** How long a ping may go unanswered before the connection counts as dead. */
@@ -530,7 +549,14 @@ export default function LanDrop() {
   const picking = panel === "devices";
   const showJoinLink = picking && joiningLink;
   /** The picker's "Not on LANDrop" list; undefined while a scan runs. */
-  const [networkDevices, setNetworkDevices] = useState<NetworkDevice[]>();
+  // The last list found is kept on this device, so Devices opens with it at once instead of empty after a reload.
+  const [networkDevices, setNetworkDevicesNow] = useState<NetworkDevice[] | undefined>(readKeptDevices);
+  const setNetworkDevices = (devices: NetworkDevice[]) => {
+    setNetworkDevicesNow(devices);
+    keepDevices(devices);
+  };
+  /** Which scan last finished: while it isn't the current one, new devices may still turn up below those listed. */
+  const [scanned, setScanned] = useState<string>();
   /** The host's system won't let it see the Wi-Fi's devices (macOS Local Network access is off). */
   const [localNetworkBlocked, setLocalNetworkBlocked] = useState(false);
   /** Bumped by "Scan again" to rerun the scan below. */
@@ -945,17 +971,22 @@ export default function LanDrop() {
   useEffect(() => {
     if (!picking || !token) return;
     let cancelled = false;
-    fetchNetworkDevices(token, networkScan > 0).then(
-      (scan) => {
-        if (cancelled) return;
-        setNetworkDevices(scan.devices);
-        setLocalNetworkBlocked(!!scan.localNetworkBlocked);
-      },
-      () => !cancelled && setNetworkDevices([]),
-    );
+    const scanKey = `${networkScan}:${networkChanged}`;
+    fetchNetworkDevices(token, networkScan > 0)
+      .then(
+        (scan) => {
+          if (cancelled) return;
+          setNetworkDevices(scan.devices);
+          setLocalNetworkBlocked(!!scan.localNetworkBlocked);
+        },
+        // A failed scan keeps what was found before rather than emptying the list.
+        () => !cancelled && setNetworkDevicesNow((devices) => devices ?? []),
+      )
+      .finally(() => !cancelled && setScanned(scanKey));
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setNetworkDevices is a new function each render
   }, [picking, token, networkScan, networkChanged]);
 
   /** `messageId`: brings that message into view, as a notification or a notice's Show button does. */
@@ -1375,6 +1406,8 @@ export default function LanDrop() {
         paired: {
           unpaired: !!device.unpaired,
           restoring: state.restoring[chatId],
+          events: device.pairEvents ?? NO_PAIR_EVENTS,
+          here: !!device.here,
           onUnpair: () => setUnpairing(device),
           onAskHistory: () => setAskingHistory(device),
           onPairAgain: () => setPairingWith({ id: device.id, name: device.name }),
@@ -1806,6 +1839,7 @@ export default function LanDrop() {
             <DevicePicker
               devices={pickableDevices}
               network={networkDevices}
+              scanning={scanned !== `${networkScan}:${networkChanged}`}
               networkAddresses={fetchNetworkAddresses}
               localNetworkBlocked={state.isHost && localNetworkBlocked}
               onMerge={
@@ -1840,10 +1874,7 @@ export default function LanDrop() {
               paired={new Map(pairedDevices.map((d) => [d.id, d]))}
               onUnpair={state.isHost ? setUnpairing : undefined}
               onInvite={() => setInviting(true)}
-              onRescan={() => {
-                setNetworkDevices(undefined);
-                setNetworkScan((n) => n + 1);
-              }}
+              onRescan={() => setNetworkScan((n) => n + 1)}
             />
           ) : panel === "settings" ? (
             <Settings
@@ -1892,7 +1923,17 @@ export default function LanDrop() {
             <JoinPane networkAddresses={fetchNetworkAddresses} scans={state.qrScans} onClose={() => setInviting(false)} />
           ) : panel === "alerts" ? (
             <>
-              <NotificationsPanel notifications={state.notifications} nameOf={(id) => nameOf(id, "A device")} onOpen={openLink} />
+              <NotificationsPanel
+                notifications={state.notifications}
+                nameOf={(id) => nameOf(id, "A device")}
+                onOpen={openLink}
+                open={(link) => {
+                  const pair = /^#\/pair\/(.+)$/.exec(link);
+                  if (pair) return !!state.pairings[decodeURIComponent(pair[1]!)];
+                  const history = /^#\/history\/(.+)$/.exec(link);
+                  return !!history && state.historyAsks.some((a) => a.requestId === decodeURIComponent(history[1]!));
+                }}
+              />
               <BottomTabs panel={panel} unread={totalUnread} alerts={newAlerts} onPanel={goTo} />
             </>
           ) : panel === "clipboard" ? (

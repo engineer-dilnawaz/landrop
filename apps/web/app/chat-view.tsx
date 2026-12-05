@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message } from "@landrop/protocol";
+import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message, type PairEvent } from "@landrop/protocol";
 import { Bubble, LONG_PRESS_MS, TIME_GAP_MS } from "./bubble";
 import type { AlbumTileData } from "./album";
 import { groupAlbums, tileKind } from "./albums";
@@ -35,6 +35,7 @@ import {
   colourFor,
   formatBytes,
   formatDay,
+  formatTime,
 } from "./ui";
 
 /**
@@ -104,6 +105,10 @@ export interface PairedChat {
   unpaired: boolean;
   /** A history coming back from the other laptop: how much has come. */
   restoring?: { got: number; total: number };
+  /** When the two laptops paired and unpaired, oldest first: shown among the messages, like the day chips. */
+  events: readonly PairEvent[];
+  /** The other laptop is on this Wi-Fi now, so it can be paired with again. */
+  here: boolean;
   onUnpair: () => void;
   onAskHistory: () => void;
   onPairAgain: () => void;
@@ -329,6 +334,23 @@ export function ChatView({
 
   // Photos and videos sent together are drawn as one album; regrouped only when the drawn messages change.
   const items = useMemo(() => groupAlbums(messages.slice(first)), [messages, first]);
+  // Each pairing and unpairing sits just before the first message after it; any after the last message come at the end.
+  const pairMarks = useMemo(() => {
+    const events = chat.paired?.events ?? [];
+    const before = new Map<string, PairMark[]>();
+    const mark = (e: PairEvent): PairMark => ({
+      key: `${e.kind}-${e.at}`,
+      kind: e.kind,
+      text: `${e.kind === "paired" ? `Paired with ${chat.title}` : "Unpaired"} · ${formatDay(e.at)}, ${formatTime(e.at)}`,
+    });
+    let next = 0;
+    for (const m of messages) {
+      const due: PairMark[] = [];
+      while (next < events.length && events[next]!.at <= m.createdAt) due.push(mark(events[next++]!));
+      if (due.length) before.set(m.id, due);
+    }
+    return { before, after: events.slice(next).map(mark) };
+  }, [chat.paired?.events, chat.title, messages]);
 
   // Each match shown is brought to the middle of the chat.
   useEffect(() => {
@@ -556,6 +578,7 @@ export function ChatView({
                     messages={item.messages}
                     caption={item.caption}
                     newDay={newDay}
+                    marks={marksFor(pairMarks.before, all)}
                     startsRun={newDay || prev.senderId !== m.senderId || m.createdAt - prev.createdAt > TIME_GAP_MS}
                     recent={i + item.messages.length - (item.caption ? 0 : 1) >= messages.length - 6}
                     own={own}
@@ -583,6 +606,7 @@ export function ChatView({
                   key={m.id}
                   message={m}
                   newDay={newDay}
+                  marks={pairMarks.before.get(m.id)}
                   startsRun={newDay || prev.senderId !== m.senderId || m.createdAt - prev.createdAt > TIME_GAP_MS}
                   recent={i >= messages.length - 6}
                   own={own}
@@ -601,6 +625,11 @@ export function ChatView({
                 />
               );
             })}
+            {pairMarks.after.length > 0 && (
+              <div className="mt-4">
+                <PairMarks marks={pairMarks.after} />
+              </div>
+            )}
             <div ref={bottomRef} />
           </div>
         </main>
@@ -640,8 +669,11 @@ export function ChatView({
       )}
       {chat.paired?.unpaired ? (
         <footer className="z-10 flex items-center justify-center gap-3 bg-bar px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <p className="text-[14px] text-muted">You’re no longer paired with {chat.title}.</p>
-          <button onClick={chat.paired.onPairAgain} className={FILLED_BUTTON}>
+          <p className="text-[14px] text-muted">
+            {chat.paired.here ? `You’re no longer paired with ${chat.title}.` : `Unpaired. ${chat.title} isn’t on this Wi-Fi now.`}
+          </p>
+          {/* Pairing needs the other laptop here to answer: on another Wi-Fi, or away, there's no one to ask. */}
+          <button onClick={chat.paired.onPairAgain} disabled={!chat.paired.here} className={`${FILLED_BUTTON} shrink-0 whitespace-nowrap`}>
             Pair again
           </button>
         </footer>
@@ -968,6 +1000,7 @@ interface RowActions {
 const MessageRow = memo(function MessageRow({
   message: m,
   newDay,
+  marks,
   startsRun,
   recent,
   own,
@@ -996,6 +1029,7 @@ const MessageRow = memo(function MessageRow({
     <RowShell
       at={m.createdAt}
       newDay={newDay}
+      marks={marks}
       startsRun={startsRun}
       recent={recent}
       selecting={selecting}
@@ -1042,6 +1076,7 @@ const AlbumRow = memo(
     messages,
     caption,
     newDay,
+    marks,
     startsRun,
     recent,
     own,
@@ -1084,6 +1119,7 @@ const AlbumRow = memo(
       <RowShell
         at={m.createdAt}
         newDay={newDay}
+        marks={marks}
         startsRun={startsRun}
         recent={recent}
         selecting={selecting}
@@ -1128,6 +1164,8 @@ const AlbumRow = memo(
 /** What every row is told about how to look. */
 interface RowLook {
   newDay: boolean;
+  /** Pairings and unpairings that happened just before this row. */
+  marks?: readonly PairMark[];
   startsRun: boolean;
   /** One of the last few: it animates in. */
   recent: boolean;
@@ -1142,10 +1180,39 @@ interface RowLook {
   actions: RowActions;
 }
 
+/** A pairing or unpairing, as a chip among the messages. */
+interface PairMark {
+  key: string;
+  kind: PairEvent["kind"];
+  text: string;
+}
+
+/** The marks for any of an album's messages, or none (kept undefined so the memoized row isn't redrawn). */
+const marksFor = (before: ReadonlyMap<string, PairMark[]>, ids: readonly string[]) => {
+  const marks = ids.flatMap((id) => before.get(id) ?? []);
+  return marks.length ? marks : undefined;
+};
+
+function PairMarks({ marks }: { marks: readonly PairMark[] }) {
+  return marks.map((mark) => (
+    <p key={mark.key} className="mx-auto mb-3 mt-1 flex w-fit max-w-full items-center gap-1.5 rounded-full bg-panel/85 px-3 py-1 text-center text-[12px] text-muted backdrop-blur">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        {mark.kind === "paired" ? (
+          <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
+        ) : (
+          <path d="M17 7l3-3M4 20l3-3M9 4v2M4 9h2M15 20v-2M20 15h-2M10.5 13.5 7 17a3.5 3.5 0 0 1-5-5l3.5-3.5M13.5 10.5 17 7a3.5 3.5 0 0 0-5-5L8.5 5.5" />
+        )}
+      </svg>
+      <span className="truncate">{mark.text}</span>
+    </p>
+  ));
+}
+
 /** A row's spacing, its day divider, and while picking, its checkbox over the whole row. */
 function RowShell({
   at,
   newDay,
+  marks,
   startsRun,
   recent,
   selecting,
@@ -1158,6 +1225,7 @@ function RowShell({
 }: {
   at: number;
   newDay: boolean;
+  marks?: readonly PairMark[];
   startsRun: boolean;
   recent: boolean;
   selecting: boolean;
@@ -1198,6 +1266,7 @@ function RowShell({
   };
   return (
     <div className={`${startsRun ? "mt-4" : "mt-1.5"} ${recent ? "message-in" : ""}`}>
+      {marks && <PairMarks marks={marks} />}
       {newDay && (
         <p className="mx-auto mb-3 mt-1 w-fit rounded-full bg-panel/85 px-3 py-1 text-center text-[11px] font-medium tracking-wider text-muted uppercase backdrop-blur">
           {formatDay(at)}

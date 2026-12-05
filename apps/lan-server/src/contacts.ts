@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { MAX_SHARED_CLIPS, type ChatRead, type HistoryLog, type Message, type PairedSettings, type PeerEvent, type SharedClip } from "@landrop/protocol";
+import { MAX_SHARED_CLIPS, type ChatRead, type HistoryLog, type Message, type PairEvent, type PairedSettings, type PeerEvent, type SharedClip } from "@landrop/protocol";
 import { StoreDatabase, type StorageProblem } from "./chat.js";
 import { exportPrivateKey, importIdentity, newIdentity, type Identity } from "./pair-crypto.js";
 
@@ -43,6 +43,7 @@ function setUpContacts(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS messages_by_chat ON messages (chat_id, network, created_at);
     CREATE TABLE IF NOT EXISTS deleted (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS pair_events (device_id TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS vouches (id TEXT PRIMARY KEY, vouch TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, event TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -105,7 +106,17 @@ export class ContactsStore {
            last_seen = excluded.last_seen, unpaired = 0, repaired_at = ?`,
       )
       .run(id, name, publicKey, url ?? null, Date.now(), known ? Date.now() : null);
+    if (!known || known.unpaired) this.logPairEvent(id, "paired");
     return this.byId(id)!;
+  }
+
+  private logPairEvent(id: string, kind: PairEvent["kind"]): void {
+    this.db.prepare("INSERT INTO pair_events (device_id, kind, at) VALUES (?, ?, ?)").run(id, kind, Date.now());
+  }
+
+  /** When this laptop paired and unpaired with a device, oldest first: the chat shows them in its history. */
+  pairEvents(id: string): PairEvent[] {
+    return this.db.prepare("SELECT kind, at FROM pair_events WHERE device_id = ? ORDER BY rowid").all(id) as unknown as PairEvent[];
   }
 
   /** It was heard from or announced itself: it's there now, perhaps at a new address. */
@@ -119,6 +130,7 @@ export class ContactsStore {
 
   /** Keeps the history readable and drops anything still waiting to go: nothing more is sent either way. */
   unpair(id: string): void {
+    if (this.byId(id)?.unpaired === undefined) this.logPairEvent(id, "unpaired");
     this.db.prepare("UPDATE paired SET unpaired = 1 WHERE id = ?").run(id);
     this.db.prepare("DELETE FROM outbox WHERE device_id = ?").run(id);
   }

@@ -399,6 +399,17 @@ describe("talking to a paired laptop", () => {
     guest.close();
   });
 
+  // The chat marks when the two laptops paired and unpaired, so either person can see where it stopped and picked up.
+  it("keeps when the two laptops paired, unpaired and paired again, on both sides", async () => {
+    const { me, john } = await laptops();
+    expect((await me.window.api("POST", routes.unpair(john.id))).status).toBe(204);
+    const mine = await me.window.waitFor("device:updated", (e) => e.device.id === john.id && !!e.device.unpaired);
+    expect(mine.device.pairEvents?.map((e) => e.kind)).toEqual(["paired", "unpaired"]);
+    await until(() => john.contacts.byId(me.id)?.unpaired === true);
+    pairDirectly(me, john);
+    expect(john.contacts.pairEvents(me.id).map((e) => e.kind)).toEqual(["paired", "unpaired", "paired"]);
+  });
+
   it("unpairs on both sides: history stays, sending is refused, and nothing waiting goes", async () => {
     const { bus, me, john } = await laptops();
     const kept = await say(me, john, "before unpairing");

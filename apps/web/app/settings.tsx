@@ -925,101 +925,118 @@ function ChatLooks({ paired }: { paired?: { settings: PairedSettings; onChange: 
   const [accent, setAccent] = useLook("accent");
   const [text, setText] = useLook("text");
   const [wall, setWall] = useLook("wall");
+  // How chats work and how they look are told apart, so neither list buries the other.
+  const [part, setPart] = useState<"behaviour" | "appearance">("behaviour");
   return (
-    <section aria-labelledby="chats-title" className="px-5 py-5">
+    <section aria-labelledby="chats-title" className="px-5 pb-5 pt-2">
       <h3 id="chats-title" className="sr-only">
         Chats
       </h3>
-      <LiveTypingSetting />
-      <SendingSetting />
-      {paired && <PairedHistorySetting value={paired.settings.pairedHistory} onChange={(pairedHistory) => paired.onChange({ pairedHistory })} />}
-      {paired && <PairModeSetting value={paired.settings.pairMode} onChange={(pairMode) => paired.onChange({ pairMode })} />}
-
-      {/* The real bubble and wallpaper styles, so the preview is exactly what chats will look like. */}
-      <div aria-hidden className="wallpaper mt-3 flex flex-col gap-1 overflow-hidden rounded-xl px-4 py-4">
-        <div className="relative ml-2 w-fit max-w-[80%] rounded-(--bubble-radius) bg-bubble-in px-3 pt-2 pb-2 text-(length:--chat-text) leading-(--chat-leading)">
-          Did the photos come through? 📸
-          <span className="float-right mt-2 -mb-1.5 ml-2.5 text-[11px] leading-4 opacity-60">9:41</span>
-        </div>
-        <div className="relative mt-2 mr-2 w-fit max-w-[80%] self-end rounded-(--bubble-radius) bg-bubble-out px-3 pt-2 pb-2 text-(length:--chat-text) leading-(--chat-leading) text-bubble-out-ink">
-          All of them, thanks!
-          <span className="float-right mt-2 -mb-1.5 ml-2.5 inline-flex items-center gap-1 text-[11px] leading-4">
-            <span className="opacity-60">9:42</span>
-            <span className="text-[#53bdeb]">
-              <DoubleTickIcon />
-            </span>
-          </span>
-        </div>
-        <div className="relative mr-2 w-fit max-w-[80%] self-end rounded-(--bubble-radius) bg-bubble-out px-3 pt-2 pb-2 text-(length:--chat-text) leading-(--chat-leading) text-bubble-out-ink">
-          See you at 5
-          <span className="float-right mt-2 -mb-1.5 ml-2.5 inline-flex items-center gap-1 text-[11px] leading-4 opacity-60">
-            9:42
-            <TickIcon />
-          </span>
-        </div>
-      </div>
-
-      <h3 id="colour-title" className="mt-5 text-[14px] text-muted">
-        Colour
-      </h3>
-      <div className="mt-3 grid grid-cols-8 gap-2" role="radiogroup" aria-labelledby="colour-title">
-        {LOOKS.accent.map((id) => (
-          <button
-            key={id}
-            role="radio"
-            aria-checked={accent === id}
-            aria-label={id[0].toUpperCase() + id.slice(1)}
-            title={id[0].toUpperCase() + id.slice(1)}
-            onClick={() => setAccent(id)}
-            className={`flex aspect-square items-center justify-center rounded-full transition ${
-              accent === id ? "" : "hover:scale-105"
-            }`}
-            style={{ background: SWATCHES[id] }}
-          >
-            {accent === id && (
-              <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="m5 12.5 4.5 4.5L19 7.5" />
-              </svg>
-            )}
-          </button>
-        ))}
-      </div>
-
-      <h3 id="text-title" className="mt-5 text-[14px] text-muted">
-        Text size
-      </h3>
       <Segmented
-        label="text-title"
+        label="chats-title"
         options={[
-          ["small", "Small"],
-          ["medium", "Medium"],
-          ["large", "Large"],
+          ["behaviour", "Behaviour"],
+          ["appearance", "Appearance"],
         ]}
-        value={text}
-        onChange={setText}
+        value={part}
+        onChange={setPart}
       />
+      {part === "behaviour" ? (
+        <div key="behaviour" className="page-in mt-2">
+          <LiveTypingSetting />
+          <SendingSetting />
+          {paired && <PairedHistorySetting value={paired.settings.pairedHistory} onChange={(pairedHistory) => paired.onChange({ pairedHistory })} />}
+          {paired && <PairModeSetting value={paired.settings.pairMode} onChange={(pairMode) => paired.onChange({ pairMode })} />}
+        </div>
+      ) : (
+        <div key="appearance" className="page-in mt-2">
+          {/* The real bubble and wallpaper styles, so the preview is exactly what chats will look like. */}
+          <div aria-hidden className="wallpaper mt-3 flex flex-col gap-1 overflow-hidden rounded-xl px-4 py-4">
+            <div className="relative ml-2 w-fit max-w-[80%] rounded-(--bubble-radius) bg-bubble-in px-3 pt-2 pb-2 text-(length:--chat-text) leading-(--chat-leading)">
+              Did the photos come through? 📸
+              <span className="float-right mt-2 -mb-1.5 ml-2.5 text-[11px] leading-4 opacity-60">9:41</span>
+            </div>
+            <div className="relative mt-2 mr-2 w-fit max-w-[80%] self-end rounded-(--bubble-radius) bg-bubble-out px-3 pt-2 pb-2 text-(length:--chat-text) leading-(--chat-leading) text-bubble-out-ink">
+              All of them, thanks!
+              <span className="float-right mt-2 -mb-1.5 ml-2.5 inline-flex items-center gap-1 text-[11px] leading-4">
+                <span className="opacity-60">9:42</span>
+                <span className="text-[#53bdeb]">
+                  <DoubleTickIcon />
+                </span>
+              </span>
+            </div>
+            <div className="relative mr-2 w-fit max-w-[80%] self-end rounded-(--bubble-radius) bg-bubble-out px-3 pt-2 pb-2 text-(length:--chat-text) leading-(--chat-leading) text-bubble-out-ink">
+              See you at 5
+              <span className="float-right mt-2 -mb-1.5 ml-2.5 inline-flex items-center gap-1 text-[11px] leading-4 opacity-60">
+                9:42
+                <TickIcon />
+              </span>
+            </div>
+          </div>
 
-      <h3 id="wall-title" className="mt-5 text-[14px] text-muted">
-        Wallpaper
-      </h3>
-      <div className="mt-3 grid grid-cols-3 gap-2" role="radiogroup" aria-labelledby="wall-title">
-        {WALLPAPERS.map(([id, label]) => (
-          // Each tile shows that wallpaper by setting it just on the tile.
-          <button
-            key={id}
-            role="radio"
-            aria-checked={wall === id}
-            onClick={() => setWall(id)}
-            className={`flex flex-col items-center gap-1.5 rounded-xl p-1.5 text-[13px] ${wall === id ? "bg-field font-medium" : "text-muted hover:bg-hover"}`}
-          >
-            <span className="block h-14 w-full overflow-hidden rounded-lg">
-              <span className={`wallpaper wall-tile wall-${id} block size-full`} />
-            </span>
-            {label}
-          </button>
-        ))}
-      </div>
-      <p className="mt-3 text-[13px] text-muted">Only changes how LANDrop looks on this device.</p>
+          <h3 id="colour-title" className="mt-5 text-[14px] text-muted">
+            Colour
+          </h3>
+          <div className="mt-3 grid grid-cols-8 gap-2" role="radiogroup" aria-labelledby="colour-title">
+            {LOOKS.accent.map((id) => (
+              <button
+                key={id}
+                role="radio"
+                aria-checked={accent === id}
+                aria-label={id[0].toUpperCase() + id.slice(1)}
+                title={id[0].toUpperCase() + id.slice(1)}
+                onClick={() => setAccent(id)}
+                className={`flex aspect-square items-center justify-center rounded-full transition ${
+                  accent === id ? "" : "hover:scale-105"
+                }`}
+                style={{ background: SWATCHES[id] }}
+              >
+                {accent === id && (
+                  <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="m5 12.5 4.5 4.5L19 7.5" />
+                  </svg>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <h3 id="text-title" className="mt-5 text-[14px] text-muted">
+            Text size
+          </h3>
+          <Segmented
+            label="text-title"
+            options={[
+              ["small", "Small"],
+              ["medium", "Medium"],
+              ["large", "Large"],
+            ]}
+            value={text}
+            onChange={setText}
+          />
+
+          <h3 id="wall-title" className="mt-5 text-[14px] text-muted">
+            Wallpaper
+          </h3>
+          <div className="mt-3 grid grid-cols-3 gap-2" role="radiogroup" aria-labelledby="wall-title">
+            {WALLPAPERS.map(([id, label]) => (
+              // Each tile shows that wallpaper by setting it just on the tile.
+              <button
+                key={id}
+                role="radio"
+                aria-checked={wall === id}
+                onClick={() => setWall(id)}
+                className={`flex flex-col items-center gap-1.5 rounded-xl p-1.5 text-[13px] ${wall === id ? "bg-field font-medium" : "text-muted hover:bg-hover"}`}
+              >
+                <span className="block h-14 w-full overflow-hidden rounded-lg">
+                  <span className={`wallpaper wall-tile wall-${id} block size-full`} />
+                </span>
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-3 text-[13px] text-muted">Only changes how LANDrop looks on this device.</p>
+        </div>
+      )}
     </section>
   );
 }

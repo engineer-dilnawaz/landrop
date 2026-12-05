@@ -42,7 +42,7 @@ export function Rail({ panel, unread, alerts, selfName, selfId, inviting, onPane
       <RailButton label="Clipboard" active={!inviting && panel === "clipboard"} onClick={() => onPanel("clipboard")}>
         <ClipboardIcon bold={panel === "clipboard"} />
       </RailButton>
-      <RailButton label="Alerts" active={!inviting && panel === "alerts"} onClick={() => onPanel("alerts")} badge={alerts}>
+      <RailButton label="Notifications" active={!inviting && panel === "alerts"} onClick={() => onPanel("alerts")} badge={alerts}>
         <BellIcon bold={panel === "alerts"} />
       </RailButton>
       <RailButton label="Add a device: show QR code" active={inviting} onClick={onInvite}>
@@ -106,7 +106,7 @@ export function BottomTabs({ panel, unread, alerts, onPanel }: Pick<NavProps, "p
     { id: "chats", label: "Chats", icon: (bold) => <ChatsIcon bold={bold} /> },
     { id: "devices", label: "Devices", icon: (bold) => <DevicesIcon bold={bold} /> },
     { id: "clipboard", label: "Clipboard", icon: (bold) => <ClipboardIcon bold={bold} /> },
-    { id: "alerts", label: "Alerts", icon: (bold) => <BellIcon bold={bold} /> },
+    { id: "alerts", label: "Notifications", icon: (bold) => <BellIcon bold={bold} /> },
     { id: "settings", label: "Settings", icon: (bold) => <SettingsIcon bold={bold} /> },
   ];
   return (

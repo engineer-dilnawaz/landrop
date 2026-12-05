@@ -353,6 +353,7 @@ export async function buildApp({
     here: heard.has(d.id),
     ...(d.unpaired && { unpaired: true as const }),
     ...(d.repairedAt && { repairedAt: d.repairedAt }),
+    pairEvents: paired!.contacts.pairEvents(d.id),
   });
   const announce = () => paired && app.server.listening && paired.discovery.announce({ id: paired.contacts.identity().id, name: selfName(), port: port(), v: PROTOCOL_VERSION });
   const pairing =

@@ -81,6 +81,14 @@ export interface KnownDevice extends Device {
   unpaired?: true;
   /** When it was last paired again after an unpairing, so the chat can show where it picked up. */
   repairedAt?: number;
+  /** A paired device: when this laptop paired and unpaired with it, oldest first, shown in the chat's history. */
+  pairEvents?: PairEvent[];
+}
+
+/** A pairing starting or ending, as the chat shows it among the messages. */
+export interface PairEvent {
+  kind: "paired" | "unpaired";
+  at: number;
 }
 
 /** Profile photos are small squares made in the browser; anything bigger is refused. */
