@@ -26,7 +26,6 @@ import {
   type KnownDevice,
   type Message,
   type MessageInfo,
-  type PeerEvent,
   type SharedClip,
   type ClipCopy,
   type ServerEvent,
@@ -47,10 +46,6 @@ function setUpSchema(db: DatabaseSync): void {
   if (!deviceColumns.includes("platform")) db.exec("ALTER TABLE devices ADD COLUMN platform TEXT");
   if (!deviceColumns.includes("address")) db.exec("ALTER TABLE devices ADD COLUMN address TEXT");
   if (!deviceColumns.includes("machine_merged")) db.exec("ALTER TABLE devices ADD COLUMN machine_merged INTEGER");
-  // Another computer's LANDrop joined with Devices → Join: where it answers, the key both present, and which of this computer's devices chats with it.
-  if (!deviceColumns.includes("peer_url")) db.exec("ALTER TABLE devices ADD COLUMN peer_url TEXT");
-  if (!deviceColumns.includes("peer_key")) db.exec("ALTER TABLE devices ADD COLUMN peer_key TEXT");
-  if (!deviceColumns.includes("peer_self")) db.exec("ALTER TABLE devices ADD COLUMN peer_self TEXT");
   // Further secrets a device can join with, given when a fresh browser turned out to be on its machine.
   db.exec("CREATE TABLE IF NOT EXISTS device_keys (device_id TEXT NOT NULL, secret_hash TEXT NOT NULL)");
   // Face ID restore: each passkey's public key, for the device it gives back. The private half stays on the phone.
@@ -65,8 +60,6 @@ function setUpSchema(db: DatabaseSync): void {
   // Each device's Notifications tab, newest kept; a device that was away sees what it missed.
   db.exec("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, excerpt TEXT, link TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0)");
   db.exec("CREATE INDEX IF NOT EXISTS notifications_device ON notifications (device_id, at)");
-  // What a joined computer hasn't been told yet, in order; kept until it answers, so nothing is lost while it's asleep.
-  db.exec("CREATE TABLE IF NOT EXISTS peer_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, peer_id TEXT NOT NULL, event TEXT NOT NULL)");
 }
 
 /** What went wrong with the database file, if it's something outside LANDrop that it can recover from. */
@@ -306,21 +299,6 @@ export function platformOf(userAgent: string | undefined): GuestPlatform {
 
 const REPLY_PREVIEW_LENGTH = 120;
 
-/** Another computer's LANDrop, as this one knows it. */
-export interface Peer {
-  /** Its user's device there, which is who this computer's user chats with. */
-  id: string;
-  name: string;
-  url: string;
-  key: string;
-  /** This computer's device in that chat. */
-  self: string;
-}
-
-/** Kept in the outbox until a joined computer hears it. A message is read when it's sent, so it goes as it is then. */
-export type OutboxEvent = { type: "message"; id: string } | Exclude<PeerEvent, { type: "message" }>;
-
-const peerKeyHash = (key: string) => createHash("sha256").update(`peer:${key}`).digest("hex");
 const IDLE_DEVICE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
@@ -345,8 +323,7 @@ export class ChatStore {
     const db = new StoreDatabase(dataDir, onStorageProblem);
     const store = new ChatStore(db, filesDir, join(dataDir, "avatars"), broadcast);
     await store.failInterruptedUploads();
-    // Live files exist only in their senders' tabs, which a restart has disconnected. A joined computer's
-    // live files are served by that computer instead, and leave when it says so.
+    // Live files exist only in their senders' tabs, which a restart has disconnected.
     store.forgetLiveFiles();
     await store.pruneIdleDevices();
     return store;
@@ -363,7 +340,6 @@ export class ChatStore {
       .prepare(
         `SELECT id FROM devices
          WHERE last_seen < ?
-           AND peer_url IS NULL
            AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id LIKE 'dm:%' AND chat_id LIKE '%' || devices.id || '%')
            AND NOT EXISTS (SELECT 1 FROM group_members WHERE device_id = devices.id)
            AND NOT EXISTS (SELECT 1 FROM groups WHERE created_by = devices.id)`,
@@ -392,11 +368,7 @@ export class ChatStore {
    */
   authenticateDevice(id: string, secret: string, name: string): boolean {
     const hash = createHash("sha256").update(secret).digest();
-    const row = this.db.prepare("SELECT secret_hash, peer_url FROM devices WHERE id = ?").get(id) as
-      | { secret_hash: string; peer_url: string | null }
-      | undefined;
-    // A joined computer never connects as a device: it only talks to this LANDrop server to server.
-    if (row?.peer_url) return false;
+    const row = this.db.prepare("SELECT secret_hash FROM devices WHERE id = ?").get(id) as { secret_hash: string } | undefined;
     if (row && !timingSafeEqual(Buffer.from(row.secret_hash, "hex"), hash) && !this.hasDeviceKey(id, hash)) return false;
     this.db
       .prepare(
@@ -440,9 +412,9 @@ export class ChatStore {
     return !!this.db.prepare("SELECT 1 FROM passkeys WHERE device_id = ?").get(deviceId);
   }
 
-  /** A device's current name, if it's a device on this LANDrop (not a joined computer). */
+  /** A device's current name, if it's a device on this LANDrop. */
   deviceName(id: string): string | undefined {
-    const row = this.db.prepare("SELECT name FROM devices WHERE id = ? AND peer_url IS NULL").get(id) as { name: string } | undefined;
+    const row = this.db.prepare("SELECT name FROM devices WHERE id = ?").get(id) as { name: string } | undefined;
     return row?.name;
   }
 
@@ -491,13 +463,12 @@ export class ChatStore {
   /** Every device that has ever joined, with its current name and when it was last connected. */
   directory(): KnownDevice[] {
     const rows = this.db
-      .prepare("SELECT id, name, last_seen AS lastSeen, machine, avatar_at AS avatarAt, peer_url IS NOT NULL AS computer FROM devices")
-      .all() as unknown as (Omit<KnownDevice, "computer"> & { machine: string | null; avatarAt: number | null; computer: number })[];
-    return rows.map(({ machine, avatarAt, computer, ...d }) => ({
+      .prepare("SELECT id, name, last_seen AS lastSeen, machine, avatar_at AS avatarAt FROM devices")
+      .all() as unknown as (KnownDevice & { machine: string | null; avatarAt: number | null })[];
+    return rows.map(({ machine, avatarAt, ...d }) => ({
       ...d,
       ...(machine && { machine }),
       ...(avatarAt && { avatarAt }),
-      ...(computer && { computer: true as const }),
     }));
   }
 
@@ -607,44 +578,6 @@ export class ChatStore {
     const copy: ClipCopy = { deviceId, at: Date.now() };
     this.db.prepare("INSERT INTO clip_copies (clip_id, device_id, at) VALUES (?, ?, ?) ON CONFLICT (clip_id, device_id) DO UPDATE SET at = excluded.at").run(id, deviceId, copy.at);
     return { sharer: row.device_id, copy };
-  }
-
-  /** The entries a device shares now, oldest first, to send a computer that joins. */
-  clipsSharedBy(deviceId: string): SharedClip[] {
-    return this.db.prepare("SELECT id, text, device_id AS deviceId, at FROM shared_clips WHERE device_id = ? ORDER BY at").all(deviceId) as unknown as SharedClip[];
-  }
-
-  /**
-   * Keeps an entry a joined computer's user shared, under its id there and as theirs. Undefined when it's
-   * already here (sent twice because an answer was lost).
-   */
-  receivePeerClip(peer: Peer, clip: { id: string; text: string; at: number }): SharedClip | undefined {
-    if (this.db.prepare("SELECT 1 FROM shared_clips WHERE id = ?").get(clip.id)) return undefined;
-    this.db.prepare("INSERT INTO shared_clips (id, text, device_id, at) VALUES (?, ?, ?, ?)").run(clip.id, clip.text, peer.id, clip.at);
-    this.db.prepare("DELETE FROM shared_clips WHERE id NOT IN (SELECT id FROM shared_clips ORDER BY at DESC LIMIT ?)").run(MAX_SHARED_CLIPS);
-    this.db.prepare("DELETE FROM clip_copies WHERE clip_id NOT IN (SELECT id FROM shared_clips)").run();
-    return { id: clip.id, text: clip.text, deviceId: peer.id, at: clip.at, copies: [] };
-  }
-
-  /** A joined computer's user took back an entry; only one of theirs can be. True when it was here. */
-  unsharePeerClip(peer: Peer, id: string): boolean {
-    const removed = this.db.prepare("DELETE FROM shared_clips WHERE id = ? AND device_id = ?").run(id, peer.id).changes > 0;
-    if (removed) this.db.prepare("DELETE FROM clip_copies WHERE clip_id = ?").run(id);
-    return removed;
-  }
-
-  /** The joined computers whose chats here are with `self`, this computer's device. */
-  peersOf(self: string): Peer[] {
-    return this.db
-      .prepare("SELECT id, name, peer_url AS url, peer_key AS key, peer_self AS self FROM devices WHERE peer_url IS NOT NULL AND peer_self = ?")
-      .all(self) as unknown as Peer[];
-  }
-
-  /** The joined computer whose user is device `id`, if it is one. */
-  peerById(id: string): Peer | undefined {
-    return this.db.prepare("SELECT id, name, peer_url AS url, peer_key AS key, peer_self AS self FROM devices WHERE peer_url IS NOT NULL AND id = ?").get(id) as
-      | Peer
-      | undefined;
   }
 
   /** A shared clipboard entry's text and sharer, while it's shared. */
@@ -996,16 +929,9 @@ export class ChatStore {
     return updated;
   }
 
-  /** After a restart: live files from this computer's tabs are offline, and a joined computer is told so. */
+  /** After a restart: live files from this computer's tabs are offline. */
   private forgetLiveFiles(): void {
-    const rows = this.db
-      .prepare("SELECT id, chat_id FROM messages WHERE att_status = 'live' AND sender_id NOT IN (SELECT id FROM devices WHERE peer_url IS NOT NULL)")
-      .all() as { id: string; chat_id: string }[];
-    for (const { id, chat_id } of rows) {
-      const peer = this.peerOf(chat_id);
-      if (peer) this.enqueuePeer(peer.id, { type: "offline", messageId: id });
-      this.db.prepare("UPDATE messages SET att_status = 'offline' WHERE id = ?").run(id);
-    }
+    this.db.prepare("UPDATE messages SET att_status = 'offline' WHERE att_status = 'live'").run();
   }
 
   // ---------- Groups ----------
@@ -1133,168 +1059,14 @@ export class ChatStore {
 
   /** The ids that belong to devices that have joined, without repeats. */
   private knownDevices(ids: string[]): string[] {
-    // A joined computer chats with this computer's user alone, never in a group.
-    const known = this.db.prepare("SELECT 1 FROM devices WHERE id = ? AND peer_url IS NULL");
+    const known = this.db.prepare("SELECT 1 FROM devices WHERE id = ?");
     return [...new Set(ids)].filter((id) => known.get(id));
   }
 
-  // ---------- Joined computers ----------
-
-  /**
-   * Remembers another computer's LANDrop after a Join: its user's device `id` is chatted with by this
-   * computer's device `self`, at `url`, both sides presenting `key`. Joining again refreshes all of it.
-   */
-  addPeer({ id, name, url, key, self }: { id: string; name: string; url: string; key: string; self: string }): KnownDevice {
-    const existing = this.db.prepare("SELECT peer_url FROM devices WHERE id = ?").get(id) as { peer_url: string | null } | undefined;
-    if (existing && existing.peer_url === null) throw new HttpError(409, "That computer is already a device here");
-    this.db
-      .prepare(
-        `INSERT INTO devices (id, name, secret_hash, last_seen, peer_url, peer_key, peer_self) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET name = excluded.name, secret_hash = excluded.secret_hash, last_seen = excluded.last_seen,
-           peer_url = excluded.peer_url, peer_key = excluded.peer_key, peer_self = excluded.peer_self`,
-      )
-      .run(id, name, peerKeyHash(key), Date.now(), url, key, self);
-    return this.knownDevice(id);
-  }
-
-  /** The joined computer presenting `key`, if any. */
-  peerByKey(key: string): Peer | undefined {
-    return this.db
-      .prepare("SELECT id, name, peer_url AS url, peer_key AS key, peer_self AS self FROM devices WHERE peer_url IS NOT NULL AND secret_hash = ?")
-      .get(peerKeyHash(key)) as Peer | undefined;
-  }
-
-  /** The joined computer a chat is with, when it is the one chat this computer has with it. */
-  peerOf(chatId: string): Peer | undefined {
-    const members = chatMembers(chatId);
-    if (!Array.isArray(members)) return undefined;
-    const peer = this.db
-      .prepare("SELECT id, name, peer_url AS url, peer_key AS key, peer_self AS self FROM devices WHERE peer_url IS NOT NULL AND id IN (?, ?)")
-      .get(members[0], members[1]) as Peer | undefined;
-    return peer && members.includes(peer.self) ? peer : undefined;
-  }
-
-  /** A joined computer was heard from: it's there now, perhaps at a new address on the Wi-Fi. */
-  peerSeen(id: string, url: string): void {
-    this.db.prepare("UPDATE devices SET last_seen = ?, peer_url = ? WHERE id = ? AND peer_url IS NOT NULL").run(Date.now(), url, id);
-  }
-
-  /** The device on this computer that was used last, which chats with a computer that joins. */
+  /** The device used last on a phone or computer, by its hardware address. */
   latestOn(machine: string): string | undefined {
-    const row = this.db.prepare("SELECT id FROM devices WHERE machine = ? AND peer_url IS NULL ORDER BY last_seen DESC LIMIT 1").get(machine) as
-      | { id: string }
-      | undefined;
+    const row = this.db.prepare("SELECT id FROM devices WHERE machine = ? ORDER BY last_seen DESC LIMIT 1").get(machine) as { id: string } | undefined;
     return row?.id;
-  }
-
-  /** Keeps something to tell a joined computer until it has heard it. */
-  enqueuePeer(peerId: string, event: OutboxEvent): void {
-    this.db.prepare("INSERT INTO peer_outbox (peer_id, event) VALUES (?, ?)").run(peerId, JSON.stringify(event));
-  }
-
-  /** The joined computers with something waiting for them. */
-  peersWithNews(): Peer[] {
-    return this.db
-      .prepare(
-        "SELECT id, name, peer_url AS url, peer_key AS key, peer_self AS self FROM devices WHERE peer_url IS NOT NULL AND id IN (SELECT peer_id FROM peer_outbox)",
-      )
-      .all() as unknown as Peer[];
-  }
-
-  /** The oldest thing waiting for a joined computer, ready to send; a message is read as it is now. */
-  nextForPeer(peerId: string): { seq: number; event: PeerEvent | undefined } | undefined {
-    const row = this.db.prepare("SELECT seq, event FROM peer_outbox WHERE peer_id = ? ORDER BY seq LIMIT 1").get(peerId) as
-      | { seq: number; event: string }
-      | undefined;
-    if (!row) return undefined;
-    const event = JSON.parse(row.event) as OutboxEvent;
-    if (event.type !== "message") return { seq: row.seq, event };
-    // Removed before it could be sent: nothing to say.
-    const message = this.get(event.id);
-    if (!message) return { seq: row.seq, event: undefined };
-    const { attachment } = message;
-    return {
-      seq: row.seq,
-      event: {
-        type: "message",
-        message: {
-          id: message.id,
-          chatId: message.chatId,
-          createdAt: message.createdAt,
-          ...(message.text !== undefined && { text: message.text }),
-          ...(attachment && {
-            attachment: {
-              name: attachment.name,
-              size: attachment.size,
-              mimeType: attachment.mimeType,
-              // One that went offline before it got there still goes as streamed: the offline news follows it.
-              ...(attachment.status === "live" || attachment.status === "offline" ? { live: true as const } : { sha256: attachment.sha256! }),
-              ...(attachment.folder && { folder: { files: this.folderFiles(message.id) } }),
-            },
-          }),
-          ...(message.replyTo && { replyTo: message.replyTo }),
-        },
-      },
-    };
-  }
-
-  sentToPeer(seq: number): void {
-    this.db.prepare("DELETE FROM peer_outbox WHERE seq = ?").run(seq);
-  }
-
-  /**
-   * Keeps a message a joined computer's user sent in the chat with it, under the id it has there, so
-   * replies, deletes and read ticks match on both. Sent twice (its answer was lost), it's kept once.
-   * A stored file arrives as uploading: its bytes are fetched next, with receive() and verify(). A
-   * streamed one stays live, read from the other computer whenever it's opened.
-   */
-  receivePeerMessage(peer: Peer, incoming: Extract<PeerEvent, { type: "message" }>["message"]): Message | undefined {
-    if (incoming.chatId !== privateChatId(peer.id, peer.self)) throw new HttpError(403, "That chat isn't with this computer");
-    if (this.get(incoming.id)) return undefined;
-    const { attachment } = incoming;
-    const message: Message = {
-      id: incoming.id,
-      chatId: incoming.chatId,
-      senderId: peer.id,
-      senderName: peer.name,
-      createdAt: incoming.createdAt,
-      ...(incoming.text !== undefined && { text: incoming.text }),
-      ...(attachment && {
-        attachment: {
-          name: attachment.name,
-          size: attachment.size,
-          mimeType: attachment.mimeType,
-          status: attachment.live ? ("live" as const) : ("uploading" as const),
-          ...(attachment.folder && { folder: { files: attachment.folder.files.length } }),
-        },
-      }),
-      ...(incoming.replyTo && { replyTo: incoming.replyTo }),
-    };
-    if (!message.text && !message.attachment) throw new HttpError(400, "Empty message");
-    // Later messages here must still come after it.
-    this.lastTime = Math.max(this.lastTime, message.createdAt);
-    this.insert(message);
-    if (attachment?.folder) this.db.prepare("INSERT INTO folder_lists (message_id, files) VALUES (?, ?)").run(message.id, JSON.stringify(attachment.folder.files));
-    this.broadcast({ type: "message:created", message }, message.chatId);
-    return message;
-  }
-
-  /** A file this computer sent in the chat with a joined computer, stored or streamed, for it to read. */
-  fileForPeer(id: string, peer: Peer): Attachment {
-    const message = this.get(id);
-    const status = message?.attachment?.status;
-    if (!message?.attachment || message.chatId !== privateChatId(peer.id, peer.self) || message.senderId !== peer.self || (status !== "ready" && status !== "live")) {
-      throw new HttpError(404, "File not found");
-    }
-    return message.attachment;
-  }
-
-  /** The joined computer streaming a live file, if it came from one. */
-  liveFromPeer(id: string): Peer | undefined {
-    const message = this.get(id);
-    if (message?.attachment?.status !== "live") return undefined;
-    const peer = this.peerOf(message.chatId);
-    return peer?.id === message.senderId ? peer : undefined;
   }
 
   // ---------- Internals ----------
@@ -1320,10 +1092,7 @@ export class ChatStore {
     if (!members?.includes(deviceId)) throw new HttpError(403, "You are not in this chat");
     if (isGroupId(chatId)) return;
     const other = members[0] === deviceId ? members[1] : members[0];
-    const row = this.db.prepare("SELECT peer_self FROM devices WHERE id = ?").get(other) as { peer_self: string | null } | undefined;
-    if (!row) throw new HttpError(404, "Unknown device");
-    // Only the device that joined another computer, or accepted its Join, chats with it.
-    if (row.peer_self !== null && row.peer_self !== deviceId) throw new HttpError(403, "Only this computer's own LANDrop can message that computer");
+    if (!this.db.prepare("SELECT 1 FROM devices WHERE id = ?").get(other)) throw new HttpError(404, "Unknown device");
   }
 
   private replyTo(replyToId: string | undefined, chatId: string): Pick<Message, "replyTo"> {

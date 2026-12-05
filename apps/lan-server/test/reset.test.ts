@@ -1,0 +1,45 @@
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { cleanStart } from "../src/reset.js";
+
+// Pairing replaced the old per-computer links and history layout; nothing from before can be read safely, so the
+// first start of this version begins from nothing, once, and never again.
+describe("clean start", () => {
+  async function oldInstall() {
+    const dir = await mkdtemp(join(tmpdir(), "landrop-reset-"));
+    await mkdir(join(dir, "networks", "a-b-c"), { recursive: true });
+    await writeFile(join(dir, "networks", "a-b-c", "landrop.db"), "old");
+    await writeFile(join(dir, "landrop.db"), "older");
+    await mkdir(join(dir, "files"));
+    await writeFile(join(dir, "files", "a"), "x");
+    const appDir = await mkdtemp(join(tmpdir(), "landrop-userdata-"));
+    const settings = join(appDir, "settings.json");
+    await writeFile(settings, "{}");
+    return { dir, settings };
+  }
+
+  it("wipes old history and the app's own files on the first start of this version", async () => {
+    const { dir, settings } = await oldInstall();
+    expect(await cleanStart(dir, [settings, join(dir, "missing.json")])).toBe(true);
+    expect(await readdir(dir)).toEqual(["data-version"]);
+    expect(await readFile(join(dir, "data-version"), "utf8")).toBe("2");
+    expect(existsSync(settings)).toBe(false);
+  });
+
+  it("deletes nothing on later starts", async () => {
+    const { dir, settings } = await oldInstall();
+    await cleanStart(dir, [settings]);
+    await writeFile(join(dir, "contacts.db"), "new");
+    expect(await cleanStart(dir, [])).toBe(false);
+    expect(await readFile(join(dir, "contacts.db"), "utf8")).toBe("new");
+  });
+
+  it("marks a fresh install without reporting a wipe", async () => {
+    const dir = join(await mkdtemp(join(tmpdir(), "landrop-fresh-")), "never-made");
+    expect(await cleanStart(dir, [])).toBe(false);
+    expect(await readFile(join(dir, "data-version"), "utf8")).toBe("2");
+  });
+});

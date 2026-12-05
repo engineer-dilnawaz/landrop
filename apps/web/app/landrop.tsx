@@ -28,7 +28,6 @@ import {
   type MessageInfo,
   type MergeDevicesRequest,
   type RenameNetworkDeviceRequest,
-  type InviteRequest,
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
@@ -337,6 +336,15 @@ function reducer(state: State, action: Action): State {
       return { ...state, messages: state.messages.filter((m) => m.id !== e.messageId), progress };
     }
     case "stream:request":
+    // Pairing and history requests are shown by their own cards, outside the chat state.
+    case "pair:incoming":
+    case "pair:code":
+    case "pair:waiting":
+    case "pair:done":
+    case "pair:failed":
+    case "pair:retry":
+    case "history:asked":
+    case "history:progress":
       return state;
     case "attachment:progress":
       return { ...state, progress: { ...state.progress, [e.messageId]: e } };
@@ -1243,31 +1251,10 @@ export default function LanDrop() {
           lastSeen,
           chatIds: members.map((d) => privateChatId(selfId, d.id)),
           deviceIds: members.map((d) => d.id),
-          computer: members.some((d) => d.computer),
+          computer: members.some((d) => d.paired),
         };
       })
     : [];
-  /** A computer that accepted Join from here: its chat opens, and so joins the list, once its device shows up. */
-  const [joinedDevice, setJoinedDevice] = useState<string>();
-  const joinedPerson = joinedDevice ? people.find((p) => p.deviceIds.includes(joinedDevice)) : undefined;
-  useEffect(() => {
-    if (!joinedPerson) return;
-    // The joined computer's device arrives over the socket; only then can its chat open.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setJoinedDevice(undefined);
-    goTo("chats");
-    openChat(joinedPerson.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per joined person
-  }, [joinedPerson?.id]);
-  async function joinLanDrop(url: string) {
-    try {
-      const { deviceId } = await api<{ deviceId: string }>(routes.invite, "POST", { url } satisfies InviteRequest);
-      setJoinedDevice(deviceId);
-    } catch (err) {
-      dispatch({ type: "notice", notice: `Couldn't join: ${(err as Error).message}` });
-    }
-  }
-
   // ---------- Open chat ----------
 
   /** Who's typing in these chats (one person's several browsers count once), with names. */
@@ -1642,7 +1629,6 @@ export default function LanDrop() {
                 goTo("chats");
                 openChat(id);
               }}
-              onJoinLanDrop={state.isHost ? joinLanDrop : undefined}
               onJoinWithLink={() => setJoiningLink(true)}
               onInvite={() => setInviting(true)}
               onRescan={() => {

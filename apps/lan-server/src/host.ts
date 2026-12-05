@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, rename } from "node:fs/promises";
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { buildApp, type AppOptions } from "./app.js";
 import { currentNetwork, type Network } from "./network.js";
+import { cleanStart } from "./reset.js";
 
 /** How often the host checks whether this computer has moved to another network. */
 const NETWORK_CHECK_MS = 10_000;
@@ -16,6 +17,10 @@ type HostOptions = Omit<AppOptions, "dataDir"> & {
   readNetwork?: () => Promise<Network | undefined>;
   checkMs?: number;
   onNetworkChange?: (networkId: string) => void;
+  /** The host app's own files that a clean start clears too (its settings, clipboard history). */
+  extraResetFiles?: string[];
+  /** Called when this start cleared an older LANDrop's data, so the app can tell its user once. */
+  onReset?: () => void;
 };
 
 /**
@@ -30,11 +35,13 @@ export async function startHost({
   readNetwork = currentNetwork,
   checkMs = NETWORK_CHECK_MS,
   onNetworkChange,
+  extraResetFiles = [],
+  onReset,
   ...options
 }: HostOptions) {
+  if (await cleanStart(dataDir, extraResetFiles)) onReset?.();
   let network = await readNetwork();
   let current = network ? idOf(network) : NO_NETWORK;
-  await adoptLegacyHistory(dataDir, current);
   const open = async (id: string) => {
     if (network) await adoptHistoryByAddress(dataDir, network);
     const app = await buildApp({ ...options, dataDir: join(dataDir, "networks", id), networkId: id });
@@ -90,17 +97,4 @@ async function adoptHistoryByAddress(dataDir: string, network: Network): Promise
   const byAddress = join(dataDir, "networks", idOf({ gateway: network.gateway }));
   const byRouter = join(dataDir, "networks", idOf(network));
   if (existsSync(byAddress) && !existsSync(byRouter)) await rename(byAddress, byRouter);
-}
-
-/**
- * History from before it was kept per network sits directly in the data folder. It belongs to
- * the network the computer is on when it first starts with this version.
- */
-async function adoptLegacyHistory(dataDir: string, networkId: string): Promise<void> {
-  if (!existsSync(join(dataDir, "landrop.db")) || existsSync(join(dataDir, "networks"))) return;
-  const target = join(dataDir, "networks", networkId);
-  await mkdir(target, { recursive: true });
-  for (const name of await readdir(dataDir)) {
-    if (name === "files" || name.startsWith("landrop.db")) await rename(join(dataDir, name), join(target, name));
-  }
 }

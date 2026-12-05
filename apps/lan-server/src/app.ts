@@ -34,12 +34,6 @@ import {
   PasskeyRegisterRequestSchema,
   PasskeyRestoreRequestSchema,
   RenameNetworkDeviceRequestSchema,
-  InviteRequestSchema,
-  IncomingInviteSchema,
-  InviteAnswerSchema,
-  PeerEventSchema,
-  type ClipCopy,
-  type PeerEvent,
   FeedbackRequestSchema,
   type Feedback,
   UpdateGroupRequestSchema,
@@ -54,7 +48,7 @@ import {
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
-import { ChatStore, HttpError, platformOf, type GuestPlatform, type OutboxEvent, type Peer, type StorageProblem } from "./chat.js";
+import { ChatStore, HttpError, platformOf, type GuestPlatform, type StorageProblem } from "./chat.js";
 export type { StorageProblem } from "./chat.js";
 import { LiveFiles, type TabKey } from "./live.js";
 import { hardwareAddressOf, inSubnet, neighboursReadable as hostNeighboursReadable, routerAddress, scanNetwork as scanHostNetwork, type ScannedDevice } from "./network.js";
@@ -100,11 +94,6 @@ export interface AppOptions {
    * the feedback route answers that it is not available.
    */
   onFeedback?: (feedback: Feedback & { platform: string }) => Promise<boolean>;
-  /**
-   * Another LANDrop on the Wi-Fi asks this computer to join it (its Devices → Join). Resolves true if the
-   * user accepts; the two then chat from their own chat lists. Without it (tests, the terminal server) invites are refused.
-   */
-  onInvite?: (from: { name: string; url: string }) => Promise<boolean>;
   /** The history file couldn't be saved to (disk full, access refused) or had vanished; the host app tells its user. */
   onStorageProblem?: (problem: StorageProblem) => void;
   /** Something new in the Notifications tab of this computer's own LANDrop, worded, so the host app can show an alert. */
@@ -135,11 +124,6 @@ const LIVE_MAX_PIECE_BYTES = 2 * 1024 * 1024;
 
 /** Network scans are reused this long, so everyone opening "Available devices" at once costs one scan. */
 const NETWORK_SCAN_TTL_MS = 15_000;
-/** How often news waiting for a joined computer is tried again, and how long one try may take. */
-const PEER_RETRY_MS = 15_000;
-const PEER_TIMEOUT_MS = 10_000;
-/** Typing that can't reach a joined computer in this long is dropped: it would be out of date by then. */
-const TYPING_TIMEOUT_MS = 3_000;
 /** How long an address is taken to still belong to the same phone. */
 const SAME_ADDRESS_MS = 24 * 60 * 60 * 1000;
 /** How long a fresh browser's first hello waits for its phone's hardware address before joining as a new device. */
@@ -162,7 +146,6 @@ export async function buildApp({
   onMessage,
   onNotification,
   onFeedback,
-  onInvite,
   onStorageProblem,
 }: AppOptions) {
   const app = Fastify({
@@ -244,9 +227,7 @@ export async function buildApp({
   const live = new LiveFiles(
     sendToTab,
     (id) => {
-      // A joined computer showing it hears it's gone too.
-      const message = store.takeOffline(id);
-      if (message) tellPeer(message.chatId, { type: "offline", messageId: id });
+      store.takeOffline(id);
     },
     (id) => {
       const message = store.bringBack(id);
@@ -328,266 +309,6 @@ export async function buildApp({
     ...(appVersion && { version: appVersion }),
     ...(networkId && { network: networkId }),
   }));
-
-  // ---------- Joining another LANDrop ----------
-
-  /** How long the other computer's user has to answer. */
-  const INVITE_ANSWER_MS = 90_000;
-  let inviteShowing = false;
-
-  /** Only this computer's own devices hear about joined computers: guests can't chat with them. */
-  const tellHostDevices = (event: ServerEvent) => {
-    const data = JSON.stringify(event);
-    for (const [socket, session] of sessions) if (session.host && socket.readyState === socket.OPEN) socket.send(data);
-  };
-
-  // This computer's user pressed Join on another LANDrop: ask it to chat, and say which device to chat with there.
-  app.post(routes.invite, async (request) => {
-    const { device } = authenticate(request);
-    if (!isHost(request.socket.remoteAddress)) throw new HttpError(403, "Only this computer's own LANDrop can invite");
-    const { url } = parse(InviteRequestSchema, request.body);
-    let target: URL;
-    try {
-      target = new URL(url);
-    } catch {
-      throw new HttpError(400, "That isn't a LANDrop address");
-    }
-    if (target.protocol !== "http:" || !isAllowedOrigin(target.origin)) throw new HttpError(400, "That isn't a LANDrop address on this Wi-Fi");
-    const port = (app.server.address() as { port: number }).port;
-    // Both computers present this on everything they send each other from now on.
-    const key = randomBytes(32).toString("base64url");
-    let answer: unknown;
-    try {
-      const res = await fetch(target.origin + routes.inviteIncoming, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ port, name: device.name, deviceId: device.id, key }),
-        signal: AbortSignal.timeout(INVITE_ANSWER_MS),
-      });
-      if (res.status === 409) throw new HttpError(409, "That computer is already answering another request. Try again in a moment.");
-      if (res.status === 503) throw new HttpError(503, ((await res.json()) as { message?: string }).message ?? "That computer can't answer yet.");
-      if (!res.ok) throw new HttpError(502, "That LANDrop can't accept requests. Updating it to the latest version fixes this.");
-      answer = await res.json();
-    } catch (err) {
-      if (err instanceof HttpError) throw err;
-      throw new HttpError(504, "No answer from that computer. Check LANDrop is open there and try again.");
-    }
-    const parsed = InviteAnswerSchema.safeParse(answer);
-    // An older LANDrop says yes without saying who to chat with.
-    if (!parsed.success) throw new HttpError(502, "That computer's LANDrop is out of date. Update it there, then Join again.");
-    if (!parsed.data.accepted) throw new HttpError(403, "They declined.");
-    const peer = store.addPeer({ id: parsed.data.deviceId, name: parsed.data.name, url: target.origin, key, self: device.id });
-    tellHostDevices({ type: "device:updated", device: peer });
-    shareClipsWith({ id: peer.id, name: peer.name, url: target.origin, key, self: device.id });
-    return { deviceId: peer.id };
-  });
-
-  // Another LANDrop asks this computer's user to join it; only the desktop app can ask them.
-  app.post(routes.inviteIncoming, async (request, reply) => {
-    if (!onInvite) throw new HttpError(404, "This LANDrop can't accept requests");
-    const parsed = IncomingInviteSchema.safeParse(request.body);
-    if (!parsed.success) throw new HttpError(400, "That computer's LANDrop is out of date. Update it there, then Join again.");
-    const { port, name, deviceId, key } = parsed.data;
-    // The address is where the request came from, never one it names, so nobody can send this computer elsewhere.
-    const url = `http://${normalizeAddress(request.socket.remoteAddress)}:${port}`;
-    if (isHost(request.socket.remoteAddress) || !isAllowedOrigin(url)) throw new HttpError(400, "Not a computer on this Wi-Fi");
-    // Who chats with them here: this computer's LANDrop window, open now or used last.
-    const self = [...sessions.values()].find((s) => s.host)?.device.id ?? store.latestOn(machineId("host"));
-    if (!self) return reply.code(503).send({ message: "LANDrop on that computer hasn't been opened yet. Open it there, then Join again." });
-    if (inviteShowing) return reply.code(409).send({ message: "Already answering a request" });
-    inviteShowing = true;
-    try {
-      if (!(await onInvite({ name, url }))) return { accepted: false };
-    } finally {
-      inviteShowing = false;
-    }
-    const peer = store.addPeer({ id: deviceId, name, url, key, self });
-    tellHostDevices({ type: "device:updated", device: peer });
-    shareClipsWith({ id: peer.id, name: peer.name, url, key, self });
-    const selfName = store.directory().find((d) => d.id === self)?.name ?? hostname();
-    return { accepted: true, deviceId: self, name: selfName };
-  });
-
-  // ---------- Chatting with joined computers ----------
-
-  /** The joined computer a request is from, by the key it presents; it's there now, at the address it wrote from. */
-  const peerOfRequest = (request: FastifyRequest): Peer => {
-    const header = request.headers.authorization;
-    const peer = header?.startsWith("Peer ") ? store.peerByKey(header.slice("Peer ".length)) : undefined;
-    if (!peer) throw new HttpError(401, "This computer isn't joined here. Join again.");
-    const address = normalizeAddress(request.socket.remoteAddress);
-    const url = new URL(peer.url);
-    // Its router may have given it a new address; IPv6 addresses aren't LANDrop addresses, so they're left alone.
-    if (!address.includes(":")) url.hostname = address;
-    store.peerSeen(peer.id, url.origin);
-    return { ...peer, url: url.origin };
-  };
-
-  /** Tells a joined computer something, kept until it hears it. */
-  const queueForPeer = (peer: Peer, event: OutboxEvent) => {
-    store.enqueuePeer(peer.id, event);
-    void sendToPeer(peer);
-    return true;
-  };
-
-  /** Its sharer hears a device copied their entry: on screen, and in their Notifications tab. */
-  const tellClipCopied = (id: string, copied: { sharer: string; copy: ClipCopy }) => {
-    sendToDevice(copied.sharer, { type: "clip:copied", id, copy: copied.copy });
-    const clip = store.sharedClip(id);
-    notifyDevice(copied.sharer, { kind: "clip-copied", deviceId: copied.copy.deviceId, excerpt: clip && excerptOf(clip.text), link: "#/clipboard" });
-  };
-
-  /** A joined computer's newly joined: it gets the entries this computer's user shares now. */
-  const shareClipsWith = (peer: { id: string; url: string; key: string; self: string; name: string }) => {
-    for (const clip of store.clipsSharedBy(peer.self)) queueForPeer(peer, { type: "clip:share", clip: { id: clip.id, text: clip.text, at: clip.at } });
-  };
-
-  /**
-   * Typing goes to a joined computer as it happens, never queued: stale news of typing is wrong news. While one is
-   * on its way, only the latest waits behind it.
-   */
-  const typingSends = new Map<string, { busy: boolean; next?: PeerEvent }>();
-  const typingToPeer = (peer: Peer, event: PeerEvent) => {
-    const slot = typingSends.get(peer.id) ?? { busy: false };
-    typingSends.set(peer.id, slot);
-    slot.next = event;
-    if (slot.busy) return;
-    slot.busy = true;
-    void (async () => {
-      try {
-        for (let next = slot.next; next && !shuttingDown; next = slot.next) {
-          slot.next = undefined;
-          await fetch(peer.url + routes.peerEvents, {
-            method: "POST",
-            headers: { authorization: `Peer ${peer.key}`, "content-type": "application/json" },
-            body: JSON.stringify(next),
-            signal: AbortSignal.timeout(TYPING_TIMEOUT_MS),
-          }).catch(() => undefined);
-        }
-      } finally {
-        slot.busy = false;
-      }
-    })();
-  };
-
-  /** Tells the joined computer a chat is with, if it's with one: kept until it hears it. */
-  const tellPeer = (chatId: string, event: OutboxEvent) => {
-    const peer = store.peerOf(chatId);
-    if (!peer) return;
-    store.enqueuePeer(peer.id, event);
-    void sendToPeer(peer);
-  };
-
-  /** Sends a joined computer what's waiting for it, in order, until it's all heard or it can't be reached. */
-  const sending = new Set<string>();
-  const sendToPeer = async (peer: Peer) => {
-    if (sending.has(peer.id) || shuttingDown) return;
-    sending.add(peer.id);
-    try {
-      for (let next = store.nextForPeer(peer.id); next && !shuttingDown; next = store.nextForPeer(peer.id)) {
-        if (next.event) {
-          const res = await fetch(peer.url + routes.peerEvents, {
-            method: "POST",
-            headers: { authorization: `Peer ${peer.key}`, "content-type": "application/json" },
-            body: JSON.stringify(next.event),
-            signal: AbortSignal.timeout(PEER_TIMEOUT_MS),
-          });
-          // Busy or failing there: try again later, in the same order.
-          if (res.status >= 500) return;
-          // Refused for good (it no longer knows this computer, or can't take it): telling it again wouldn't help.
-          if (!res.ok) app.log.warn({ status: res.status, peer: peer.id }, "a joined computer refused a message");
-        }
-        store.sentToPeer(next.seq);
-      }
-    } catch (err) {
-      // Asleep, off the Wi-Fi or closed: kept for the next try.
-      app.log.debug(err, "a joined computer couldn't be reached");
-    } finally {
-      sending.delete(peer.id);
-    }
-  };
-  const peerRetry = setInterval(() => {
-    try {
-      for (const peer of store.peersWithNews()) void sendToPeer(peer);
-    } catch (err) {
-      app.log.error(err, "reading news for joined computers failed");
-    }
-  }, PEER_RETRY_MS);
-  peerRetry.unref();
-  app.addHook("onClose", async () => clearInterval(peerRetry));
-
-  /** Bytes [start, end] of a file a joined computer streams, read through it as they're wanted. */
-  const relayFromPeer = async (peer: Peer, id: string, start: number, end: number): Promise<AsyncIterable<Buffer>> => {
-    if (end < start) return Readable.from([]);
-    const res = await fetch(peer.url + routes.peerFile(id), {
-      headers: { authorization: `Peer ${peer.key}`, range: `bytes=${start}-${end}` },
-    }).catch(() => undefined);
-    if (!res?.ok || !res.body) throw new HttpError(502, "That computer isn't sharing this file right now. It may be offline.");
-    return Readable.fromWeb(res.body as never);
-  };
-
-  /** Fetches the bytes of a file a joined computer sent, keeping them only if they match the checksum it gave. */
-  const fetchFromPeer = async (peer: Peer, id: string, sha256: string) => {
-    try {
-      const res = await fetch(peer.url + routes.peerFile(id), { headers: { authorization: `Peer ${peer.key}` } });
-      if (!res.ok || !res.body) throw new Error(`The other computer answered ${res.status}`);
-      const length = res.headers.get("content-length");
-      await store.receive(id, peer.id, Readable.fromWeb(res.body as never), length === null ? undefined : Number(length));
-      await store.verify(id, peer.id, sha256);
-    } catch (err) {
-      app.log.warn(err, "couldn't fetch a file from a joined computer");
-      await store.failUpload(id).catch(() => {});
-    }
-  };
-
-  app.post(routes.peerEvents, { bodyLimit: MAX_FOLDER_LIST_BYTES }, async (request, reply) => {
-    const peer = peerOfRequest(request);
-    const event = parse(PeerEventSchema, request.body);
-    if (event.type === "message") {
-      const message = store.receivePeerMessage(peer, event.message);
-      if (message) {
-        onMessage?.({ message });
-        const sha256 = event.message.attachment?.sha256;
-        if (sha256) void fetchFromPeer(peer, message.id, sha256);
-      }
-    } else if (event.type === "offline") {
-      store.takeOffline(event.messageId, peer.id);
-    } else if (event.type === "rehosted") {
-      const message = store.bringBack(event.messageId, peer.id);
-      if (message) onMessage?.({ message, again: true });
-    } else if (event.type === "delete") {
-      try {
-        await store.remove(event.messageId, peer.id, false);
-      } catch (err) {
-        // Already gone here.
-        if (!(err instanceof HttpError && err.statusCode === 404)) throw err;
-      }
-    } else if (event.type === "read") {
-      if (event.chatId !== privateChatId(peer.id, peer.self)) throw new HttpError(403, "That chat isn't with this computer");
-      const read = store.markRead(event.chatId, peer.id, event.upTo);
-      if (read) broadcast({ type: "chat:read", read }, read.chatId);
-    } else if (event.type === "typing") {
-      deliverTyping(privateChatId(peer.id, peer.self), peer.id, event.typing, event.typing ? event.draft : undefined, event.attachments);
-    } else if (event.type === "clip:share") {
-      const clip = store.receivePeerClip(peer, event.clip);
-      if (clip) broadcast({ type: "clip:shared", clip });
-    } else if (event.type === "clip:unshare") {
-      if (store.unsharePeerClip(peer, event.id)) broadcast({ type: "clip:unshared", id: event.id });
-    } else {
-      // Only an entry this computer's user shared with them.
-      if (store.sharedClip(event.id)?.deviceId !== peer.self) return reply.code(204).send();
-      const copied = store.copiedClip(event.id, peer.id);
-      if (copied) tellClipCopied(event.id, copied);
-    }
-    return reply.code(204).send();
-  });
-
-  app.get<{ Params: MessageParams }>(routes.peerFile(":id"), async (request, reply) => {
-    const peer = peerOfRequest(request);
-    const attachment = store.fileForPeer(request.params.id, peer);
-    reply.header("content-type", "application/octet-stream");
-    return sendFile(request, reply, request.params.id, attachment);
-  });
 
   // Read on each request: the host may have changed networks since it started.
   app.get(routes.join, async () => ({ urls: joinUrls((app.server.address() as { port: number }).port) }));
@@ -734,8 +455,7 @@ export async function buildApp({
             self: session.device,
             token: session.token,
             online: online(),
-            // Joined computers are this computer's user's contacts alone.
-            directory: store.directory().filter((d) => session!.host || !d.computer),
+            directory: store.directory(),
             // The background connection only needs names, for its notifications: no history.
             messages: session.background ? [] : store.history(session.device.id, HISTORY_LIMIT),
             groups: store.groupsOf(session.device.id),
@@ -751,7 +471,7 @@ export async function buildApp({
           if (message.viaQr) broadcast({ type: "qr:scanned", scans: qrScans });
           if (isNew) {
             for (const other of store.directory()) {
-              if (other.computer || other.id === device.id) continue;
+              if (other.id === device.id) continue;
               notifyDevice(other.id, { kind: "joined", deviceId: device.id, link: `#/chat/${encodeURIComponent(privateChatId(other.id, device.id))}` });
             }
           }
@@ -797,11 +517,6 @@ export async function buildApp({
         // Drafts only between two devices that both chose live typing.
         const draft = session.liveTyping && typing ? message.draft : undefined;
         deliverTyping(chatId, session.device.id, typing, draft, attachments);
-        // In the chat with a joined computer, its user sees it there too.
-        const peer = store.peerOf(chatId);
-        if (peer && peer.self === session.device.id) {
-          typingToPeer(peer, { type: "typing", typing, ...(draft !== undefined ? { draft } : {}), ...(attachments ? { attachments } : {}) });
-        }
         return;
       }
 
@@ -809,17 +524,15 @@ export async function buildApp({
         const clip = store.shareClip(session.device.id, message.text);
         if (!clip) return;
         broadcast({ type: "clip:shared", clip });
-        for (const peer of store.peersOf(session.device.id)) queueForPeer(peer, { type: "clip:share", clip: { id: clip.id, text: clip.text, at: clip.at } });
         return;
       }
 
       if (message.type === "clip:copied") {
         const copied = store.copiedClip(message.id, session.device.id);
         if (!copied) return;
-        // Shared from a joined computer: its sharer is told there.
-        const sharerPeer = store.peerById(copied.sharer);
-        if (sharerPeer) return sharerPeer.self === session.device.id && queueForPeer(sharerPeer, { type: "clip:copied", id: message.id, at: copied.copy.at });
-        tellClipCopied(message.id, copied);
+        sendToDevice(copied.sharer, { type: "clip:copied", id: message.id, copy: copied.copy });
+        const clip = store.sharedClip(message.id);
+        notifyDevice(copied.sharer, { kind: "clip-copied", deviceId: copied.copy.deviceId, excerpt: clip && excerptOf(clip.text), link: "#/clipboard" });
         return;
       }
 
@@ -829,10 +542,9 @@ export async function buildApp({
         if (result === "denied") return reply({ type: "error", message: "Only whoever shared this can stop sharing it" });
         if (result !== "removed") return;
         broadcast({ type: "clip:unshared", id: message.id });
-        if (clip) for (const peer of store.peersOf(clip.deviceId)) queueForPeer(peer, { type: "clip:unshare", id: message.id });
         // Everyone who could see it hears it's gone, including its sharer when the host took it back.
         for (const other of store.directory()) {
-          if (other.computer || other.id === session.device.id) continue;
+          if (other.id === session.device.id) continue;
           notifyDevice(other.id, { kind: "clip-unshared", deviceId: session.device.id, excerpt: clip && excerptOf(clip.text), link: "#/clipboard" });
         }
         return;
@@ -888,7 +600,6 @@ export async function buildApp({
   };
   /** A streamed file that went offline is shared again: whoever it's with hears so. */
   const sharedAgain = (message: Message, fromHostMachine: boolean) => {
-    tellPeer(message.chatId, { type: "rehosted", messageId: message.id });
     tellHostOf({ message, again: true }, fromHostMachine);
   };
 
@@ -899,8 +610,6 @@ export async function buildApp({
       "text" in body
         ? store.createText(device, body.chatId, body.text, body.replyToId)
         : store.createAttachment(device, body.chatId, body.attachment, body.replyToId);
-    // A stored file goes to a joined computer once it's all here (see the checksum route); a streamed one at once.
-    if ("text" in body || message.attachment?.status === "live") tellPeer(message.chatId, { type: "message", id: message.id });
     // A folder's sender also serves it while it uploads, so it can be opened straight away.
     if (message.attachment?.status === "live" || message.attachment?.folder) live.own(message.id, tab);
     // Indexed now, while its list is in hand, so the first person to open it doesn't wait.
@@ -913,7 +622,6 @@ export async function buildApp({
     const { device } = authenticate(request);
     const body = parse(ForwardMessageRequestSchema, request.body);
     const message = await store.forward(device, body.messageId, body.chatId);
-    tellPeer(message.chatId, { type: "message", id: message.id });
     tellHost(message, request);
     return reply.code(201).send(message);
   });
@@ -921,7 +629,6 @@ export async function buildApp({
   app.delete<{ Params: MessageParams }>(routes.message(":id"), async (request, reply) => {
     const { device } = authenticate(request);
     const chatId = await store.remove(request.params.id, device.id, isHost(request.socket.remoteAddress));
-    tellPeer(chatId, { type: "delete", messageId: request.params.id });
     return reply.code(204).send();
   });
 
@@ -941,7 +648,6 @@ export async function buildApp({
     const read = store.markRead(request.params.id, device.id, upTo);
     // Everyone in the chat updates their ticks, including this device's other tabs.
     if (read) broadcast({ type: "chat:read", read }, read.chatId);
-    if (read) tellPeer(read.chatId, { type: "read", chatId: read.chatId, upTo: read.upTo });
     return reply.code(204).send();
   });
 
@@ -1156,7 +862,6 @@ export async function buildApp({
     const { device } = authenticate(request);
     const { sha256 } = parse(SubmitChecksumRequestSchema, request.body);
     const message = await store.verify(request.params.id, device.id, sha256);
-    tellPeer(message.chatId, { type: "message", id: message.id });
     return message;
   });
 
@@ -1236,13 +941,11 @@ export async function buildApp({
   };
 
   /**
-   * Bytes [start, end] of an attachment: from disk once it's stored, until then from its sender's tab, or
-   * through the joined computer it was streamed from.
+   * Bytes [start, end] of an attachment: from disk once it's stored, until then from its sender's tab.
    */
   const readBytes = async (id: string, attachment: Attachment, start: number, end: number): Promise<AsyncIterable<Buffer>> => {
     if (attachment.status !== "ready") {
-      const peer = store.liveFromPeer(id);
-      return peer ? relayFromPeer(peer, id, start, end) : streamLive(id, start, end);
+      return streamLive(id, start, end);
     }
     return end < start ? Readable.from([]) : store.openFile(id, { start, end });
   };

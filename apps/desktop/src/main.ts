@@ -159,23 +159,6 @@ async function start() {
         void reportCrash("storage", error, problem.kind);
         void explainProblem("storage", error, storageProblemText(problem));
       },
-      // Another Mac or PC pressed Join on this one: with the user's yes, each appears in the other's own chat list.
-      onInvite: async ({ name, url }) => {
-        void app.dock?.show();
-        app.focus({ steal: true });
-        const { response } = await dialog.showMessageBox({
-          type: "question",
-          message: `${name} wants to connect`,
-          detail: `Accept to chat with them (${new URL(url).host}). They'll appear in your chats, and you in theirs.`,
-          buttons: ["Accept", "Decline"],
-          defaultId: 0,
-          cancelId: 1,
-        });
-        if (BrowserWindow.getAllWindows().length === 0) app.dock?.hide();
-        if (response !== 0) return false;
-        openChat();
-        return true;
-      },
       onFeedback: async (feedback) => {
         if (!app.isPackaged && !process.env.LANDROP_FEEDBACK_URL) return false;
         return sendFeedback(FEEDBACK_API, {
