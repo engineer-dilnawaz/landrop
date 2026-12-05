@@ -181,9 +181,11 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(row.device.name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (!row.device.unpaired) Text(if (here) " · Here" else " · Away", fontSize = 12.sp, color = if (here) colors.accent else colors.muted, maxLines = 1)
-                Spacer(Modifier.weight(1f))
+                // The name takes all the room the time leaves; it's cut only when it doesn't fit.
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(row.device.name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (!row.device.unpaired) Text(if (here) " · Here" else " · Away", fontSize = 12.sp, color = if (here) colors.accent else colors.muted, maxLines = 1)
+                }
                 row.last?.let {
                     Spacer(Modifier.width(8.dp))
                     Text(listTime(it.createdAt), fontSize = 12.sp, fontWeight = if (row.unread > 0) FontWeight.Medium else FontWeight.Normal, color = if (row.unread > 0) colors.accent else colors.muted)

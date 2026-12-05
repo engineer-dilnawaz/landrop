@@ -50,7 +50,13 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -303,11 +309,19 @@ fun ChatBubble(
                                         append("  ")
                                         withLink(LinkAnnotation.Clickable("less", TextLinkStyles(SpanStyle(color = more, fontWeight = FontWeight.Medium))) { expanded = false }) { append("Read less") }
                                     }
-                                    // Room on the last line for the time, which sits over it at the bottom right.
-                                    append(if (mine) "         " else "      ")
-                                    if (pinned) append("  ")
+                                    // Exactly the time's room at the end, so it sits on the last line when that has space
+                                    // and wraps below it when it doesn't, never over the words.
+                                    appendInlineContent("time", " ")
                                 }
-                                Text(shownText, style = chatText, color = ink)
+                                val measurer = rememberTextMeasurer()
+                                val room = with(LocalDensity.current) {
+                                    val time = measurer.measure(chatTime(m.createdAt), TextStyle(fontSize = 11.sp)).size.width.toDp()
+                                    (time + 8.dp + (if (mine) 18.dp else 0.dp) + (if (pinned) 15.dp else 0.dp)).toSp()
+                                }
+                                Text(
+                                    shownText, style = chatText, color = ink,
+                                    inlineContent = mapOf("time" to InlineTextContent(Placeholder(room, 1.sp, PlaceholderVerticalAlign.TextBottom)) {}),
+                                )
                             }
                             Row(Modifier.align(Alignment.BottomEnd).offset(y = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (pinned) {
