@@ -2462,6 +2462,63 @@ describe("joining another LANDrop", () => {
     }
   });
 
+  // Chatting with a joined Mac should feel like chatting on one LANDrop: you see them typing, and with live
+  // typing on at both ends, what they're writing; a draft never crosses unless both chose it.
+  it("shows the other computer's user typing, and their draft only when both have live typing on", async () => {
+    const me = await asHost();
+    const other = await otherLanDrop(true);
+    try {
+      await invite(me, other.url);
+      const chatId = privateChatId(me.welcome.self.id, other.window.welcome.self.id);
+      me.socket.send(JSON.stringify({ type: "typing", chatId, typing: true, draft: "secret plan" }));
+      const first = await other.window.waitFor("typing");
+      expect(first).toMatchObject({ chatId, deviceId: me.welcome.self.id, typing: true });
+      expect(first.draft).toBeUndefined();
+
+      me.socket.send(JSON.stringify({ type: "liveTyping", on: true }));
+      other.window.socket.send(JSON.stringify({ type: "liveTyping", on: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      me.socket.send(JSON.stringify({ type: "typing", chatId, typing: true, draft: "hello the" }));
+      expect((await other.window.waitFor("typing", (e) => e.draft !== undefined)).draft).toBe("hello the");
+
+      // And back the other way, stopping too.
+      other.window.socket.send(JSON.stringify({ type: "typing", chatId, typing: false }));
+      expect(await me.waitFor("typing")).toMatchObject({ chatId, deviceId: other.window.welcome.self.id, typing: false });
+    } finally {
+      await other.close();
+    }
+  });
+
+  // The shared clipboard is for everyone you're connected to, a joined Mac included: an entry shared on either
+  // computer shows on the other, its sharer hears who copied it, and taking it back takes it back there too.
+  it("shares clipboard entries with the other computer, both ways, including ones shared before joining", async () => {
+    const me = await asHost();
+    const other = await otherLanDrop(true);
+    try {
+      me.socket.send(JSON.stringify({ type: "clip:share", text: "shared before joining" }));
+      await me.waitFor("clip:shared");
+      await invite(me, other.url);
+      const early = (await other.window.waitFor("clip:shared", (e) => e.clip.text === "shared before joining")).clip;
+      expect(early.deviceId).toBe(me.welcome.self.id);
+
+      // Copied there: the sharer here is told who copied it.
+      other.window.socket.send(JSON.stringify({ type: "clip:copied", id: early.id }));
+      const copied = await me.waitFor("clip:copied", (e) => e.id === early.id);
+      expect(copied.copy.deviceId).toBe(other.window.welcome.self.id);
+
+      // Taken back here: gone there too.
+      me.socket.send(JSON.stringify({ type: "clip:unshare", id: early.id }));
+      expect((await other.window.waitFor("clip:unshared")).id).toBe(early.id);
+
+      // Shared there: shows here, under the other computer's user.
+      other.window.socket.send(JSON.stringify({ type: "clip:share", text: "from the other Mac" }));
+      const back = (await me.waitFor("clip:shared", (e) => e.clip.text === "from the other Mac")).clip;
+      expect(back.deviceId).toBe(other.window.welcome.self.id);
+    } finally {
+      await other.close();
+    }
+  });
+
   it("keeps the conversation in both computers' history, under the same messages", async () => {
     const me = await asHost();
     const other = await otherLanDrop(true);

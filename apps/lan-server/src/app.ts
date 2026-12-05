@@ -38,6 +38,8 @@ import {
   IncomingInviteSchema,
   InviteAnswerSchema,
   PeerEventSchema,
+  type ClipCopy,
+  type PeerEvent,
   FeedbackRequestSchema,
   type Feedback,
   UpdateGroupRequestSchema,
@@ -131,6 +133,8 @@ const NETWORK_SCAN_TTL_MS = 15_000;
 /** How often news waiting for a joined computer is tried again, and how long one try may take. */
 const PEER_RETRY_MS = 15_000;
 const PEER_TIMEOUT_MS = 10_000;
+/** Typing that can't reach a joined computer in this long is dropped: it would be out of date by then. */
+const TYPING_TIMEOUT_MS = 3_000;
 /** How long an address is taken to still belong to the same phone. */
 const SAME_ADDRESS_MS = 24 * 60 * 60 * 1000;
 /** How long a fresh browser's first hello waits for its phone's hardware address before joining as a new device. */
@@ -192,6 +196,21 @@ export async function buildApp({
     for (const [socket, session] of sessions) {
       if (members !== "everyone" && !members.includes(session.device.id) && !alsoTo.includes(session.device.id)) continue;
       if (socket.readyState === socket.OPEN) socket.send(data);
+    }
+  };
+
+  /**
+   * Tells a chat's members on this computer that `from` is typing there, or stopped. A draft reaches only devices
+   * that have live typing on; the caller passes one only when the typist has it on too.
+   */
+  const deliverTyping = (chatId: string, from: string, typing: boolean, draft: string | undefined, attachments: string | undefined) => {
+    const members = store.members(chatId);
+    if (!members) return;
+    for (const [socket, s] of sessions) {
+      if (s.background || s.device.id === from || socket.readyState !== socket.OPEN) continue;
+      if (members !== "everyone" && !members.includes(s.device.id)) continue;
+      const shown = draft !== undefined && s.liveTyping ? draft : undefined;
+      socket.send(JSON.stringify({ type: "typing", chatId, deviceId: from, typing, ...(shown !== undefined ? { draft: shown } : {}), ...(attachments ? { attachments } : {}) } satisfies ServerEvent));
     }
   };
 
@@ -347,6 +366,7 @@ export async function buildApp({
     if (!parsed.data.accepted) throw new HttpError(403, "They declined.");
     const peer = store.addPeer({ id: parsed.data.deviceId, name: parsed.data.name, url: target.origin, key, self: device.id });
     tellHostDevices({ type: "device:updated", device: peer });
+    shareClipsWith({ id: peer.id, name: peer.name, url: target.origin, key, self: device.id });
     return { deviceId: peer.id };
   });
 
@@ -371,6 +391,7 @@ export async function buildApp({
     }
     const peer = store.addPeer({ id: deviceId, name, url, key, self });
     tellHostDevices({ type: "device:updated", device: peer });
+    shareClipsWith({ id: peer.id, name: peer.name, url, key, self });
     const selfName = store.directory().find((d) => d.id === self)?.name ?? hostname();
     return { accepted: true, deviceId: self, name: selfName };
   });
@@ -388,6 +409,53 @@ export async function buildApp({
     if (!address.includes(":")) url.hostname = address;
     store.peerSeen(peer.id, url.origin);
     return { ...peer, url: url.origin };
+  };
+
+  /** Tells a joined computer something, kept until it hears it. */
+  const queueForPeer = (peer: Peer, event: OutboxEvent) => {
+    store.enqueuePeer(peer.id, event);
+    void sendToPeer(peer);
+    return true;
+  };
+
+  /** Its sharer hears a device copied their entry: on screen, and in their Notifications tab. */
+  const tellClipCopied = (id: string, copied: { sharer: string; copy: ClipCopy }) => {
+    sendToDevice(copied.sharer, { type: "clip:copied", id, copy: copied.copy });
+    const clip = store.sharedClip(id);
+    notifyDevice(copied.sharer, { kind: "clip-copied", deviceId: copied.copy.deviceId, excerpt: clip && excerptOf(clip.text), link: "#/clipboard" });
+  };
+
+  /** A joined computer's newly joined: it gets the entries this computer's user shares now. */
+  const shareClipsWith = (peer: { id: string; url: string; key: string; self: string; name: string }) => {
+    for (const clip of store.clipsSharedBy(peer.self)) queueForPeer(peer, { type: "clip:share", clip: { id: clip.id, text: clip.text, at: clip.at } });
+  };
+
+  /**
+   * Typing goes to a joined computer as it happens, never queued: stale news of typing is wrong news. While one is
+   * on its way, only the latest waits behind it.
+   */
+  const typingSends = new Map<string, { busy: boolean; next?: PeerEvent }>();
+  const typingToPeer = (peer: Peer, event: PeerEvent) => {
+    const slot = typingSends.get(peer.id) ?? { busy: false };
+    typingSends.set(peer.id, slot);
+    slot.next = event;
+    if (slot.busy) return;
+    slot.busy = true;
+    void (async () => {
+      try {
+        for (let next = slot.next; next && !shuttingDown; next = slot.next) {
+          slot.next = undefined;
+          await fetch(peer.url + routes.peerEvents, {
+            method: "POST",
+            headers: { authorization: `Peer ${peer.key}`, "content-type": "application/json" },
+            body: JSON.stringify(next),
+            signal: AbortSignal.timeout(TYPING_TIMEOUT_MS),
+          }).catch(() => undefined);
+        }
+      } finally {
+        slot.busy = false;
+      }
+    })();
   };
 
   /** Tells the joined computer a chat is with, if it's with one: kept until it hears it. */
@@ -482,10 +550,22 @@ export async function buildApp({
         // Already gone here.
         if (!(err instanceof HttpError && err.statusCode === 404)) throw err;
       }
-    } else {
+    } else if (event.type === "read") {
       if (event.chatId !== privateChatId(peer.id, peer.self)) throw new HttpError(403, "That chat isn't with this computer");
       const read = store.markRead(event.chatId, peer.id, event.upTo);
       if (read) broadcast({ type: "chat:read", read }, read.chatId);
+    } else if (event.type === "typing") {
+      deliverTyping(privateChatId(peer.id, peer.self), peer.id, event.typing, event.typing ? event.draft : undefined, event.attachments);
+    } else if (event.type === "clip:share") {
+      const clip = store.receivePeerClip(peer, event.clip);
+      if (clip) broadcast({ type: "clip:shared", clip });
+    } else if (event.type === "clip:unshare") {
+      if (store.unsharePeerClip(peer, event.id)) broadcast({ type: "clip:unshared", id: event.id });
+    } else {
+      // Only an entry this computer's user shared with them.
+      if (store.sharedClip(event.id)?.deviceId !== peer.self) return reply.code(204).send();
+      const copied = store.copiedClip(event.id, peer.id);
+      if (copied) tellClipCopied(event.id, copied);
     }
     return reply.code(204).send();
   });
@@ -702,28 +782,32 @@ export async function buildApp({
         const members = store.members(message.chatId);
         if (!members || (members !== "everyone" && !members.includes(session.device.id))) return;
         const { chatId, typing, attachments } = message;
-        const sharesDraft = session.liveTyping && typing && message.draft !== undefined;
-        for (const [socket, s] of sessions) {
-          if (s.background || s.device.id === session.device.id || socket.readyState !== socket.OPEN) continue;
-          if (members !== "everyone" && !members.includes(s.device.id)) continue;
-          // Drafts only between two devices that both chose live typing.
-          const draft = sharesDraft && s.liveTyping ? message.draft : undefined;
-          socket.send(JSON.stringify({ type: "typing", chatId, deviceId: session.device.id, typing, ...(draft !== undefined ? { draft } : {}), ...(attachments ? { attachments } : {}) } satisfies ServerEvent));
+        // Drafts only between two devices that both chose live typing.
+        const draft = session.liveTyping && typing ? message.draft : undefined;
+        deliverTyping(chatId, session.device.id, typing, draft, attachments);
+        // In the chat with a joined computer, its user sees it there too.
+        const peer = store.peerOf(chatId);
+        if (peer && peer.self === session.device.id) {
+          typingToPeer(peer, { type: "typing", typing, ...(draft !== undefined ? { draft } : {}), ...(attachments ? { attachments } : {}) });
         }
         return;
       }
 
       if (message.type === "clip:share") {
         const clip = store.shareClip(session.device.id, message.text);
-        return clip && broadcast({ type: "clip:shared", clip });
+        if (!clip) return;
+        broadcast({ type: "clip:shared", clip });
+        for (const peer of store.peersOf(session.device.id)) queueForPeer(peer, { type: "clip:share", clip: { id: clip.id, text: clip.text, at: clip.at } });
+        return;
       }
 
       if (message.type === "clip:copied") {
         const copied = store.copiedClip(message.id, session.device.id);
         if (!copied) return;
-        sendToDevice(copied.sharer, { type: "clip:copied", id: message.id, copy: copied.copy });
-        const clip = store.sharedClip(message.id);
-        notifyDevice(copied.sharer, { kind: "clip-copied", deviceId: session.device.id, excerpt: clip && excerptOf(clip.text), link: "#/clipboard" });
+        // Shared from a joined computer: its sharer is told there.
+        const sharerPeer = store.peerById(copied.sharer);
+        if (sharerPeer) return sharerPeer.self === session.device.id && queueForPeer(sharerPeer, { type: "clip:copied", id: message.id, at: copied.copy.at });
+        tellClipCopied(message.id, copied);
         return;
       }
 
@@ -733,6 +817,7 @@ export async function buildApp({
         if (result === "denied") return reply({ type: "error", message: "Only whoever shared this can stop sharing it" });
         if (result !== "removed") return;
         broadcast({ type: "clip:unshared", id: message.id });
+        if (clip) for (const peer of store.peersOf(clip.deviceId)) queueForPeer(peer, { type: "clip:unshare", id: message.id });
         // Everyone who could see it hears it's gone, including its sharer when the host took it back.
         for (const other of store.directory()) {
           if (other.computer || other.id === session.device.id) continue;

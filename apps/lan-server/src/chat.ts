@@ -609,6 +609,44 @@ export class ChatStore {
     return { sharer: row.device_id, copy };
   }
 
+  /** The entries a device shares now, oldest first, to send a computer that joins. */
+  clipsSharedBy(deviceId: string): SharedClip[] {
+    return this.db.prepare("SELECT id, text, device_id AS deviceId, at FROM shared_clips WHERE device_id = ? ORDER BY at").all(deviceId) as unknown as SharedClip[];
+  }
+
+  /**
+   * Keeps an entry a joined computer's user shared, under its id there and as theirs. Undefined when it's
+   * already here (sent twice because an answer was lost).
+   */
+  receivePeerClip(peer: Peer, clip: { id: string; text: string; at: number }): SharedClip | undefined {
+    if (this.db.prepare("SELECT 1 FROM shared_clips WHERE id = ?").get(clip.id)) return undefined;
+    this.db.prepare("INSERT INTO shared_clips (id, text, device_id, at) VALUES (?, ?, ?, ?)").run(clip.id, clip.text, peer.id, clip.at);
+    this.db.prepare("DELETE FROM shared_clips WHERE id NOT IN (SELECT id FROM shared_clips ORDER BY at DESC LIMIT ?)").run(MAX_SHARED_CLIPS);
+    this.db.prepare("DELETE FROM clip_copies WHERE clip_id NOT IN (SELECT id FROM shared_clips)").run();
+    return { id: clip.id, text: clip.text, deviceId: peer.id, at: clip.at, copies: [] };
+  }
+
+  /** A joined computer's user took back an entry; only one of theirs can be. True when it was here. */
+  unsharePeerClip(peer: Peer, id: string): boolean {
+    const removed = this.db.prepare("DELETE FROM shared_clips WHERE id = ? AND device_id = ?").run(id, peer.id).changes > 0;
+    if (removed) this.db.prepare("DELETE FROM clip_copies WHERE clip_id = ?").run(id);
+    return removed;
+  }
+
+  /** The joined computers whose chats here are with `self`, this computer's device. */
+  peersOf(self: string): Peer[] {
+    return this.db
+      .prepare("SELECT id, name, peer_url AS url, peer_key AS key, peer_self AS self FROM devices WHERE peer_url IS NOT NULL AND peer_self = ?")
+      .all(self) as unknown as Peer[];
+  }
+
+  /** The joined computer whose user is device `id`, if it is one. */
+  peerById(id: string): Peer | undefined {
+    return this.db.prepare("SELECT id, name, peer_url AS url, peer_key AS key, peer_self AS self FROM devices WHERE peer_url IS NOT NULL AND id = ?").get(id) as
+      | Peer
+      | undefined;
+  }
+
   /** A shared clipboard entry's text and sharer, while it's shared. */
   sharedClip(id: string): { text: string; deviceId: string } | undefined {
     return this.db.prepare("SELECT text, device_id AS deviceId FROM shared_clips WHERE id = ?").get(id) as { text: string; deviceId: string } | undefined;

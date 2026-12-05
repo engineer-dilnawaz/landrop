@@ -388,6 +388,9 @@ export const CreateMessageRequestSchema = z.union([
 ]);
 export type CreateMessageRequest = z.input<typeof CreateMessageRequestSchema>;
 
+/** Live drafts are cut to their last this many characters. */
+export const MAX_LIVE_DRAFT = 300;
+
 /**
  * What one joined computer's LANDrop sends the other about the chat between their users, in the order it
  * happened. The sender is whoever's key the request carries, never a field in it. A stored file's bytes
@@ -425,6 +428,17 @@ export const PeerEventSchema = z.union([
   z.object({ type: z.literal("offline"), messageId: z.string().uuid() }),
   z.object({ type: z.literal("rehosted"), messageId: z.string().uuid() }),
   z.object({ type: z.literal("read"), chatId: z.string().max(200), upTo: z.number().int().nonnegative() }),
+  /**
+   * Its user is typing in the chat with this computer, or stopped. Sent as it happens, never queued. `draft` only
+   * when they have live typing on; this computer passes it on only to its own devices that have it on too.
+   */
+  z.object({ type: z.literal("typing"), typing: z.boolean(), draft: z.string().max(MAX_LIVE_DRAFT).optional(), attachments: z.string().max(200).optional() }),
+  /** Its user shared a clipboard entry, kept here under the same id so copies and take-backs match. */
+  z.object({ type: z.literal("clip:share"), clip: z.object({ id: z.string().uuid(), text: z.string().min(1).max(MAX_TEXT_LENGTH), at: z.number().int().nonnegative() }) }),
+  /** Its user took back an entry they shared. */
+  z.object({ type: z.literal("clip:unshare"), id: z.string().uuid() }),
+  /** Its user copied an entry this computer's user shared. */
+  z.object({ type: z.literal("clip:copied"), id: z.string().uuid(), at: z.number().int().nonnegative() }),
 ]);
 export type PeerEvent = z.infer<typeof PeerEventSchema>;
 
@@ -458,8 +472,6 @@ export function previewKind(attachment: Pick<Attachment, "mimeType" | "size">): 
 
 // ---------- WebSocket: client -> server ----------
 
-/** Live drafts are cut to their last this many characters. */
-export const MAX_LIVE_DRAFT = 300;
 
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
