@@ -26,6 +26,7 @@ class Paired(
     private val scope: CoroutineScope,
     private val selfName: () -> String,
     private val onMessage: (Message, PairedDevice) -> Unit,
+    private val onClip: (Clip) -> Unit,
     private val onUnreachable: (String) -> Unit,
 ) {
     private val self get() = store.identity
@@ -141,6 +142,31 @@ class Paired(
         if (!device.unpaired) tell(device.id, PeerEvent.Read(pairChatId(self.id), upTo))
     }
 
+    // ---------- Clipboard ----------
+
+    private val _copies = MutableStateFlow<Map<String, List<Pair<String, Long>>>>(emptyMap())
+    /** Who copied this phone's clips, by clip id: (device id, when). Kept while the app runs, as on the laptops. */
+    val copies: StateFlow<Map<String, List<Pair<String, Long>>>> = _copies
+
+    /** This phone shares text: every paired device gets it, now or when it's back. */
+    fun shareClip(text: String) = scope.launch {
+        val clip = Clip(UUID.randomUUID().toString(), text, System.currentTimeMillis(), "self")
+        store.addClip(clip)
+        for (d in store.paired()) if (!d.unpaired) tell(d.id, PeerEvent.ClipShare(WireClip(clip.id, clip.text, clip.at)))
+    }
+
+    /** Takes a clip away: this phone's own goes from every paired device; another's only from here. */
+    fun unshareClip(clip: Clip) = scope.launch {
+        store.removeClip(clip.id, clip.deviceId)
+        if (clip.deviceId == "self") for (d in store.paired()) if (!d.unpaired) tell(d.id, PeerEvent.ClipUnshare(clip.id))
+    }
+
+    /** This phone's user copied a paired device's clip: that device hears so. */
+    fun copiedClip(clip: Clip) = scope.launch {
+        val device = store.byId(clip.deviceId)?.takeIf { !it.unpaired } ?: return@launch
+        tell(device.id, PeerEvent.ClipCopied(clip.id, System.currentTimeMillis()))
+    }
+
     /** Deleted for both: only this phone's own. */
     fun deleteForBoth(messageId: String) = scope.launch {
         val message = store.message(messageId) ?: return@launch
@@ -200,9 +226,9 @@ class Paired(
             is PeerEvent.Read -> store.markRead(chatId, device.id, event.upTo)
             // Their draft shows only if this phone has Live typing on too.
             is PeerEvent.Typing -> heardTyping(chatId, if (event.typing) Typist(event.draft?.takeIf { store.switch("live_typing", false) }) else null)
-            is PeerEvent.ClipShare -> store.addClip(Clip(event.clip.id, event.clip.text, event.clip.at, device.id))
+            is PeerEvent.ClipShare -> Clip(event.clip.id, event.clip.text, event.clip.at, device.id).let { if (store.addClip(it)) onClip(it) }
             is PeerEvent.ClipUnshare -> store.removeClip(event.id, device.id)
-            is PeerEvent.ClipCopied -> {}
+            is PeerEvent.ClipCopied -> _copies.update { it + (event.id to (it[event.id].orEmpty() + (device.id to event.at))) }
             PeerEvent.Unpair -> store.unpair(device.id)
         }
     }

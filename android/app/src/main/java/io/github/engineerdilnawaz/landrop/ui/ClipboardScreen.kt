@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
@@ -62,8 +63,10 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
     fun mine(c: Clip) = c.deviceId == selfId || c.deviceId == "self"
     fun copy(c: Clip) {
         clipboard.setText(AnnotatedString(c.text))
+        if (!mine(c)) node.paired.copiedClip(c)
         toaster.show("Copied")
     }
+    val copies by node.paired.copies.collectAsStateWithLifecycle()
 
     Column(modifier.fillMaxSize().background(colors.panel)) {
         Header("Clipboard") {
@@ -82,7 +85,7 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
                         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val text = manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
                         if (text.isNullOrBlank()) toaster.show("Nothing copied yet. Copy some text, then come back.", alert = true)
-                        else toaster.show("Sharing to paired devices is coming soon")
+                        else { node.paired.shareClip(text); toaster.show("Shared with your paired devices") }
                     }
                     SearchField(search, { search = it }, "Search copied text", Modifier.padding(vertical = 12.dp))
                 }
@@ -97,7 +100,7 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
                 ClipEntry(
                     c, grid, if (mine(c)) "You" else names[c.deviceId] ?: "A paired device", mine(c),
                     onCopy = { copy(c) }, onWho = { whoCopied = c },
-                    onStop = { node.scope.launch { node.store.removeClip(c.id, c.deviceId) } },
+                    onStop = { node.paired.unshareClip(c) },
                 )
             }
         }
@@ -109,7 +112,19 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
                 c.text, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp).clip(Squircle(16.dp)).background(colors.field).padding(14.dp),
                 fontSize = 14.sp, color = colors.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis,
             )
-            Text("No one has copied it yet. Devices show up here as soon as they do.", Modifier.padding(24.dp), fontSize = 14.sp, color = colors.muted)
+            val who = copies[c.id].orEmpty()
+            if (who.isEmpty()) Text("No one has copied it yet. Devices show up here as soon as they do.", Modifier.padding(24.dp), fontSize = 14.sp, color = colors.muted)
+            else {
+                Spacer(Modifier.height(8.dp))
+                for ((id, at) in who.reversed()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(names[id].orEmpty(), id, 36.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(names[id] ?: "A paired device", Modifier.weight(1f), fontSize = 15.sp, color = colors.foreground)
+                        Text(shortTime(at), fontSize = 13.sp, color = colors.muted)
+                    }
+                }
+            }
         }
     }
 }

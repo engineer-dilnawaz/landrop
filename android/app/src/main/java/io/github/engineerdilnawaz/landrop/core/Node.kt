@@ -43,6 +43,13 @@ class Node(private val context: Context, private val notify: Notifier) {
         store, scope,
         selfName = ::selfName,
         onMessage = notify::message,
+        // What a paired device shares lands on this phone's clipboard, ready to paste.
+        onClip = { clip ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("LANDrop", clip.text))
+            }
+        },
         onUnreachable = {},
     )
     private val server = PeerServer(loop, pairing, paired) {
