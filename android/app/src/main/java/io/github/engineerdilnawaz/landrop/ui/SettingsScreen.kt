@@ -35,7 +35,7 @@ import io.github.engineerdilnawaz.landrop.core.Node
 /** This phone's name to others, and how pairing confirms. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(node: Node, go: Go, modifier: Modifier) {
+fun SettingsScreen(node: Node, go: Go, modifier: Modifier = Modifier) {
     val name = query(node, "") { node.selfName() }
     val mode = query(node, "type") { node.store.pairMode() }
     var editing by remember { mutableStateOf(false) }

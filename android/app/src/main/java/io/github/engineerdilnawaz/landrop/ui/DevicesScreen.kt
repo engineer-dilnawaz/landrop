@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -87,18 +86,13 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Column(modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection)) {
-        LargeTopAppBar(
-            title = { Text("Devices", fontWeight = FontWeight.SemiBold) },
-            actions = {
+        HomeHeader(node, go) {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                 DropdownMenu(menu, onDismissRequest = { menu = false }, shadowElevation = 0.dp, tonalElevation = 0.dp, containerColor = colors.field) {
                     DropdownMenuItem(text = { Text("Add by address") }, onClick = { menu = false; addOpen = true })
                 }
-            },
-            scrollBehavior = scroll,
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.panel, scrolledContainerColor = colors.panel),
-        )
-        LazyColumn(Modifier.fillMaxSize()) {
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = BarSpace)) {
             items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
             item { SectionLabel("Nearby", Modifier.padding(start = 20.dp, top = 8.dp, bottom = 4.dp)) }
             if (nearby.isEmpty()) item { Looking() }
@@ -115,7 +109,7 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
                                 }
                             }
                         },
-                        shape = RoundedCornerShape(20.dp),
+                        shape = Squircle(24.dp),
                     ) { Text("Pair") }
                 }
             }

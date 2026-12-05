@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Done
@@ -69,12 +68,8 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Column(modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection)) {
-        LargeTopAppBar(
-            title = { Text("Chats", fontWeight = FontWeight.SemiBold) },
-            scrollBehavior = scroll,
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.panel, scrolledContainerColor = colors.panel),
-        )
-        LazyColumn(Modifier.fillMaxSize()) {
+        HomeHeader(node, go)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = BarSpace)) {
             items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
             if (rows != null && rows.isEmpty()) item { NoChats(findDevices) }
             items(rows.orEmpty(), key = { it.device.id }) { row ->
@@ -150,7 +145,7 @@ private fun NoChats(findDevices: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium, color = colors.muted, textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
-        Button(onClick = findDevices, shape = RoundedCornerShape(24.dp)) { Text("Find devices") }
+        Button(onClick = findDevices, shape = Pill) { Text("Find devices") }
     }
 }
 
@@ -158,7 +153,7 @@ private fun NoChats(findDevices: () -> Unit) {
 @Composable
 fun IncomingCard(node: Node, view: PairView) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(20.dp)).background(colors.chipOn).padding(14.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(Squircle(24.dp)).background(colors.chipOn).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Avatar(view.name, view.deviceId, 44.dp)
@@ -172,7 +167,7 @@ fun IncomingCard(node: Node, view: PairView) {
             Button(
                 onClick = { node.scope.launch { node.pairing.allow(view.requestId, true) } },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accentFill),
-                shape = RoundedCornerShape(20.dp),
+                shape = Squircle(24.dp),
             ) { Text("Allow") }
         }
     }

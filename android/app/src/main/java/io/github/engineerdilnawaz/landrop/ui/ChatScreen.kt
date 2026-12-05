@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -147,7 +146,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
         } else {
             Column(Modifier.background(colors.bar).navigationBarsPadding().imePadding()) {
                 replyTo?.let { r ->
-                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp).clip(RoundedCornerShape(12.dp)).background(colors.field).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp).clip(Squircle(16.dp)).background(colors.field).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                             Text(if (r.senderId == "self") "You" else r.senderName, color = colors.accent, style = MaterialTheme.typography.labelLarge)
                             Text(r.text ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.muted, style = MaterialTheme.typography.bodySmall)
@@ -160,7 +159,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                         draft, { draft = it },
                         Modifier.weight(1f),
                         placeholder = { Text("Message") },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = Pill,
                         maxLines = 6,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = colors.panel, unfocusedContainerColor = colors.panel,
@@ -206,7 +205,7 @@ private fun DayLabel(at: Long) {
     Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
         Text(
             if (today) "Today" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(at)),
-            Modifier.clip(RoundedCornerShape(10.dp)).background(colors.bar).padding(horizontal = 12.dp, vertical = 5.dp),
+            Modifier.clip(Squircle(14.dp)).background(colors.bar).padding(horizontal = 12.dp, vertical = 5.dp),
             style = MaterialTheme.typography.labelMedium, color = colors.muted,
         )
     }
@@ -215,7 +214,7 @@ private fun DayLabel(at: Long) {
 @Composable
 private fun PrivateNote(name: String) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 12.dp).clip(RoundedCornerShape(12.dp)).background(colors.bar).padding(12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 12.dp).clip(Squircle(16.dp)).background(colors.bar).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Outlined.Lock, null, Modifier.size(16.dp), tint = colors.muted)
@@ -230,7 +229,7 @@ private fun Bubble(m: Message, theyRead: Long, onReply: () -> Unit, onDelete: ()
     val mine = m.senderId == "self"
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
-    val shape = RoundedCornerShape(18.dp, 18.dp, if (mine) 4.dp else 18.dp, if (mine) 18.dp else 4.dp)
+    val shape = Squircle(22.dp, 22.dp, if (mine) 4.dp else 22.dp, if (mine) 22.dp else 4.dp)
     Row(
         Modifier.fillMaxWidth().padding(start = if (mine) 56.dp else 10.dp, end = if (mine) 10.dp else 56.dp, top = if (joined) 2.dp else 6.dp),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
@@ -242,7 +241,7 @@ private fun Bubble(m: Message, theyRead: Long, onReply: () -> Unit, onDelete: ()
                     .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
             ) {
                 m.replyTo?.let { r ->
-                    Column(Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.06f)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Column(Modifier.clip(Squircle(12.dp)).background(Color.Black.copy(alpha = 0.06f)).padding(horizontal = 10.dp, vertical = 6.dp)) {
                         Text(if (r.senderId == "self") "You" else r.senderName, color = colors.accent, style = MaterialTheme.typography.labelMedium)
                         Text(r.preview, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = if (mine) colors.bubbleOutInk else colors.foreground)
                     }

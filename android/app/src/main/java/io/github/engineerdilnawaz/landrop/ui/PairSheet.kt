@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -92,7 +91,7 @@ fun PairSheet(node: Node, views: List<PairView>, openChat: (String) -> Unit) {
                     Title("Not paired")
                     Body(failedReason(stage.reason, view.name))
                     Spacer(Modifier.height(20.dp))
-                    Button(onClick = close, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("OK") }
+                    Button(onClick = close, shape = Pill, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("OK") }
                 }
                 is Stage.Done -> {
                     Box(Modifier.size(72.dp).clip(CircleShape).background(colors.accentFill), contentAlignment = Alignment.Center) {
@@ -104,7 +103,7 @@ fun PairSheet(node: Node, views: List<PairView>, openChat: (String) -> Unit) {
                     Spacer(Modifier.height(20.dp))
                     Button(
                         onClick = { node.pairing.dismiss(view.requestId); openChat(pairChatId(stage.deviceId)) },
-                        shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = Pill, modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) { Text("Open chat") }
                 }
             }
@@ -129,11 +128,11 @@ private fun Code(node: Node, view: PairView, stage: Stage.Code, cancel: () -> Un
                     Button(
                         onClick = { node.scope.launch { node.pairing.match(view.requestId, false) } },
                         colors = ButtonDefaults.buttonColors(containerColor = colors.field, contentColor = colors.foreground),
-                        shape = RoundedCornerShape(24.dp), modifier = Modifier.weight(1f).height(48.dp),
+                        shape = Pill, modifier = Modifier.weight(1f).height(48.dp),
                     ) { Text("They don't") }
                     Button(
                         onClick = { node.scope.launch { node.pairing.match(view.requestId, true) } },
-                        shape = RoundedCornerShape(24.dp), modifier = Modifier.weight(1f).height(48.dp),
+                        shape = Pill, modifier = Modifier.weight(1f).height(48.dp),
                     ) { Text("They match") }
                 }
             }
@@ -169,7 +168,7 @@ private fun Code(node: Node, view: PairView, stage: Stage.Code, cancel: () -> Un
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (i in 0 until 6) {
                             Box(
-                                Modifier.size(44.dp, 56.dp).clip(RoundedCornerShape(12.dp)).background(if (i == typed.length) colors.chipOn else colors.field),
+                                Modifier.size(44.dp, 56.dp).clip(Squircle(16.dp)).background(if (i == typed.length) colors.chipOn else colors.field),
                                 contentAlignment = Alignment.Center,
                             ) { Text(typed.getOrNull(i)?.toString() ?: "", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace) }
                         }

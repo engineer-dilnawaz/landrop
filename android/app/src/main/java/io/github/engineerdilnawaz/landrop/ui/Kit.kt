@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -95,7 +94,7 @@ fun ToastHost(toaster: Toaster, modifier: Modifier = Modifier) {
         AnimatedVisibility(toast != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it / 2 } + fadeOut()) {
             val shown = toast ?: return@AnimatedVisibility
             Row(
-                Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).clip(RoundedCornerShape(22.dp)).background(colors.foreground)
+                Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).clip(Pill).background(colors.foreground)
                     .padding(start = 10.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -129,7 +128,7 @@ fun Sheet(onDismiss: () -> Unit, title: String? = null, subtitle: String? = null
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.panel,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        shape = Squircle(28.dp, 28.dp, 0.dp, 0.dp),
         scrimColor = if (colors.dark) Color.Black.copy(alpha = 0.6f) else Color(0xFF0B141A).copy(alpha = 0.5f),
         dragHandle = { BottomSheetDefaults.DragHandle(width = 36.dp, height = 4.dp, color = colors.divider) },
     ) {
@@ -176,7 +175,7 @@ fun SheetButtons(confirm: String, danger: Boolean = false, enabled: Boolean = tr
 @Composable
 fun FilledAction(text: String, modifier: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        modifier.alpha(if (enabled) 1f else 0.4f).clip(RoundedCornerShape(8.dp)).background(if (danger) colors.danger else colors.accentFill)
+        modifier.alpha(if (enabled) 1f else 0.4f).clip(Squircle(12.dp)).background(if (danger) colors.danger else colors.accentFill)
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = if (danger) colors.panel else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
@@ -186,7 +185,7 @@ fun FilledAction(text: String, modifier: Modifier = Modifier, danger: Boolean = 
 @Composable
 fun TextAction(text: String, modifier: Modifier = Modifier, color: Color = colors.chipOnInk, onClick: () -> Unit) {
     Text(
-        text, modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        text, modifier.clip(Squircle(12.dp)).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         color = color, fontSize = 14.sp, fontWeight = FontWeight.Medium,
     )
 }
@@ -196,7 +195,7 @@ fun TextAction(text: String, modifier: Modifier = Modifier, color: Color = color
 fun ChipAction(text: String, modifier: Modifier = Modifier, danger: Boolean = false, onClick: () -> Unit) {
     Text(
         text,
-        modifier.clip(RoundedCornerShape(12.dp)).background(if (danger) colors.danger.copy(alpha = 0.1f) else colors.chipOn)
+        modifier.clip(Squircle(16.dp)).background(if (danger) colors.danger.copy(alpha = 0.1f) else colors.chipOn)
             .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp),
         color = if (danger) colors.danger else colors.chipOnInk, fontSize = 13.sp, fontWeight = FontWeight.Medium,
     )
@@ -206,7 +205,7 @@ fun ChipAction(text: String, modifier: Modifier = Modifier, danger: Boolean = fa
 @Composable
 fun FilterChip(text: String, selected: Boolean, count: Int? = null, onClick: () -> Unit) {
     Row(
-        Modifier.height(32.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) colors.foreground else colors.field)
+        Modifier.height(32.dp).clip(Squircle(16.dp)).background(if (selected) colors.foreground else colors.field)
             .clickable(onClick = onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -222,7 +221,7 @@ fun FilterChip(text: String, selected: Boolean, count: Int? = null, onClick: () 
 @Composable
 fun CountBadge(count: Int, modifier: Modifier = Modifier) {
     Box(
-        modifier.height(20.dp).widthIn(min = 20.dp).clip(RoundedCornerShape(8.dp)).background(colors.accentFill).padding(horizontal = 5.dp),
+        modifier.height(20.dp).widthIn(min = 20.dp).clip(Squircle(12.dp)).background(colors.accentFill).padding(horizontal = 5.dp),
         contentAlignment = Alignment.Center,
     ) { Text(if (count > 99) "99+" else "$count", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 }
@@ -231,7 +230,7 @@ fun CountBadge(count: Int, modifier: Modifier = Modifier) {
 @Composable
 fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
     Row(
-        modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp)).background(colors.field).padding(start = 12.dp, end = 4.dp),
+        modifier.fillMaxWidth().height(40.dp).clip(Squircle(16.dp)).background(colors.field).padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = colors.muted)
@@ -329,7 +328,7 @@ fun PickMark(picked: Boolean, modifier: Modifier = Modifier) {
 /** A card: field fill, radius 16, for grouping settings. */
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
-    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(colors.bar), content = content)
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(Squircle(22.dp)).background(colors.bar), content = content)
 
 /** A small circle with an icon, for row leads. */
 @Composable
