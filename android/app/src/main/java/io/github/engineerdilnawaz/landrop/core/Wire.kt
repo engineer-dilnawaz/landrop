@@ -1,0 +1,75 @@
+package io.github.engineerdilnawaz.landrop.core
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * What LANDrops say to each other, as packages/protocol defines it (PairStartSchema, PeerEventSchema, …). Optional
+ * fields are left out rather than sent as null, as the laptops expect.
+ */
+const val PROTOCOL_VERSION = 11
+const val API = "/api/v1"
+const val PASSKEY_ROUNDS = 20
+const val PEER_CONTENT_TYPE = "application/landrop-peer+json"
+const val OUTDATED = "That device needs the latest LANDrop. Update it there, then try again."
+
+object Routes {
+    const val HEALTH = "$API/health"
+    const val PAIR_INCOMING = "$API/pair/incoming"
+    const val PAIR_COMMIT = "$API/pair/commit"
+    const val PAIR_REVEAL = "$API/pair/reveal"
+    const val PAIR_CONFIRM = "$API/pair/confirm"
+    const val PAIR_PASSKEY_COMMIT = "$API/pair/passkey-commit"
+    const val PAIR_PASSKEY_REVEAL = "$API/pair/passkey-reveal"
+    const val PAIR_CANCEL = "$API/pair/cancel"
+    const val PEER_EVENTS = "$API/peer/events"
+    const val PEER_AVATAR = "$API/peer/avatar"
+    fun peerFile(id: String) = "$API/peer/files/$id"
+}
+
+fun pairChatId(deviceId: String) = "pair:$deviceId"
+
+val wire = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+    encodeDefaults = false
+}
+
+@Serializable data class PairStart(val requestId: String, val fromId: String, val name: String, val publicKey: String, val v: Int, val mode: String, val port: Int)
+@Serializable data class PairCommit(val requestId: String, val fromId: String, val name: String, val publicKey: String, val commitment: String)
+@Serializable data class PairReveal(val requestId: String, val nonce: String)
+@Serializable data class PairConfirm(val requestId: String, val ok: Boolean)
+@Serializable data class PairCancel(val requestId: String, val reason: String? = null)
+@Serializable data class PasskeyCommit(val requestId: String, val round: Int, val commitment: String)
+@Serializable data class PasskeyCommitted(val commitment: String)
+@Serializable data class PasskeyReveal(val requestId: String, val round: Int, val nonce: String)
+/** The showing side's answer to a reveal: its value if the bit matched, or that the code was wrong. */
+@Serializable data class PasskeyAnswer(val nonce: String? = null, val wrong: Boolean? = null, val triesLeft: Int? = null)
+@Serializable data class Health(val ok: Boolean, val protocolVersion: Int = 0, val host: String = "", val id: String? = null)
+@Serializable data class ErrorBody(val message: String)
+@Serializable data class Sealed(val sealed: String)
+
+@Serializable data class ReplyTo(val id: String, val senderId: String? = null, val senderName: String, val preview: String)
+@Serializable data class WireAttachment(val name: String, val size: Long, val mimeType: String, val sha256: String? = null)
+@Serializable data class PeerMessage(
+    val id: String,
+    val chatId: String,
+    val createdAt: Long,
+    val text: String? = null,
+    val attachment: WireAttachment? = null,
+    val replyTo: ReplyTo? = null,
+    val vouch: String? = null,
+)
+@Serializable data class WireClip(val id: String, val text: String, val at: Long)
+
+@Serializable sealed interface PeerEvent {
+    @Serializable @SerialName("message") data class Message(val message: PeerMessage) : PeerEvent
+    @Serializable @SerialName("delete") data class Delete(val messageId: String) : PeerEvent
+    @Serializable @SerialName("read") data class Read(val chatId: String, val upTo: Long) : PeerEvent
+    @Serializable @SerialName("typing") data class Typing(val typing: Boolean, val draft: String? = null, val attachments: String? = null) : PeerEvent
+    @Serializable @SerialName("clip:share") data class ClipShare(val clip: WireClip) : PeerEvent
+    @Serializable @SerialName("clip:unshare") data class ClipUnshare(val id: String) : PeerEvent
+    @Serializable @SerialName("clip:copied") data class ClipCopied(val id: String, val at: Long) : PeerEvent
+    @Serializable @SerialName("unpair") data object Unpair : PeerEvent
+}

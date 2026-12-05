@@ -1,5 +1,7 @@
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 // The release signing key comes from the environment (CI secrets). It must never change: Android only
@@ -8,7 +10,7 @@ val keystore = System.getenv("ANDROID_KEYSTORE_PATH")
 
 android {
     namespace = "io.github.engineerdilnawaz.landrop"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
         applicationId = "io.github.engineerdilnawaz.landrop"
@@ -40,10 +42,32 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1,INDEX.LIST,io.netty.versions.properties}"
+    }
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.15.0")
-    // The background connection to the computer, for notifications while LANDrop is closed.
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.core:core-splashscreen:1.2.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.navigation:navigation-compose:2.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    // The small server other LANDrops talk to, and the client this one talks to them with.
+    implementation("io.ktor:ktor-server-cio:3.6.2")
+    implementation("io.ktor:ktor-client-cio:3.6.2")
+
+    testImplementation("junit:junit:4.13.2")
 }

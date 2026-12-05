@@ -1,0 +1,79 @@
+package io.github.engineerdilnawaz.landrop.crypto
+
+import io.github.engineerdilnawaz.landrop.crypto.PairCrypto as C
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * A phone pairs with a laptop only if both work out the very same values: these come from the laptops' own code
+ * (apps/lan-server/scripts/crypto-vectors.ts), and the laptops' tests check the file still matches it.
+ */
+class PairCryptoTest {
+    private val v = Json.parseToJsonElement(File("../../packages/protocol/fixtures/crypto-vectors.json").readText()).jsonObject
+    private fun s(key: String) = v[key]!!.jsonPrimitive.content
+    private fun identity(key: String) = v[key]!!.jsonObject.let { C.Identity(C.unb64(it.s("privateKey")), it.s("publicKey")) }
+    private fun JsonObject.s(key: String) = this[key]!!.jsonPrimitive.content
+    private val a = identity("a")
+    private val b = identity("b")
+
+    @Test
+    fun idsCodesAndVouchesMatchTheLaptops() {
+        assertEquals(v["a"]!!.jsonObject.s("id"), a.id)
+        assertEquals(s("commitB"), C.commit(b.publicKey, s("nonceB")))
+        assertEquals(s("digits"), C.digits(a.publicKey, b.publicKey, s("nonceA"), s("nonceB")))
+        val passkey = v["passkeyCommit"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(passkey, listOf(0, 1).map { C.passkeyCommit(s("nonceA"), s("requestId"), 7, a.publicKey, b.publicKey, it) })
+        val m = v["message"]!!.jsonObject
+        assertEquals(s("vouchA"), C.vouch(a.ownMessageKey, m.s("id"), m["createdAt"]!!.jsonPrimitive.long, m.s("text"), null))
+        assertEquals(s("vouchFileA"), C.vouch(a.ownMessageKey, m.s("id"), m["createdAt"]!!.jsonPrimitive.long, null, "ab".repeat(32)))
+    }
+
+    @Test
+    fun bothSidesAgreeOnTheSharedKey() {
+        assertEquals(s("sharedKey"), C.hex(C.sharedKey(a, b.publicKey)))
+        assertEquals(s("sharedKey"), C.hex(C.sharedKey(b, a.publicKey)))
+    }
+
+    @Test
+    fun acceptsALaptopsSignatureAndRefusesAChangedRequest() {
+        val r = v["request"]!!.jsonObject
+        val at = r["at"]!!.jsonPrimitive.long
+        assertTrue(C.verify(a.publicKey, r.s("method"), r.s("path"), r.s("body"), at, r.s("nonce"), s("signatureA")))
+        assertFalse(C.verify(a.publicKey, r.s("method"), r.s("path"), r.s("body") + " ", at, r.s("nonce"), s("signatureA")))
+        assertFalse(C.verify(b.publicKey, r.s("method"), r.s("path"), r.s("body"), at, r.s("nonce"), s("signatureA")))
+    }
+
+    @Test
+    fun signsInTheLaptopsFormat() {
+        // r‖s, 64 bytes: what the laptops check against, and what this side checks too.
+        val sig = C.sign(b, "POST", "/x", "{}", 1L, "n")
+        assertEquals(64, C.unb64(sig).size)
+        assertTrue(C.verify(b.publicKey, "POST", "/x", "{}", 1L, "n", sig))
+    }
+
+    @Test
+    fun opensWhatALaptopSealedAndSealsWhatItCanOpen() {
+        val key = C.sharedKey(b, a.publicKey)
+        assertEquals(s("event"), String(C.open(key, s("sealedByA"), "landrop-event:${a.id}")))
+        val sealed = C.seal(key, "hello".toByteArray(), "landrop-event:${b.id}")
+        assertEquals("hello", String(C.open(C.sharedKey(a, b.publicKey), sealed, "landrop-event:${b.id}")))
+        // Passed off as the other side's, it doesn't open.
+        assertTrue(runCatching { C.open(key, sealed, "landrop-event:${a.id}") }.isFailure)
+    }
+
+    @Test
+    fun aNewIdentityRoundTrips() {
+        val fresh = C.newIdentity()
+        assertEquals(87, fresh.publicKey.length)
+        assertEquals(fresh.id, C.Identity(fresh.privateKeyBytes, fresh.publicKey).id)
+    }
+}

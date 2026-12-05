@@ -1,0 +1,61 @@
+package io.github.engineerdilnawaz.landrop.core
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.get
+import io.ktor.client.request.headers
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.content.ByteArrayContent
+import io.ktor.http.isSuccess
+import kotlinx.serialization.KSerializer
+
+/** A LANDrop answered with an error: its status, and its message for people. */
+class PeerError(val status: Int, override val message: String) : Exception(message)
+
+/** Talking to other LANDrops: JSON in, JSON out, each step with its own time limit. */
+object Net {
+    val client = HttpClient(CIO) {
+        install(HttpTimeout)
+        expectSuccess = false
+    }
+
+    /** Sent as bytes so the content type goes exactly as given: a signature covers the body as it is. */
+    fun body(text: String, type: String = "application/json") = ByteArrayContent(text.encodeToByteArray(), ContentType.parse(type))
+
+    private suspend fun failed(res: HttpResponse): Nothing {
+        val message = runCatching { wire.decodeFromString(ErrorBody.serializer(), res.bodyAsText()).message }.getOrNull() ?: "That LANDrop refused"
+        throw PeerError(res.status.value, message)
+    }
+
+    /** POSTs `body` and returns the answer, or null for 204; throws PeerError when refused. */
+    suspend fun <T> post(url: String, path: String, body: String, answer: KSerializer<T>?, timeoutMs: Long = 8_000): T? {
+        val res = client.post(url + path) {
+            timeout { requestTimeoutMillis = timeoutMs; connectTimeoutMillis = timeoutMs }
+            setBody(body(body))
+        }
+        if (!res.status.isSuccess()) failed(res)
+        return if (answer == null || res.status.value == 204) null else wire.decodeFromString(answer, res.bodyAsText())
+    }
+
+    /** A signed POST of a paired device's news; returns the status. */
+    suspend fun postSigned(url: String, path: String, body: String, signed: Map<String, String>, timeoutMs: Long): Int =
+        client.post(url + path) {
+            timeout { requestTimeoutMillis = timeoutMs; connectTimeoutMillis = timeoutMs }
+            headers { signed.forEach { (k, v) -> append(k, v) } }
+            setBody(body(body, PEER_CONTENT_TYPE))
+        }.status.value
+
+    /** Whether the LANDrop at `url` still answers, as `id`. */
+    suspend fun answersAs(url: String, id: String, timeoutMs: Long = 2_000): Boolean = health(url, timeoutMs)?.id == id
+
+    suspend fun health(url: String, timeoutMs: Long = 2_000): Health? = runCatching {
+        val res = client.get(url + Routes.HEALTH) { timeout { requestTimeoutMillis = timeoutMs; connectTimeoutMillis = timeoutMs } }
+        wire.decodeFromString(Health.serializer(), res.bodyAsText())
+    }.getOrNull()
+}

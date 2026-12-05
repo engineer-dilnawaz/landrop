@@ -1,0 +1,208 @@
+package io.github.engineerdilnawaz.landrop.crypto
+
+import java.math.BigInteger
+import java.security.AlgorithmParameters
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * The laptops' pairing crypto (apps/lan-server/src/pair-crypto.ts), byte for byte: every value here must come out the
+ * same as there, or a phone and a laptop can't pair. packages/protocol/fixtures/crypto-vectors.json holds what the
+ * laptops' code makes, and the tests check this against it.
+ */
+object PairCrypto {
+    private val random = SecureRandom()
+    private val curve: ECParameterSpec by lazy {
+        AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }.getParameterSpec(ECParameterSpec::class.java)
+    }
+
+    fun b64(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    fun unb64(text: String): ByteArray = Base64.getUrlDecoder().decode(text)
+    fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    /** Lengths go in too, so no two different lists of parts hash alike. A length counts UTF-16 units, as JavaScript's does. */
+    private fun framed(parts: List<String>): ByteArray = parts.joinToString("") { "${it.length}:$it" }.toByteArray()
+    fun hash(vararg parts: String): ByteArray = sha256(framed(parts.toList()))
+    private fun hmac(key: ByteArray, data: ByteArray): ByteArray =
+        Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(data) }
+
+    /** HKDF-SHA256 (RFC 5869) for up to 32 bytes, as Node's hkdfSync: an empty salt is 32 zero bytes. */
+    fun hkdf(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int = 32): ByteArray {
+        require(length <= 32)
+        val prk = hmac(if (salt.isEmpty()) ByteArray(32) else salt, ikm)
+        return hmac(prk, info + byteArrayOf(1)).copyOf(length)
+    }
+
+    // ---------- Identity ----------
+
+    /** A device's long-term P-256 key pair. `publicKey` is the uncompressed point, base64url; `privateKey` is PKCS#8. */
+    class Identity(val privateKeyBytes: ByteArray, val publicKey: String) {
+        val id: String = deviceIdOf(publicKey)
+        val privateKey: PrivateKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(privateKeyBytes))
+        /** The key this device vouches for its own messages with: only it can work it out. */
+        val ownMessageKey: ByteArray by lazy { hkdf(privateKeyBytes, ByteArray(0), "landrop-own-message".toByteArray()) }
+    }
+
+    fun newIdentity(): Identity {
+        val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1"), random) }.generateKeyPair()
+        return Identity(pair.private.encoded, rawPublicKey(pair.public as ECPublicKey))
+    }
+
+    /** A device's id: the start of its public key's SHA-256, so nobody can claim an id without its key. */
+    fun deviceIdOf(publicKey: String): String = hex(sha256(unb64(publicKey))).substring(0, 32)
+
+    private fun fixed32(n: BigInteger): ByteArray {
+        val bytes = n.toByteArray()
+        return when {
+            bytes.size == 32 -> bytes
+            bytes.size > 32 -> bytes.copyOfRange(bytes.size - 32, bytes.size)
+            else -> ByteArray(32 - bytes.size) + bytes
+        }
+    }
+
+    private fun rawPublicKey(key: ECPublicKey): String = b64(byteArrayOf(4) + fixed32(key.w.affineX) + fixed32(key.w.affineY))
+
+    private fun publicKeyOf(publicKey: String): PublicKey {
+        val raw = unb64(publicKey)
+        require(raw.size == 65 && raw[0] == 4.toByte()) { "Not an uncompressed P-256 point" }
+        val point = ECPoint(BigInteger(1, raw.copyOfRange(1, 33)), BigInteger(1, raw.copyOfRange(33, 65)))
+        return KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(point, curve))
+    }
+
+    // ---------- Pairing codes ----------
+
+    /** A pairing side's random value: 16 bytes, base64url. */
+    fun nonce(): String = b64(ByteArray(16).also(random::nextBytes))
+
+    /** Binds the asked side to its random value before it sees the asker's. */
+    fun commit(publicKey: String, value: String): String = b64(hash("landrop-commit", publicKey, value))
+
+    /** The 6 digits both people check: from both keys and both random values, asker first. */
+    fun digits(askerKey: String, askedKey: String, askerNonce: String, askedNonce: String): String {
+        val h = hash("landrop-digits", askerKey, askedKey, askerNonce, askedNonce)
+        val first = ((h[0].toLong() and 0xFF) shl 24) or ((h[1].toLong() and 0xFF) shl 16) or ((h[2].toLong() and 0xFF) shl 8) or (h[3].toLong() and 0xFF)
+        return (first % 1_000_000).toString().padStart(6, '0')
+    }
+
+    /** One round of proving a typed code: binds one bit of it to this side's random value (the HMAC key is the value's text). */
+    fun passkeyCommit(value: String, requestId: String, round: Int, committerKey: String, otherKey: String, bit: Int): String =
+        b64(hmac(value.toByteArray(), framed(listOf("landrop-passkey", requestId, round.toString(), committerKey, otherKey, bit.toString()))))
+
+    /** This device's word that it sent a message, which only it can check. */
+    fun vouch(key: ByteArray, id: String, createdAt: Long, text: String?, sha256: String?): String =
+        b64(hmac(key, framed(listOf(id, createdAt.toString(), text ?: "", sha256 ?: ""))))
+
+    // ---------- Signed requests ----------
+
+    private fun signedBytes(method: String, path: String, body: String, at: Long, nonce: String): ByteArray =
+        hash("landrop-request", method.uppercase(), path, hex(hash(body)), at.toString(), nonce)
+
+    fun sign(identity: Identity, method: String, path: String, body: String, at: Long, nonce: String): String {
+        val der = Signature.getInstance("SHA256withECDSA").run {
+            initSign(identity.privateKey)
+            update(signedBytes(method, path, body, at, nonce))
+            sign()
+        }
+        return b64(derToRaw(der))
+    }
+
+    fun verify(publicKey: String, method: String, path: String, body: String, at: Long, nonce: String, signature: String): Boolean = try {
+        Signature.getInstance("SHA256withECDSA").run {
+            initVerify(publicKeyOf(publicKey))
+            update(signedBytes(method, path, body, at, nonce))
+            verify(rawToDer(unb64(signature)))
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** The headers that prove a request comes from this device. */
+    fun signedHeaders(identity: Identity, method: String, path: String, body: String): Map<String, String> {
+        val at = System.currentTimeMillis()
+        val once = nonce()
+        return mapOf(
+            "authorization" to "Peer ${identity.id}",
+            "x-landrop-at" to at.toString(),
+            "x-landrop-nonce" to once,
+            "x-landrop-sig" to sign(identity, method, path, body, at, once),
+        )
+    }
+
+    // The laptops send signatures as r‖s (IEEE P1363); Java's are DER.
+    private fun derToRaw(der: ByteArray): ByteArray {
+        var i = 2
+        if (der[1].toInt() and 0x80 != 0) i += der[1].toInt() and 0x7F
+        fun next(): BigInteger {
+            check(der[i] == 0x02.toByte())
+            val len = der[i + 1].toInt()
+            val n = BigInteger(1, der.copyOfRange(i + 2, i + 2 + len))
+            i += 2 + len
+            return n
+        }
+        return fixed32(next()) + fixed32(next())
+    }
+
+    private fun rawToDer(raw: ByteArray): ByteArray {
+        require(raw.size == 64)
+        fun int(bytes: ByteArray): ByteArray {
+            val trimmed = BigInteger(1, bytes).toByteArray()
+            return byteArrayOf(0x02, trimmed.size.toByte()) + trimmed
+        }
+        val body = int(raw.copyOfRange(0, 32)) + int(raw.copyOfRange(32, 64))
+        return byteArrayOf(0x30, body.size.toByte()) + body
+    }
+
+    // ---------- Sealing: only the two paired devices can read what they send ----------
+
+    /** The AES-256 key two paired devices share: ECDH, then HKDF tied to both public keys. */
+    fun sharedKey(identity: Identity, theirPublicKey: String): ByteArray {
+        val secret = KeyAgreement.getInstance("ECDH").run {
+            init(identity.privateKey)
+            doPhase(publicKeyOf(theirPublicKey), true)
+            generateSecret()
+        }
+        val pair = listOf(identity.publicKey, theirPublicKey).sorted().joinToString(".")
+        return hkdf(secret, "landrop-pair-v1".toByteArray(), pair.toByteArray())
+    }
+
+    private const val TAG_BITS = 128
+
+    /** AES-256-GCM under a fresh 12-byte IV: IV, ciphertext and tag, base64url. Opening it under another label fails. */
+    fun seal(key: ByteArray, plain: ByteArray, label: String): String {
+        val iv = ByteArray(12).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, iv))
+            updateAAD(label.toByteArray())
+        }
+        return b64(iv + cipher.doFinal(plain))
+    }
+
+    /** Opens what `seal` made; throws if the key or label is wrong or any byte was changed. */
+    fun open(key: ByteArray, sealed: String, label: String): ByteArray {
+        val bytes = unb64(sealed)
+        require(bytes.size >= 12 + 16) { "Too short to be sealed" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, bytes, 0, 12))
+            updateAAD(label.toByteArray())
+        }
+        return cipher.doFinal(bytes, 12, bytes.size - 12)
+    }
+}

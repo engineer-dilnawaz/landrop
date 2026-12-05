@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Light or dark with the phone, which the LANDrop page follows too. -->
-    <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">
+    <!-- Opening: LANDrop's mark on its green circle, on the app's own panel colour, for as long as the app takes to start. -->
+    <style name="App.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/panel</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/accent_fill</item>
+        <item name="postSplashScreenTheme">@style/App</item>
+    </style>
+    <!-- Light or dark with the phone; the screens themselves are drawn by Compose. -->
+    <style name="App" parent="android:Theme.DeviceDefault.DayNight">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/panel</item>
     </style>
 </resources>

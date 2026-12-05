@@ -1,0 +1,121 @@
+package io.github.engineerdilnawaz.landrop.core
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.util.Log
+import java.net.Inet4Address
+import java.util.concurrent.Executors
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+
+/** Another LANDrop heard on the Wi-Fi, and where it answers now. */
+data class Seen(val id: String, val name: String, val url: String, val v: Int, val face: String?)
+
+/**
+ * Finding LANDrops by who they are rather than where they are, over Bonjour (`_landrop._tcp`), as the laptops do
+ * (apps/lan-server/src/discovery.ts): each announces its id, name and protocol version in TXT, and hears the others'.
+ */
+class Discovery(context: Context) {
+    private val nsd = context.getSystemService(NsdManager::class.java)
+    private val executor = Executors.newSingleThreadExecutor()
+    private val _heard = MutableStateFlow<Map<String, Seen>>(emptyMap())
+    /** The LANDrops here now, by id. */
+    val heard: StateFlow<Map<String, Seen>> = _heard
+    private var mine: String? = null
+    private var registered: NsdManager.RegistrationListener? = null
+    private var announced: List<Any?>? = null
+    /** Which id each Bonjour service name stands for, so a lost service can be dropped by id. */
+    private val ids = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val watching = java.util.concurrent.ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
+
+    /** Announcing again with something new replaces the last announcement. */
+    @Synchronized
+    fun announce(id: String, name: String, port: Int) {
+        val key = listOf(id, name, port)
+        if (key == announced) return
+        announced = key
+        mine = id
+        registered?.let { runCatching { nsd.unregisterService(it) } }
+        val info = NsdServiceInfo().apply {
+            // Unique on the Wi-Fi by its id; the person's name travels in TXT.
+            serviceName = "LANDrop ${id.take(12)}"
+            serviceType = TYPE
+            setPort(port)
+            setAttribute("id", id)
+            setAttribute("name", name)
+            setAttribute("v", PROTOCOL_VERSION.toString())
+            setAttribute("f", id)
+        }
+        registered = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(info: NsdServiceInfo) {}
+            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) = Log.w(TAG, "announce failed: $code").let {}
+            override fun onServiceUnregistered(info: NsdServiceInfo) {}
+            override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
+        }.also { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, it) }
+    }
+
+    private val browsing = object : NsdManager.DiscoveryListener {
+        override fun onStartDiscoveryFailed(type: String, code: Int) = Log.w(TAG, "browse failed: $code").let {}
+        override fun onStopDiscoveryFailed(type: String, code: Int) {}
+        override fun onDiscoveryStarted(type: String) {}
+        override fun onDiscoveryStopped(type: String) {}
+        override fun onServiceFound(info: NsdServiceInfo) = resolve(info)
+        override fun onServiceLost(info: NsdServiceInfo) = lost(info.serviceName)
+    }
+
+    fun start() = nsd.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, browsing)
+
+    /** Takes in a resolved service: its TXT says who it is, its address where. */
+    private fun heard(info: NsdServiceInfo) {
+        val txt = info.attributes.mapValues { (_, v) -> v?.decodeToString() }
+        val id = txt["id"] ?: return
+        if (id == mine) return
+        val address = (if (Build.VERSION.SDK_INT >= 34) info.hostAddresses else listOfNotNull(info.host)).firstOrNull { it is Inet4Address } ?: return
+        ids[info.serviceName] = id
+        hear(Seen(id, txt["name"] ?: info.serviceName, "http://${address.hostAddress}:${info.port}", txt["v"]?.toIntOrNull() ?: 0, txt["f"]))
+    }
+
+    /** Also how a device is learned of without Bonjour: a request from it, or one added by address. */
+    fun hear(seen: Seen) = _heard.update { it + (seen.id to seen) }
+
+    fun gone(id: String) = _heard.update { it - id }
+
+    private fun lost(serviceName: String) {
+        ids.remove(serviceName)?.let(::gone)
+        if (Build.VERSION.SDK_INT >= 34) watching.remove(serviceName)?.let { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+    }
+
+    private fun resolve(info: NsdServiceInfo) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Kept up to date as it changes address or name, until it's lost.
+            if (watching.containsKey(info.serviceName)) return
+            val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(code: Int) {}
+                override fun onServiceUpdated(updated: NsdServiceInfo) = heard(updated)
+                override fun onServiceLost() = lost(info.serviceName)
+                override fun onServiceInfoCallbackUnregistered() {}
+            }
+            watching[info.serviceName] = callback
+            nsd.registerServiceInfoCallback(info, executor, callback)
+        } else {
+            // Before Android 14 one resolve runs at a time.
+            executor.execute {
+                val done = java.util.concurrent.CountDownLatch(1)
+                @Suppress("DEPRECATION")
+                nsd.resolveService(info, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo, code: Int) = done.countDown()
+                    override fun onServiceResolved(info: NsdServiceInfo) = heard(info).also { done.countDown() }
+                })
+                done.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    companion object {
+        private const val TYPE = "_landrop._tcp"
+        private const val TAG = "LANDrop"
+    }
+}
