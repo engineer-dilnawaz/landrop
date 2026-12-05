@@ -344,8 +344,9 @@ private fun CopyButton(text: String) {
             .clickable(onClickLabel = "Copy message") { clipboard.setText(AnnotatedString(text)); copied = true },
         contentAlignment = Alignment.Center,
     ) {
+        // One size for both, so the tick lands exactly where the copy icon was (each is centred in it).
         Crossfade(copied, label = "copied") { done ->
-            Icon(if (done) Ico.Tick else Ico.Copy, if (done) "Copied" else "Copy", Modifier.size(if (done) 14.dp else 17.dp), tint = if (done) colors.accent else colors.muted)
+            Icon(if (done) Ico.Tick else Ico.Copy, if (done) "Copied" else "Copy", Modifier.size(17.dp), tint = if (done) colors.accent else colors.muted)
         }
     }
 }
