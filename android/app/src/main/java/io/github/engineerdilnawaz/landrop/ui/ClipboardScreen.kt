@@ -140,7 +140,7 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
                 Spacer(Modifier.height(8.dp))
                 for ((id, at) in who.reversed()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(names[id].orEmpty(), id, 36.dp)
+                        Avatar(names[id].orEmpty(), id, 36.dp, deviceId = id)
                         Spacer(Modifier.width(12.dp))
                         Text(names[id] ?: "A paired device", Modifier.weight(1f), fontSize = 15.sp, color = colors.foreground)
                         Text(shortTime(at), fontSize = 13.sp, color = colors.muted)

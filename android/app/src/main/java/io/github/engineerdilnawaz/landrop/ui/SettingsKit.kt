@@ -1,10 +1,10 @@
 package io.github.engineerdilnawaz.landrop.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,27 +35,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.engineerdilnawaz.landrop.R
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.engineerdilnawaz.landrop.core.Avatars
 import io.github.engineerdilnawaz.landrop.core.Node
 
 // Pieces only the Settings pages use.
 
 /** The twenty animals, in avatars.tsx's order, with their pictures. */
-val avatarChoices = listOf(
-    "panda" to R.drawable.avatar_panda, "fox" to R.drawable.avatar_fox, "cat" to R.drawable.avatar_cat, "deer" to R.drawable.avatar_deer,
-    "dog" to R.drawable.avatar_dog, "bear" to R.drawable.avatar_bear, "rabbit" to R.drawable.avatar_rabbit, "koala" to R.drawable.avatar_koala,
-    "tiger" to R.drawable.avatar_tiger, "lion" to R.drawable.avatar_lion, "pig" to R.drawable.avatar_pig, "frog" to R.drawable.avatar_frog,
-    "monkey" to R.drawable.avatar_monkey, "owl" to R.drawable.avatar_owl, "penguin" to R.drawable.avatar_penguin, "chick" to R.drawable.avatar_chick,
-    "hamster" to R.drawable.avatar_hamster, "elephant" to R.drawable.avatar_elephant, "wolf" to R.drawable.avatar_wolf, "raccoon" to R.drawable.avatar_raccoon,
-)
+val avatarChoices = Avatars.PRESETS
 
-/** This phone's own face: the animal picked in Profile, or the one its id picks. */
+/** This phone's own face: the person's photo, the animal picked in Profile, or the one its id picks. */
 @Composable
 fun SelfAvatar(node: Node, size: Dp, modifier: Modifier = Modifier) {
     val name = query(node, "") { node.selfName() }
     val chosen = query(node, null as String?) { node.store.setting("avatar") }
+    val own by node.avatars.self.collectAsStateWithLifecycle()
+    val photo = remember(own) { own?.asImageBitmap() }
     val res = avatarChoices.firstOrNull { it.first == chosen }?.second
-    if (res != null) Image(painterResource(res), name, modifier.size(size).clip(CircleShape))
+    if (photo != null) Image(photo, name, modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+    else if (res != null) Image(painterResource(res), name, modifier.size(size).clip(CircleShape))
     else Avatar(name, node.store.identity.id, size, modifier)
 }
 
