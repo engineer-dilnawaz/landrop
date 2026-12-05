@@ -37,7 +37,7 @@ export async function startHost({
   await adoptLegacyHistory(dataDir, current);
   const open = async (id: string) => {
     if (network) await adoptHistoryByAddress(dataDir, network);
-    const app = await buildApp({ ...options, dataDir: join(dataDir, "networks", id) });
+    const app = await buildApp({ ...options, dataDir: join(dataDir, "networks", id), networkId: id });
     await app.listen({ host: "0.0.0.0", port });
     return app;
   };

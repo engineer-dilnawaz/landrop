@@ -73,6 +73,11 @@ export interface AppOptions {
   liveGraceMs?: number;
   /** The LANDrop app's version, reported on routes.health so every device can show it. */
   appVersion?: string;
+  /**
+   * Which network this history belongs to (startHost's folder name for it), reported on routes.health so the
+   * Android app keeps a separate space for each Wi-Fi it meets.
+   */
+  networkId?: string;
   /** The built web app. Served at "/", so devices open one address for both the app and the API. */
   webDir?: string;
   /** Lists the other devices on the host's network, checking each for LANDrop on this port; tests substitute their own. */
@@ -149,6 +154,7 @@ export async function buildApp({
   isHost = isHostAddress,
   liveGraceMs = 10_000,
   appVersion,
+  networkId,
   webDir,
   scanNetwork = scanHostNetwork,
   neighboursReadable = hostNeighboursReadable,
@@ -315,7 +321,13 @@ export async function buildApp({
 
   // ---------- Control plane ----------
 
-  app.get(routes.health, async () => ({ ok: true, protocolVersion: PROTOCOL_VERSION, host: hostname(), ...(appVersion && { version: appVersion }) }));
+  app.get(routes.health, async () => ({
+    ok: true,
+    protocolVersion: PROTOCOL_VERSION,
+    host: hostname(),
+    ...(appVersion && { version: appVersion }),
+    ...(networkId && { network: networkId }),
+  }));
 
   // ---------- Joining another LANDrop ----------
 

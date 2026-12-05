@@ -1937,6 +1937,28 @@ describe("history per network", () => {
     }
   });
 
+  // The Android app keeps a separate space per Wi-Fi, which it can only tell apart by asking the computer.
+  it("says which network's history it's serving, so phones can keep each network apart", async () => {
+    let network: Network | undefined = home;
+    const port = await freePort();
+    const host = await startHost({ dataDir, port, readNetwork: async () => network, checkMs: 10 });
+    const health = async () => (await (await fetch(`http://127.0.0.1:${port}${routes.health}`)).json()) as { network?: string };
+    try {
+      expect((await health()).network).toBe(homeId);
+      network = office;
+      await until(() => host.networkId() === officeId);
+      // The server reopens on the same port with the office's history; ask until it answers again.
+      let seen: string | undefined;
+      for (let i = 0; i < 100 && seen !== officeId; i++) {
+        seen = (await health().catch(() => ({}) as { network?: string })).network;
+        if (seen !== officeId) await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(seen).toBe(officeId);
+    } finally {
+      await host.close();
+    }
+  });
+
   it("stays on the same history when the router's hardware address can't be read for a moment", async () => {
     let network: Network | undefined = home;
     const host = await startHost({ dataDir, port: await freePort(), readNetwork: async () => network, checkMs: 10 });

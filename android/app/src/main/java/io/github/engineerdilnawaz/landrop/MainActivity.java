@@ -93,9 +93,10 @@ public class MainActivity extends Activity {
             + "var ls = window.localStorage, proto = Storage.prototype, saved = {};"
             + "try { saved = JSON.parse(app.storage() || '{}'); } catch (e) {}"
             + "var keys = Object.keys(saved);"
-            + "if (keys.length) { ls.clear(); keys.forEach(function (k) { ls.setItem(k, saved[k]); }); }"
+            // Always replaced: a new Wi-Fi's space starts empty, even at an address another network used.
+            + "ls.clear(); keys.forEach(function (k) { ls.setItem(k, saved[k]); });"
             + "var timer;"
-            + "function save() { timer = undefined; var o = {}; for (var i = 0; i < ls.length; i++) { var k = ls.key(i); o[k] = ls.getItem(k); } app.setStorage(JSON.stringify(o)); }"
+            + "function save() { timer = undefined; var o = {}; for (var i = 0; i < ls.length; i++) { var k = ls.key(i); o[k] = ls.getItem(k); } app.setStorage(location.origin, JSON.stringify(o)); }"
             + "function soon() { if (!timer) timer = setTimeout(save, 500); }"
             + "function now() { if (timer) { clearTimeout(timer); save(); } }"
             + "['setItem', 'removeItem', 'clear'].forEach(function (name) { var original = proto[name];"
@@ -111,8 +112,8 @@ public class MainActivity extends Activity {
     private LinearLayout status;
     private TextView statusText;
     private Button retry;
-    /** The computer the page comes from, e.g. http://192.168.0.153:4545, once found. */
-    private String host;
+    /** The computer the page comes from, e.g. http://192.168.0.153:4545, once found. Read by the page's bridge. */
+    private volatile String host;
     private boolean finding;
     private ValueCallback<Uri[]> pickedFiles;
     private PermissionRequest microphoneRequest;
@@ -123,8 +124,8 @@ public class MainActivity extends Activity {
     /** Where a tapped notification goes, waiting for the page to be open. */
     private String pendingLink;
 
-    /** A LANDrop host that answered. */
-    record Found(String url, String name) {}
+    /** A LANDrop host that answered, and the network it's serving ("" from a LANDrop too old to say). */
+    record Found(String url, String name, String network) {}
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -175,8 +176,68 @@ public class MainActivity extends Activity {
         String name = prefs.getString("hostName", null);
         background.execute(() -> {
             Found found = probe(current, 1500);
-            if (found == null || (name != null && !name.equals(found.name()))) main.post(this::find);
+            if (found == null || (name != null && !name.equals(found.name())) || !inSpace(prefs, found.network())) main.post(this::find);
         });
+    }
+
+    // ---------- A space for each Wi-Fi ----------
+
+    /*
+     * Each Wi-Fi network gets its own space: the computer used there and the page's saved data (pins, drafts,
+     * settings), so nothing from one router's devices shows on another's. The space in use is kept under "host",
+     * "hostName" and "storage", where the page and the notification service read it; the others wait in "spaces",
+     * by the network id the computer reports. This phone stays the same device everywhere (see Bridge.deviceKey).
+     */
+
+    /** Whether `network` is the one this phone's space is for: true when either can't say. */
+    static boolean inSpace(SharedPreferences prefs, String network) {
+        String space = prefs.getString("space", null);
+        return network == null || network.isEmpty() || space == null || space.equals(network);
+    }
+
+    /** The computer last used on `network`, if this phone has been there. */
+    static String savedName(SharedPreferences prefs, String network) {
+        if (network == null || network.isEmpty()) return null;
+        if (network.equals(prefs.getString("space", null))) return prefs.getString("hostName", null);
+        try {
+            JSONObject saved = new JSONObject(prefs.getString("spaces", "{}")).optJSONObject(network);
+            return saved == null ? null : saved.optString("hostName", null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Moves to `network`'s space: puts the current one away and brings that one back, or starts it empty. The first
+     * time, the data from before there were spaces becomes this network's. A LANDrop too old to say its network
+     * leaves the space as it is.
+     */
+    static synchronized void switchSpace(SharedPreferences prefs, String network) {
+        if (network == null || network.isEmpty()) return;
+        String current = prefs.getString("space", null);
+        if (network.equals(current)) return;
+        SharedPreferences.Editor edit = prefs.edit().putString("space", network);
+        if (current != null) {
+            try {
+                JSONObject spaces = new JSONObject(prefs.getString("spaces", "{}"));
+                spaces.put(current, new JSONObject()
+                        .put("host", prefs.getString("host", ""))
+                        .put("hostName", prefs.getString("hostName", ""))
+                        .put("storage", prefs.getString("storage", "{}")));
+                JSONObject next = spaces.optJSONObject(network);
+                spaces.remove(network);
+                edit.putString("spaces", spaces.toString());
+                if (next != null) {
+                    edit.putString("host", next.optString("host")).putString("hostName", next.optString("hostName")).putString("storage", next.optString("storage", "{}"));
+                } else {
+                    edit.remove("host").remove("hostName").putString("storage", "{}");
+                }
+            } catch (Exception e) {
+                return;
+            }
+        }
+        // Synchronous: the page that loads next reads it straight away.
+        edit.commit();
     }
 
     // ---------- Finding the computer ----------
@@ -204,6 +265,13 @@ public class MainActivity extends Activity {
                     + "and that this phone is on the same Wi-Fi.", true);
             return;
         }
+        // The computer used last on the network each one serves: back on a Wi-Fi, its own computer opens.
+        for (Found found : all) {
+            if (found.name().equals(savedName(prefs, found.network()))) {
+                open(found);
+                return;
+            }
+        }
         for (Found found : all) {
             if (found.name().equals(lastName)) {
                 open(found);
@@ -224,6 +292,7 @@ public class MainActivity extends Activity {
     }
 
     private void open(Found found) {
+        switchSpace(prefs, found.network());
         prefs.edit().putString("host", found.url()).putString("hostName", found.name()).apply();
         host = found.url();
         status.setVisibility(View.GONE);
@@ -401,7 +470,7 @@ public class MainActivity extends Activity {
             if (c.getResponseCode() != 200) return null;
             JSONObject body = new JSONObject(read(c.getInputStream()));
             if (!body.optBoolean("ok") || !body.has("protocolVersion")) return null;
-            return new Found(url, body.optString("host", Uri.parse(url).getHost()));
+            return new Found(url, body.optString("host", Uri.parse(url).getHost()), body.optString("network", ""));
         } catch (Exception e) {
             return null;
         } finally {
@@ -522,9 +591,11 @@ public class MainActivity extends Activity {
             return prefs.getString("storage", "{}");
         }
 
+        /** Kept only from the page of the computer open now: one left behind while switching Wi-Fi can't write into the new space. */
         @JavascriptInterface
-        public void setStorage(String json) {
-            prefs.edit().putString("storage", json).apply();
+        public void setStorage(String origin, String json) {
+            String current = host;
+            if (current != null && current.equals(origin)) prefs.edit().putString("storage", json).apply();
         }
     }
 

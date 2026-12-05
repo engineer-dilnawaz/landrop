@@ -126,10 +126,12 @@ public class NotifyService extends Service {
             String name = prefs.getString("hostName", null);
             JSONObject identity = identity();
             JSONObject health = host == null ? null : health(host);
+            // Answering at that address on another Wi-Fi is another network's computer: not this space's.
+            if (health != null && !MainActivity.inSpace(prefs, health.optString("network", ""))) health = null;
             // The computer moved (router restarted): look for it on the Wi-Fi, as the app does.
             if (health == null && failures >= 2) {
                 for (MainActivity.Found found : MainActivity.scan()) {
-                    if (name == null || name.equals(found.name())) {
+                    if ((name == null || name.equals(found.name())) && MainActivity.inSpace(prefs, found.network())) {
                         host = found.url();
                         prefs.edit().putString("host", host).apply();
                         health = health(host);
