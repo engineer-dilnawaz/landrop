@@ -600,7 +600,12 @@ export async function buildApp({
     // One that quit without a goodbye (crashed, lost power) is forgotten once it doesn't answer as itself.
     const forWindow = authenticate(request).host;
     const alive = forWindow ? (await Promise.all([...heard.values()].map(async (d) => ((await answers(d)) ? d : undefined)))).filter((d) => !!d) : [];
-    if (forWindow) for (const d of [...heard.values()]) if (!alive.includes(d)) hear({ ...d, gone: true });
+    for (const d of forWindow ? [...heard.values()] : []) {
+      if (alive.includes(d)) continue;
+      hear({ ...d, gone: true });
+      // Bonjour still lists it (no goodbye came), so back as it was it would announce nothing new to hear.
+      paired?.discovery.forget(d.id);
+    }
     const announced: NetworkDevice[] = alive.map((d) => ({ address: new URL(d.url).hostname, kind: "computer" as const, landrop: { name: d.name, url: d.url, id: d.id, ...(d.a && { avatarAt: d.a }), ...(d.f && { face: d.f }) } }));
     const scanned = devices.filter((d) => !announced.some((a) => a.landrop!.url === d.landrop?.url || (d.landrop?.id && a.landrop!.id === d.landrop.id)));
     return {

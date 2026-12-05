@@ -52,4 +52,27 @@ describe("finding paired devices by announcement", () => {
     expect(heard.find((d) => d.id === id)).toMatchObject({ name: "Test LANDrop", v: 10 });
     expect(heard.find((d) => d.id === id)!.url).toMatch(/^http:\/\/[\d.]+:45999$/);
   });
+
+  // A laptop that crashed sends no goodbye, so Bonjour still lists it after this LANDrop found it gone. Back the
+  // same as before, it announced nothing new to Bonjour, and stayed Away here until this LANDrop restarted.
+  it("hears a laptop again when it comes back after it was forgotten for not answering", async () => {
+    const listener = bonjourDiscovery();
+    const before = bonjourDiscovery();
+    const heard: Seen[] = [];
+    listener.onSeen((d) => heard.push(d));
+    const id = "d".repeat(32);
+    const info = { id, name: "Crashed LANDrop", port: 45998, v: 10 };
+    before.announce(info);
+    const found = await until(() => heard.some((d) => d.id === id));
+    listener.forget(id);
+    const count = heard.length;
+    const after = bonjourDiscovery();
+    after.announce(info);
+    const again = await until(() => heard.slice(count).some((d) => d.id === id && !d.gone));
+    await listener.stop();
+    await before.stop();
+    await after.stop();
+    expect(found).toBe(true);
+    expect(again).toBe(true);
+  });
 });

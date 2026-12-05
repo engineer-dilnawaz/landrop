@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { pairChatId, routes, type HistoryLog, type Message, type ServerEvent } from "@landrop/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -628,15 +628,18 @@ describe("talking to a paired laptop", () => {
   });
 
   // The Devices list is live: a LANDrop that quit without a goodbye (crashed, lost power) drops off once it doesn't
-  // answer, and the window hears whenever the list may have changed so it can show it at once.
+  // answer, and the window hears whenever the list may have changed so it can show it at once. Bonjour is told to
+  // forget it too, or it stays Away here after it comes back, since its announcement then is the same as before.
   it("keeps the Devices list live, without LANDrops that have gone quiet", async () => {
     const bus = fakeDiscovery.bus();
     const me = await laptop(bus, "Sayyam's Mac");
     open.push(me);
+    const forget = vi.spyOn(me.discovery, "forget");
     me.discovery.seen({ id: "f".repeat(32), name: "Gone Mac", url: "http://127.0.0.1:9", v: 11 });
     await me.window.waitFor("network:changed");
     const list = async () => ((await (await me.window.api("GET", routes.network)).json()) as { devices: { landrop?: { id?: string } }[] }).devices;
     expect((await list()).some((d) => d.landrop?.id === "f".repeat(32))).toBe(false);
+    expect(forget).toHaveBeenCalledWith("f".repeat(32));
     me.window.events.length = 0;
     const john = await laptop(bus, "John's MacBook");
     open.push(john);

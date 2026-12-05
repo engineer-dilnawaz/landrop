@@ -33,6 +33,8 @@ export interface Discovery {
   announce(info: Announcement): void;
   /** Called for each other LANDrop heard, now and whenever it's heard again; returns a way to stop listening. */
   onSeen(listener: (device: Seen) => void): () => void;
+  /** Drops one that stopped answering without a goodbye, so it's heard as new when it announces again. */
+  forget(id: string): void;
   stop(): Promise<void>;
 }
 
@@ -52,13 +54,17 @@ export function bonjourDiscovery(): Discovery {
     const seen: Seen = { id: txt.id, name: txt.name ?? service.name, url: `http://${address}:${service.port}`, v: Number(txt.v) || 0, ...(Number(txt.a) > 0 && { a: Number(txt.a) }), ...(txt.f && { f: txt.f }) };
     for (const listener of listeners) listener(seen);
   };
-  const browser = bonjour.find({ type: SERVICE_TYPE }, heard);
-  browser.on("txt-update", heard);
-  browser.on("down", (service: Service) => {
-    const txt = (service.txt ?? {}) as Record<string, string>;
-    if (!txt.id || txt.id === mine) return;
-    for (const listener of listeners) listener({ id: txt.id, name: txt.name ?? service.name, url: "", v: Number(txt.v) || 0, gone: true });
-  });
+  const browse = () => {
+    const found = bonjour.find({ type: SERVICE_TYPE }, heard);
+    found.on("txt-update", heard);
+    found.on("down", (service: Service) => {
+      const txt = (service.txt ?? {}) as Record<string, string>;
+      if (!txt.id || txt.id === mine) return;
+      for (const listener of listeners) listener({ id: txt.id, name: txt.name ?? service.name, url: "", v: Number(txt.v) || 0, gone: true });
+    });
+    return found;
+  };
+  let browser = browse();
   return {
     announce({ id, name, port, v, a, f }) {
       // The same announcement again changes nothing; publishing anew would send a goodbye first.
@@ -76,6 +82,13 @@ export function bonjourDiscovery(): Discovery {
       listeners.add(listener);
       for (const service of browser.services) heard(service);
       return () => listeners.delete(listener);
+    },
+    forget(id) {
+      // Bonjour keeps a service until its goodbye, and reports it again only if its announcement changed: one back
+      // just as it was says nothing new. A fresh look starts from nothing and asks again, so it's heard once back.
+      if (!browser.services.some((s) => (s.txt as Record<string, string> | undefined)?.id === id)) return;
+      browser.stop();
+      browser = browse();
     },
     async stop() {
       listeners.clear();
@@ -105,6 +118,8 @@ export function fakeDiscovery(bus: Bus): Discovery & { seen(device: Seen): void 
       return () => listeners.delete(listener);
     },
     seen: (device) => me.hear(device),
+    // Nothing to forget: the bus keeps no list, so a device back is always heard.
+    forget() {},
     async stop() {
       listeners.clear();
       bus.delete(me);
