@@ -87,7 +87,7 @@ fun ForwardSheet(count: Int, chats: List<PairedDevice>, onDismiss: () -> Unit, o
                 Modifier.fillMaxWidth().clickable { onDismiss(); onPick(d) }.padding(horizontal = 24.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Avatar(d.name, d.face ?: d.id, 40.dp)
+                Avatar(d.name, d.face ?: d.id, 40.dp, deviceId = d.id)
                 Spacer(Modifier.width(14.dp))
                 Text(d.name, fontSize = 15.sp, color = colors.foreground)
             }
@@ -151,7 +151,7 @@ fun MessageInfoSheet(m: Message, device: PairedDevice?, theyRead: Long, onDismis
     SectionLabel(label, Modifier.padding(start = 24.dp, top = 8.dp))
     if (hint != null) Text(hint, Modifier.padding(horizontal = 24.dp, vertical = 2.dp), fontSize = 12.sp, color = colors.muted)
     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(device.name, device.face ?: device.id, 40.dp)
+        Avatar(device.name, device.face ?: device.id, 40.dp, deviceId = device.id)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(device.name, fontSize = 15.sp, color = colors.foreground)

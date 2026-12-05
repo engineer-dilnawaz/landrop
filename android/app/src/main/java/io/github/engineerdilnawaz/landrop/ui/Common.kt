@@ -19,6 +19,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import io.github.engineerdilnawaz.landrop.LanDropApp
 import io.github.engineerdilnawaz.landrop.R
 import io.github.engineerdilnawaz.landrop.core.Node
 import java.text.DateFormat
@@ -49,10 +55,23 @@ internal fun faceIndex(seed: String): Int {
     return (hash % faces.size).toInt()
 }
 
-/** A device's face: the animal its id picks, the same one laptops draw for it. */
+/**
+ * A device's face: its photo when it has one (kept from when it was last heard, given its `deviceId`), otherwise
+ * the animal its seed picks, the same one laptops draw for it.
+ */
 @Composable
-fun Avatar(name: String, seed: String, size: Dp = 48.dp, modifier: Modifier = Modifier) {
-    Image(painterResource(faces[faceIndex(seed)]), name, modifier.size(size).clip(CircleShape))
+fun Avatar(name: String, seed: String, size: Dp = 48.dp, modifier: Modifier = Modifier, deviceId: String? = null) {
+    val photo = deviceId?.let { photoOf(it) }
+    if (photo != null) Image(photo, name, modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+    else Image(painterResource(faces[faceIndex(seed)]), name, modifier.size(size).clip(CircleShape))
+}
+
+/** A device's photo, as Node keeps them; null while it has none. */
+@Composable
+private fun photoOf(deviceId: String): ImageBitmap? {
+    val photos by (LocalContext.current.applicationContext as LanDropApp).node.avatars.photos.collectAsStateWithLifecycle()
+    val photo = photos[deviceId]
+    return remember(photo) { photo?.asImageBitmap() }
 }
 
 /** Today: the time. This week: the day. Older: the date. */

@@ -77,9 +77,9 @@ fun ago(at: Long): String {
 
 /** A device's face with a green dot when it's on this Wi-Fi now. */
 @Composable
-fun OnlineAvatar(name: String, seed: String, online: Boolean, size: Dp = 49.dp) {
+fun OnlineAvatar(name: String, seed: String, deviceId: String, online: Boolean, size: Dp = 49.dp) {
     Box {
-        Avatar(name, seed, size)
+        Avatar(name, seed, size, deviceId = deviceId)
         if (online) {
             Box(
                 Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape).background(colors.panel).padding(3.dp)

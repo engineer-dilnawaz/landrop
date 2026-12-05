@@ -203,5 +203,5 @@ private fun Body(text: String, color: Color = colors.muted) =
 private fun Pulsing(name: String, seed: String) {
     val t = rememberInfiniteTransition(label = "pulse")
     val scale by t.animateFloat(0.94f, 1.06f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "scale")
-    Box(Modifier.padding(vertical = 16.dp).scale(scale)) { Avatar(name, seed, 80.dp) }
+    Box(Modifier.padding(vertical = 16.dp).scale(scale)) { Avatar(name, seed, 80.dp, deviceId = seed) }
 }

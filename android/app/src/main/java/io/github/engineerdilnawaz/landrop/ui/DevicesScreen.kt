@@ -100,7 +100,7 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
                 if (open) items(onLanDrop, key = { "p" + it.id }) { d ->
                     val here = heard.containsKey(d.id)
                     DeviceRow(
-                        d.name, d.face ?: d.id, here,
+                        d.name, d.face ?: d.id, d.id, here,
                         if (d.unpaired) "Unpaired" else lastSeen(here, d.lastSeen),
                         onClick = { go.chat(pairChatId(d.id)) },
                         action = if (d.unpaired && here) ({ ChipAction("Pair again") { pair(d.id) } }) else null,
@@ -112,7 +112,7 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
             error?.let { item { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = colors.danger, fontSize = 13.5.sp) } }
             if (nearby.isEmpty()) item { Looking() }
             items(nearby, key = { "n" + it.id }) { seen ->
-                DeviceRow(seen.name, seen.face ?: seen.id, true, "On this Wi-Fi", action = { ChipAction("Pair") { pair(seen.id) } })
+                DeviceRow(seen.name, seen.face ?: seen.id, seen.id, true, "On this Wi-Fi", action = { ChipAction("Pair") { pair(seen.id) } })
             }
         }
     }
@@ -121,13 +121,13 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
 }
 
 @Composable
-private fun DeviceRow(name: String, seed: String, online: Boolean, status: String, onClick: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null) {
+private fun DeviceRow(name: String, seed: String, deviceId: String, online: Boolean, status: String, onClick: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(Squircle(20.dp)).let { if (onClick != null) it.clickable(onClick = onClick) else it }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OnlineAvatar(name, seed, online)
+        OnlineAvatar(name, seed, deviceId, online)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)

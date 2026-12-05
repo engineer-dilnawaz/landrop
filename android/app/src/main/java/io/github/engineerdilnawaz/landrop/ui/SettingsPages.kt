@@ -2,6 +2,9 @@ package io.github.engineerdilnawaz.landrop.ui
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.engineerdilnawaz.landrop.BuildConfig
 import io.github.engineerdilnawaz.landrop.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.engineerdilnawaz.landrop.core.Node
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,12 +99,19 @@ private fun ColumnScope.ProfilePage(node: Node) {
     val name = query(node, null as String?) { node.selfName() }
     val chosen = query(node, null as String?) { node.store.setting("avatar") }
     var all by remember { mutableStateOf(false) }
+    val own by node.avatars.self.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    // The system's photo picker: it hands over just the one picture, so no storage permission is asked for.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { if (!node.usePhoto(uri)) toaster.show("That picture couldn't be opened") }
+    }
+    val pickPhoto = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)) {
         SelfAvatar(node, 112.dp)
         Box(
             Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp).size(44.dp).clip(CircleShape).background(colors.panel).padding(3.dp)
-                .clip(CircleShape).background(colors.accentFill).clickable { toaster.show("Your own photo is coming soon") },
+                .clip(CircleShape).background(colors.accentFill).clickable { pickPhoto() },
             contentAlignment = Alignment.Center,
         ) { Icon(Ico.Camera, "Change picture", Modifier.size(20.dp), tint = Color.White) }
     }
@@ -117,20 +129,32 @@ private fun ColumnScope.ProfilePage(node: Node) {
         if (chosen == null || first.any { it.first == chosen }) first else first.dropLast(1) + avatarChoices.first { it.first == chosen }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        for ((id, res) in quick) AvatarChoice(res, id, id == chosen, 48) { node.save { store.setSetting("avatar", id) } }
+        for ((id, res) in quick) AvatarChoice(res, id, id == chosen, 48) { node.pickAvatar(id) }
     }
 
     Card(Modifier.padding(top = 12.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { toaster.show("Your own photo is coming soon") }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable { pickPhoto() }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(squircle(12.dp)).background(colors.panel), contentAlignment = Alignment.Center) {
                 Icon(Ico.Gallery, null, Modifier.size(22.dp), tint = colors.foreground)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("Use your own photo", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
+                Text(if (own != null) "Change your photo" else "Use your own photo", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
                 Text("JPEG or PNG. It's cropped to a square.", fontSize = 13.sp, color = colors.muted)
             }
             Icon(Ico.ArrowRight, null, tint = colors.muted)
+        }
+        if (own != null) {
+            Row(Modifier.fillMaxWidth().clickable { node.removePhoto() }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).clip(squircle(12.dp)).background(colors.panel), contentAlignment = Alignment.Center) {
+                    Icon(Ico.Trash, null, Modifier.size(22.dp), tint = colors.danger)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Remove photo", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.danger)
+                    Text("Back to the face this phone started with.", fontSize = 13.sp, color = colors.muted)
+                }
+            }
         }
     }
 
@@ -168,7 +192,7 @@ private fun ColumnScope.ProfilePage(node: Node) {
                     Row(Modifier.fillMaxWidth()) {
                         for ((id, res) in row) {
                             Column(
-                                Modifier.weight(1f).clip(squircle(16.dp)).clickable { node.save { store.setSetting("avatar", id) }; all = false }.padding(vertical = 10.dp),
+                                Modifier.weight(1f).clip(squircle(16.dp)).clickable { node.pickAvatar(id); all = false }.padding(vertical = 10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 AvatarChoice(res, id, id == chosen, 64, null)

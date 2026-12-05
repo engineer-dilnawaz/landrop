@@ -83,7 +83,7 @@ fun NotificationsScreen(node: Node, incoming: List<PairView>, go: Go) {
         val close = { answering = null }
         Sheet(onDismiss = close, title = "${view.name} wants to pair", subtitle = if (view.mode == "type") "You'll type the code it shows." else "You'll both check that a code matches.") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(view.name, view.deviceId, 56.dp)
+                Avatar(view.name, view.deviceId, 56.dp, deviceId = view.deviceId)
                 Spacer(Modifier.width(14.dp))
                 Text("Once paired, only this phone and ${view.name} can read your chat.", fontSize = 14.sp, color = colors.muted)
             }
@@ -107,7 +107,7 @@ private fun AlertRow(view: PairView, at: Long, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            Avatar(view.name, view.deviceId, 49.dp)
+            Avatar(view.name, view.deviceId, 49.dp, deviceId = view.deviceId)
             Box(
                 Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp).size(24.dp).clip(CircleShape).background(colors.panel).padding(2.dp)
                     .clip(CircleShape).background(colors.accentFill),

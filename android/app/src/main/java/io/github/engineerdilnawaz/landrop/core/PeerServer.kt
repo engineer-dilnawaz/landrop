@@ -11,11 +11,14 @@ import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
@@ -29,6 +32,7 @@ class PeerServer(
     private val pairing: Pairing,
     private val paired: Paired,
     private val health: () -> Health,
+    private val photo: () -> Photo?,
 ) {
     private var server: EmbeddedServer<*, *>? = null
 
@@ -72,8 +76,13 @@ class PeerServer(
 
     private fun io.ktor.server.routing.Route.routes() {
         get(Routes.HEALTH) { call.respondText(wire.encodeToString(Health.serializer(), health()), ContentType.Application.Json) }
-        // No photo yet: the laptops draw this phone's default face.
-        get(Routes.PEER_AVATAR) { call.respond(HttpStatusCode.NotFound) }
+        // This phone's photo, the face others show next to its name. None: they draw its default face.
+        get(Routes.PEER_AVATAR) {
+            val own = withContext(Dispatchers.IO) { photo() } ?: return@get call.respond(HttpStatusCode.NotFound)
+            call.response.header("x-content-type-options", "nosniff")
+            call.response.header("cache-control", "no-store")
+            call.respondBytes(own.bytes, ContentType.parse(own.type))
+        }
         post(Routes.PAIR_INCOMING) {
             val body = call.text()
             try {

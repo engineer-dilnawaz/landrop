@@ -1,5 +1,7 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import io.github.engineerdilnawaz.landrop.core.removeCopied
 import io.github.engineerdilnawaz.landrop.core.copied
 import io.github.engineerdilnawaz.landrop.core.Copied
@@ -83,7 +85,7 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = BarSpace),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(if (grid) 10.dp else 2.dp),
+            verticalArrangement = Arrangement.spacedBy(if (grid) 10.dp else 0.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column {
@@ -98,7 +100,8 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
                     if (q.isNotEmpty()) EmptyState(Ico.Search, "Nothing found", "Nothing you copied matches “$search”.")
                     else EmptyState(Ico.Copy, "Nothing copied yet", "Copy text in any app, then open LANDrop: it's kept here, on this phone only. Share any of it with one tap.")
                 }
-                items(items, key = { it.id }) { c ->
+                itemsIndexed(items, key = { _, c -> c.id }) { i, c ->
+                    if (!grid && i > 0) ListDivider()
                     CopiedEntry(
                         c, grid, shared = c.text in sharedTexts,
                         onCopy = { clipboard.setText(AnnotatedString(c.text)); toaster.show("Copied") },
@@ -114,7 +117,8 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
                     else EmptyState(Ico.Clipboard, "Nothing shared yet", "Share something from Copied, or wait for a paired device to share; it shows up here.")
                 }
             }
-            items(shown, key = { it.deviceId + it.id }) { c ->
+            itemsIndexed(shown, key = { _, c -> c.deviceId + c.id }) { i, c ->
+                if (!grid && i > 0) ListDivider()
                 ClipEntry(
                     c, grid, if (mine(c)) "You" else names[c.deviceId] ?: "A paired device", mine(c),
                     onCopy = { copy(c) }, onWho = { whoCopied = c },
@@ -165,14 +169,19 @@ private fun ToggleIcon(icon: ImageVector, label: String, on: Boolean, onClick: (
 }
 
 /** The card that sends what this phone copied to paired devices. */
+/** A hairline between list rows. */
+@Composable
+private fun ListDivider() = Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(colors.divider))
+
 /** Something this phone copied: tap to copy it again, share it with paired devices, or remove it. */
 @Composable
 private fun CopiedEntry(c: Copied, grid: Boolean, shared: Boolean, onCopy: () -> Unit, onShare: () -> Unit, onRemove: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clip(if (grid) Squircle(22.dp) else Squircle(18.dp)).background(if (grid) colors.field else colors.panel)
+        Modifier.fillMaxWidth().then(if (grid) Modifier.aspectRatio(1f) else Modifier).clip(if (grid) Squircle(22.dp) else Squircle(18.dp)).background(if (grid) colors.field else colors.panel)
             .clickable(onClick = onCopy).padding(horizontal = if (grid) 14.dp else 8.dp, vertical = 12.dp),
     ) {
-        Text(c.text, fontSize = 15.sp, color = colors.foreground, maxLines = if (grid) 5 else 3, overflow = TextOverflow.Ellipsis)
+        // In the grid every tile is square: the words take what room is left, the buttons sit at the foot.
+        Text(c.text, if (grid) Modifier.weight(1f) else Modifier, fontSize = 15.sp, color = colors.foreground, maxLines = if (grid) 5 else 3, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(ago(c.at), fontSize = 12.sp, color = colors.muted, maxLines = 1, modifier = Modifier.weight(1f))
@@ -193,10 +202,11 @@ private fun CopiedEntry(c: Copied, grid: Boolean, shared: Boolean, onCopy: () ->
 private fun ClipEntry(c: Clip, grid: Boolean, who: String, mine: Boolean, onCopy: () -> Unit, onWho: () -> Unit, onStop: () -> Unit) {
     val shape = if (grid) Squircle(22.dp) else Squircle(18.dp)
     Column(
-        Modifier.fillMaxWidth().clip(shape).background(if (grid) colors.field else colors.panel).clickable(onClick = onCopy)
+        Modifier.fillMaxWidth().then(if (grid) Modifier.aspectRatio(1f) else Modifier).clip(shape).background(if (grid) colors.field else colors.panel).clickable(onClick = onCopy)
             .padding(horizontal = if (grid) 14.dp else 8.dp, vertical = 12.dp),
     ) {
-        Text(c.text, fontSize = 15.sp, color = colors.foreground, maxLines = if (grid) 5 else 3, overflow = TextOverflow.Ellipsis)
+        // In the grid every tile is square: the words take what room is left, the buttons sit at the foot.
+        Text(c.text, if (grid) Modifier.weight(1f) else Modifier, fontSize = 15.sp, color = colors.foreground, maxLines = if (grid) 5 else 3, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("$who · ${ago(c.at)}", fontSize = 12.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

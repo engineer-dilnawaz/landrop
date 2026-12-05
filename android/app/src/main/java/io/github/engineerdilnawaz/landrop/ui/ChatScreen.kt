@@ -216,7 +216,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                     onClose = { searching = false; search = "" },
                 )
                 else -> ChatBar(
-                    name = name, seed = device?.face ?: deviceId,
+                    name = name, seed = device?.face ?: deviceId, deviceId = deviceId,
                     status = when {
                         chatId in typing -> "typing…"
                         unpaired -> "Unpaired"
@@ -346,14 +346,14 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
 
 /** The header: back, who it is and whether they're here, search and the menu. */
 @Composable
-private fun ChatBar(name: String, seed: String, status: String, typing: Boolean, onBack: () -> Unit, onTitle: () -> Unit, onSearch: () -> Unit, onMore: () -> Unit) {
+private fun ChatBar(name: String, seed: String, deviceId: String, status: String, typing: Boolean, onBack: () -> Unit, onTitle: () -> Unit, onSearch: () -> Unit, onMore: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) { Icon(Ico.Back, "Back", tint = colors.foreground) }
         Row(Modifier.weight(1f).clip(Squircle(14.dp)).clickable(onClick = onTitle).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(name, seed, 40.dp)
+            Avatar(name, seed, 40.dp, deviceId = deviceId)
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)

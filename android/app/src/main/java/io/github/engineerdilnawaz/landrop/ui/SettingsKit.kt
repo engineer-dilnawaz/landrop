@@ -1,5 +1,10 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,14 +69,20 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier) = Text(
 /** Two or three choices side by side: the picked one lifts onto the panel colour. */
 @Composable
 fun Segmented(options: List<Pair<String, String>>, selected: String, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
-    Row(modifier.fillMaxWidth().clip(squircle(16.dp)).background(colors.field).padding(4.dp)) {
-        for ((id, label) in options) {
-            val on = id == selected
-            val fill by animateColorAsState(if (on) colors.panel else colors.field, label = "segment")
-            Box(
-                Modifier.weight(1f).height(38.dp).clip(squircle(12.dp)).background(fill).clickable { onSelect(id) },
-                contentAlignment = Alignment.Center,
-            ) { Text(label, fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) colors.foreground else colors.muted) }
+    val index = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    // The panel-coloured pill slides under the picked option.
+    val at by animateFloatAsState(index.toFloat(), spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), label = "segment")
+    BoxWithConstraints(modifier.fillMaxWidth().clip(squircle(16.dp)).background(colors.field).padding(4.dp)) {
+        val each = maxWidth / options.size
+        Box(Modifier.offset(x = each * at).width(each).height(38.dp).clip(squircle(12.dp)).background(colors.panel))
+        Row {
+            for ((id, label) in options) {
+                val on = id == selected
+                val ink by animateColorAsState(if (on) colors.foreground else colors.muted, label = "segment ink")
+                Box(Modifier.weight(1f).height(38.dp).clip(squircle(12.dp)).clickable { onSelect(id) }, contentAlignment = Alignment.Center) {
+                    Text(label, fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = ink)
+                }
+            }
         }
     }
 }

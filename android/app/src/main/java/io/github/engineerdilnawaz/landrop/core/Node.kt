@@ -23,6 +23,7 @@ class Node(private val context: Context, private val notify: Notifier) {
     val scope = CoroutineScope(SupervisorJob() + loop)
     val store = Store(context)
     val discovery = Discovery(context)
+    val avatars = Avatars(context)
     private val _port = MutableStateFlow(0)
     val port: StateFlow<Int> = _port
 
@@ -52,15 +53,18 @@ class Node(private val context: Context, private val notify: Notifier) {
         },
         onUnreachable = {},
     )
-    private val server = PeerServer(loop, pairing, paired) {
-        Health(ok = true, protocolVersion = PROTOCOL_VERSION, host = selfName(), id = store.identity.id)
-    }
+    private val server = PeerServer(
+        loop, pairing, paired,
+        health = { Health(ok = true, protocolVersion = PROTOCOL_VERSION, host = selfName(), id = store.identity.id) },
+        photo = { avatars.served(store.setting("avatar")) },
+    )
 
     private var started = false
 
     fun start() {
         if (started) return
         started = true
+        scope.launch(Dispatchers.IO) { avatars.load() }
         scope.launch {
             _port.value = server.start()
             announce()
@@ -74,6 +78,10 @@ class Node(private val context: Context, private val notify: Notifier) {
             discovery.heard.collect { now ->
                 for ((id, seen) in now) {
                     if (before[id] == seen) continue
+                    // Its photo, fetched once per version it announces. Heard over Bonjour (whose TXT always
+                    // carries a face seed) without one: it went back to its default face.
+                    if (seen.photo != null) scope.launch { avatars.fetch(id, seen.url, seen.photo) }
+                    else if (seen.face != null) avatars.forget(id)
                     val device = store.byId(id) ?: continue
                     store.seen(id, seen.url, seen.face)
                     store.rename(id, seen.name)
@@ -85,7 +93,38 @@ class Node(private val context: Context, private val notify: Notifier) {
     }
 
     fun announce() {
-        if (_port.value > 0) discovery.announce(store.identity.id, selfName(), _port.value)
+        if (_port.value > 0) discovery.announce(store.identity.id, selfName(), _port.value, photoVersion())
+    }
+
+    /** When this phone's photo last changed, announced so others fetch it again; null while it has the default face. */
+    private fun photoVersion(): Long? =
+        if (avatars.hasOwn() || store.setting("avatar") != null) store.setting("avatar_at")?.toLongOrNull() ?: 1 else null
+
+    /** One of the animals becomes this phone's face, in place of any photo. */
+    fun pickAvatar(id: String) = scope.launch {
+        avatars.removeOwn()
+        store.setSetting("avatar", id)
+        store.setSetting("avatar_at", System.currentTimeMillis().toString())
+        announce()
+    }
+
+    /** The person's own photo becomes this phone's face. False when the image couldn't be read. */
+    suspend fun usePhoto(uri: android.net.Uri): Boolean {
+        if (!avatars.setOwn(uri)) return false
+        withContext(loop) {
+            store.clearSetting("avatar")
+            store.setSetting("avatar_at", System.currentTimeMillis().toString())
+            announce()
+        }
+        return true
+    }
+
+    /** Back to the face this phone's id picks. */
+    fun removePhoto() = scope.launch {
+        avatars.removeOwn()
+        store.clearSetting("avatar")
+        store.clearSetting("avatar_at")
+        announce()
     }
 
     fun rename(name: String) = scope.launch {

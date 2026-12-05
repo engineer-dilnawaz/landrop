@@ -177,7 +177,7 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OnlineAvatar(row.device.name, row.device.face ?: row.device.id, here)
+        OnlineAvatar(row.device.name, row.device.face ?: row.device.id, row.device.id, here)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -231,7 +231,7 @@ fun IncomingCard(node: Node, view: PairView) {
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(Squircle(24.dp)).background(colors.chipOn).padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(view.name, view.deviceId, 44.dp)
+            Avatar(view.name, view.deviceId, 44.dp, deviceId = view.deviceId)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("${view.name} wants to pair", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)

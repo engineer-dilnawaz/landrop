@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
-/** Another LANDrop heard on the Wi-Fi, and where it answers now. */
-data class Seen(val id: String, val name: String, val url: String, val v: Int, val face: String?)
+/** Another LANDrop heard on the Wi-Fi, and where it answers now; `photo` is the version of its photo, when it has one. */
+data class Seen(val id: String, val name: String, val url: String, val v: Int, val face: String?, val photo: Long? = null)
 
 /**
  * Finding LANDrops by who they are rather than where they are, over Bonjour (`_landrop._tcp`), as the laptops do
@@ -33,8 +33,8 @@ class Discovery(context: Context) {
 
     /** Announcing again with something new replaces the last announcement. */
     @Synchronized
-    fun announce(id: String, name: String, port: Int) {
-        val key = listOf(id, name, port)
+    fun announce(id: String, name: String, port: Int, photo: Long?) {
+        val key = listOf(id, name, port, photo)
         if (key == announced) return
         announced = key
         mine = id
@@ -48,6 +48,8 @@ class Discovery(context: Context) {
             setAttribute("name", name)
             setAttribute("v", PROTOCOL_VERSION.toString())
             setAttribute("f", id)
+            // When it changes, the others fetch the photo again.
+            photo?.let { setAttribute("a", it.toString()) }
         }
         registered = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {}
@@ -75,7 +77,7 @@ class Discovery(context: Context) {
         if (id == mine) return
         val address = (if (Build.VERSION.SDK_INT >= 34) info.hostAddresses else listOfNotNull(info.host)).firstOrNull { it is Inet4Address } ?: return
         ids[info.serviceName] = id
-        hear(Seen(id, txt["name"] ?: info.serviceName, "http://${address.hostAddress}:${info.port}", txt["v"]?.toIntOrNull() ?: 0, txt["f"]))
+        hear(Seen(id, txt["name"] ?: info.serviceName, "http://${address.hostAddress}:${info.port}", txt["v"]?.toIntOrNull() ?: 0, txt["f"], txt["a"]?.toLongOrNull()?.takeIf { it > 0 }))
     }
 
     /** Also how a device is learned of without Bonjour: a request from it, or one added by address. */
