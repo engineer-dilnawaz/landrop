@@ -11,6 +11,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import io.github.engineerdilnawaz.landrop.ui.App
 import io.github.engineerdilnawaz.landrop.ui.LanDropTheme
+import io.github.engineerdilnawaz.landrop.ui.Look
+import io.github.engineerdilnawaz.landrop.ui.look
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** The one screen: the splash with LANDrop's mark, then the app. */
 class MainActivity : ComponentActivity() {
@@ -26,7 +33,12 @@ class MainActivity : ComponentActivity() {
         LanDropService.start(this)
         askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         val app = application as LanDropApp
-        setContent { LanDropTheme { App(app, route) } }
+        setContent {
+            // The look is read off the main thread, again whenever a setting changes.
+            val version by app.node.store.changes.collectAsState()
+            val look by produceState(Look(), version) { value = withContext(Dispatchers.IO) { app.node.store.look() } }
+            LanDropTheme(look) { App(app, route) }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -71,7 +71,8 @@ import java.util.Date
 /** One paired chat: the messages both ways, with ticks for what the other side has and has read. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(app: LanDropApp, chatId: String, back: () -> Unit) {
+fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
+    val back = { go.back(); Unit }
     val node = app.node
     val deviceId = chatId.removePrefix("pair:")
     val device = query(node, null, chatId) { node.store.byId(deviceId) }

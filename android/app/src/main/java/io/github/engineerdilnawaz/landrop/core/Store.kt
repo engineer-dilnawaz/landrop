@@ -86,6 +86,10 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
         }
     }
 
+    /** A setting from the Settings tab: theme, accent, wallpaper and the like. */
+    fun setting(key: String): String? = get("setting.$key")
+    fun setSetting(key: String, value: String) = put("setting.$key", value).also { changed() }
+
     fun name(): String? = get("name")
     fun setName(name: String) = put("name", name).also { changed() }
 
@@ -178,6 +182,16 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
         changed()
     }
 
+    /** Removes this chat's messages from this phone only; the other side keeps its copy. */
+    fun clearChat(chatId: String) {
+        writableDatabase.delete("messages", "chat_id = ?", arrayOf(chatId))
+        changed()
+    }
+
+    /** A setting holding a list, such as pinned chats or pinned messages. */
+    fun list(key: String): List<String> = setting(key)?.split('\n')?.filter { it.isNotEmpty() }.orEmpty()
+    fun setList(key: String, values: List<String>) = setSetting(key, values.joinToString("\n"))
+
     // ---------- Reads ----------
 
     fun markRead(chatId: String, deviceId: String, upTo: Long) {
@@ -237,6 +251,11 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
         val values = ContentValues().apply { put("id", clip.id); put("text", clip.text); put("at", clip.at); put("device_id", clip.deviceId) }
         return (writableDatabase.insertWithOnConflict("clips", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L).also { if (it) changed() }
     }
+
+    /** Every shared clip, newest first. */
+    fun clips(): List<Clip> =
+        readableDatabase.rawQuery("SELECT id, text, at, device_id FROM clips ORDER BY at DESC", null)
+            .use { c -> buildList { while (c.moveToNext()) add(Clip(c.getString(0), c.getString(1), c.getLong(2), c.getString(3))) } }
 
     fun removeClip(id: String, deviceId: String) {
         if (writableDatabase.delete("clips", "id = ? AND device_id = ?", arrayOf(id, deviceId)) > 0) changed()

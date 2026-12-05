@@ -54,7 +54,9 @@ private data class ChatRow(val device: PairedDevice, val last: Message?, val unr
 /** Every paired device's chat, newest first; requests to pair wait at the top. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatsScreen(node: Node, incoming: List<PairView>, openChat: (String) -> Unit, findDevices: () -> Unit, modifier: Modifier) {
+fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier) {
+    val openChat = go::chat
+    val findDevices = { go.tab(Tab.Devices) }
     val rows = query(node, null as List<ChatRow>?) {
         val last = node.store.lastMessages()
         node.store.paired().map { d ->

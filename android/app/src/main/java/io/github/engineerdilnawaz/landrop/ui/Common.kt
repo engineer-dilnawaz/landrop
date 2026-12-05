@@ -1,6 +1,7 @@
 package io.github.engineerdilnawaz.landrop.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -18,6 +19,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.engineerdilnawaz.landrop.R
 import io.github.engineerdilnawaz.landrop.core.Node
 import java.text.DateFormat
 import java.util.Calendar
@@ -32,19 +34,25 @@ fun <T> query(node: Node, initial: T, vararg keys: Any?, read: () -> T): T {
     return produceState(initial, version, *keys) { value = withContext(Dispatchers.IO) { read() } }.value
 }
 
-/** Shades for initials, each with white text at 4.5:1 or more. */
-private val shades = listOf(0xFF04855D, 0xFF1D4ED8, 0xFF7C3AED, 0xFFBE185D, 0xFFB45309, 0xFF0E7490, 0xFFB91C1C, 0xFF4B5563).map(::Color)
+/** The avatars, in apps/web/app/avatars.tsx's order: a seed picks the same one there and here. */
+private val faces = listOf(
+    R.drawable.avatar_panda, R.drawable.avatar_fox, R.drawable.avatar_cat, R.drawable.avatar_deer, R.drawable.avatar_dog,
+    R.drawable.avatar_bear, R.drawable.avatar_rabbit, R.drawable.avatar_koala, R.drawable.avatar_tiger, R.drawable.avatar_lion,
+    R.drawable.avatar_pig, R.drawable.avatar_frog, R.drawable.avatar_monkey, R.drawable.avatar_owl, R.drawable.avatar_penguin,
+    R.drawable.avatar_chick, R.drawable.avatar_hamster, R.drawable.avatar_elephant, R.drawable.avatar_wolf, R.drawable.avatar_raccoon,
+)
 
-/** A device's circle: its initials on a shade picked from its id, so it looks the same everywhere in the app. */
+/** defaultAvatar() from avatars.tsx: a 31-based hash of the seed's UTF-16 units, kept to 32 bits. */
+internal fun faceIndex(seed: String): Int {
+    var hash = 0L
+    for (c in seed) hash = (hash * 31 + c.code) and 0xFFFFFFFFL
+    return (hash % faces.size).toInt()
+}
+
+/** A device's face: the animal its id picks, the same one laptops draw for it. */
 @Composable
 fun Avatar(name: String, seed: String, size: Dp = 48.dp, modifier: Modifier = Modifier) {
-    val initials = name.split(Regex("[\\s·'’-]+")).filter { it.isNotEmpty() && it[0].isLetterOrDigit() }.take(2).joinToString("") { it.take(1).uppercase() }
-    Box(
-        modifier.size(size).clip(CircleShape).background(shades[Math.floorMod(seed.hashCode(), shades.size)]),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(initials.ifEmpty { "?" }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.38f).sp)
-    }
+    Image(painterResource(faces[faceIndex(seed)]), name, modifier.size(size).clip(CircleShape))
 }
 
 /** Today: the time. This week: the day. Older: the date. */

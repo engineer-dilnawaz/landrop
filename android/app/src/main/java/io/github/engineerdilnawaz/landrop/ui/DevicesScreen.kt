@@ -74,7 +74,8 @@ import kotlinx.coroutines.withContext
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DevicesScreen(node: Node, incoming: List<PairView>, openChat: (String) -> Unit, modifier: Modifier) {
+fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier) {
+    val openChat = go::chat
     val heard by node.discovery.heard.collectAsStateWithLifecycle()
     val paired = query(node, emptyList()) { node.store.paired() }
     val pairedIds = paired.map { it.id }.toSet()
