@@ -40,7 +40,7 @@ export interface ChatSummary {
   typing?: string;
   /** For a private chat: a paired laptop's LANDrop, or a phone or browser on this one. */
   device?: "computer" | "phone";
-  /** For a paired laptop: "Here", "Away" or "Unpaired", shown beside its name. */
+  /** For a paired laptop: "Here" or "Away", shown beside its name. */
   status?: string;
 }
 

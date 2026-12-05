@@ -1361,7 +1361,8 @@ export default function LanDrop() {
   // Paired laptops have chats of their own (pair:<id>), apart from the Wi-Fi's devices.
   const otherDevices = selfId ? Object.values(state.devices).filter((d) => d.id !== selfId && !d.paired) : [];
   const pairedDevices = Object.values(state.devices).filter((d) => d.paired);
-  const pairedStatus = (d: KnownDevice) => (d.unpaired ? "Unpaired" : d.here ? "Here" : "Away");
+  // An unpaired chat says so in the chat itself, not in the list.
+  const pairedStatus = (d: KnownDevice) => (d.unpaired ? undefined : d.here ? "Here" : "Away");
   const selfMachine = selfId ? state.devices[selfId]?.machine : undefined;
   const people = selfId
     ? contacts(otherDevices, state.devices[selfId]?.machine).map((members) => {
