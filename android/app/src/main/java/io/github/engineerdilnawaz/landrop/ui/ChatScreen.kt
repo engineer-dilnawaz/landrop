@@ -1,5 +1,8 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.animation.animateContentSize
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -117,6 +120,23 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val opened = remember { System.currentTimeMillis() }
 
     var draft by remember { mutableStateOf("") }
+    // Tells the other side while this phone types, with the draft too when Live typing is on. "typing…" alone goes
+    // at most every few seconds; a live draft goes on every change, so it appears letter by letter there.
+    val live = query(node, false) { node.store.switch("live_typing", false) }
+    var told by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
+    LaunchedEffect(draft, live) {
+        val typing = draft.isNotBlank()
+        if (!typing) {
+            if (told?.second == true) { node.paired.sendTyping(chatId, false, null); told = System.currentTimeMillis() to false }
+            return@LaunchedEffect
+        }
+        told?.takeIf { it.second && !live }?.let { delay((it.first + TYPING_EVERY_MS - System.currentTimeMillis()).coerceAtLeast(0)) }
+        node.paired.sendTyping(chatId, true, if (live) draft else null)
+        told = System.currentTimeMillis() to true
+    }
+    // Leaving the chat stops typing there.
+    val stillTyping by rememberUpdatedState(told?.second == true)
+    DisposableEffect(chatId) { onDispose { if (stillTyping) node.paired.sendTyping(chatId, false, null) } }
     var replyTo by remember { mutableStateOf<Message?>(null) }
     var picked by remember { mutableStateOf(emptySet<String>()) }
     var searching by remember { mutableStateOf(false) }
@@ -245,7 +265,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                 }
             }
 
-            AnimatedVisibility(chatId in typing, enter = fadeIn(), exit = fadeOut()) { TypingBubble() }
+            AnimatedVisibility(chatId in typing, enter = fadeIn(), exit = fadeOut()) { TypingBubble(typing[chatId]?.draft) }
 
             if (unpaired) UnpairedFooter(name) { go.back(); go.tab(Tab.Devices) }
             else Composer(
@@ -409,9 +429,21 @@ private fun PinnedBanner(m: Message, onOpen: () -> Unit, onUnpin: () -> Unit) {
     }
 }
 
-/** The other side is typing: three dots that rise and fall in turn. */
+/** The other side is typing: their live draft as it grows, or three dots that rise and fall in turn. */
+/** "typing…" alone is refreshed this often, as on the laptops. */
+private const val TYPING_EVERY_MS = 3_000L
+
 @Composable
-private fun TypingBubble() {
+private fun TypingBubble(draft: String?) {
+    if (!draft.isNullOrBlank()) {
+        Text(
+            draft,
+            Modifier.padding(start = 10.dp, end = 48.dp, bottom = 6.dp).clip(Squircle(6.dp, 20.dp, 20.dp, 20.dp)).background(colors.bubbleIn)
+                .animateContentSize().padding(horizontal = 12.dp, vertical = 8.dp),
+            style = chatText, color = colors.muted,
+        )
+        return
+    }
     val t = rememberInfiniteTransition(label = "typing")
     val phase by t.animateFloat(0f, 3f, infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart), label = "dots")
     Row(Modifier.padding(start = 10.dp, bottom = 6.dp).clip(Squircle(6.dp, 20.dp, 20.dp, 20.dp)).background(colors.bubbleIn).padding(horizontal = 16.dp, vertical = 14.dp)) {

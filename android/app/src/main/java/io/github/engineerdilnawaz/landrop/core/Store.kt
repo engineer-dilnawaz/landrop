@@ -89,6 +89,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
     /** A setting from the Settings tab: theme, accent, wallpaper and the like. */
     fun setting(key: String): String? = get("setting.$key")
     fun setSetting(key: String, value: String) = put("setting.$key", value).also { changed() }
+    /** An on/off setting ("on" or "off"), or `default` if it was never set. */
+    fun switch(key: String, default: Boolean): Boolean = setting(key)?.let { it == "on" } ?: default
 
     fun name(): String? = get("name")
     fun setName(name: String) = put("name", name).also { changed() }

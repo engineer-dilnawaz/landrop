@@ -3,6 +3,7 @@ package io.github.engineerdilnawaz.landrop.core
 import io.github.engineerdilnawaz.landrop.crypto.PairCrypto
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,9 +34,20 @@ class Paired(
     private fun sealedBody(device: PairedDevice, event: PeerEvent) =
         wire.encodeToString(Sealed(PairCrypto.seal(keyFor(device), wire.encodeToString<PeerEvent>(event).encodeToByteArray(), "landrop-event:${self.id}")))
 
-    private val _typing = MutableStateFlow<Set<String>>(emptySet())
-    /** The paired chats whose other person is typing now. */
-    val typing: StateFlow<Set<String>> = _typing
+    /** Someone typing: their live draft if both sides have Live typing on. */
+    data class Typist(val draft: String? = null)
+
+    private val _typing = MutableStateFlow<Map<String, Typist>>(emptyMap())
+    /** The paired chats whose other person is typing now, by chat id. */
+    val typing: StateFlow<Map<String, Typist>> = _typing
+    private val typingEnds = mutableMapOf<String, Job>()
+
+    /** Typing news counts for a few seconds, so a device that went quiet (or slept) never stays "typing…". */
+    private fun heardTyping(chatId: String, typist: Typist?) {
+        typingEnds.remove(chatId)?.cancel()
+        _typing.update { if (typist == null) it - chatId else it + (chatId to typist) }
+        if (typist != null) typingEnds[chatId] = scope.launch { delay(TYPING_SHOWS_MS); _typing.update { it - chatId } }
+    }
 
     // ---------- Sending ----------
 
@@ -106,6 +118,20 @@ class Paired(
         )
     }
 
+    /**
+     * Tells the other side this phone is typing (or stopped), with the draft when Live typing is on. It goes at once,
+     * never queued: late news of typing is wrong news.
+     */
+    fun sendTyping(chatId: String, typing: Boolean, draft: String?) = scope.launch {
+        val device = device(chatId)
+        val url = device.url ?: return@launch
+        if (device.unpaired) return@launch
+        val body = sealedBody(device, PeerEvent.Typing(typing, draft?.takeLast(MAX_LIVE_DRAFT)))
+        try {
+            Net.postSigned(url, Routes.PEER_EVENTS, body, signed("POST", Routes.PEER_EVENTS, body) + (TO_HEADER to device.id), TYPING_TIMEOUT_MS)
+        } catch (_: Exception) {}
+    }
+
     /** This person read the chat up to its newest message: the other side's ticks turn. */
     fun read(chatId: String) = scope.launch {
         val device = device(chatId)
@@ -166,13 +192,14 @@ class Paired(
                 val replyTo = m.replyTo?.let { if (it.senderId == self.id) it.copy(senderId = "self") else it }
                 val message = Message(m.id, chatId, device.id, device.name, m.createdAt, m.text, replyTo, delivered = true)
                 if (store.addMessage(message, m.vouch)) {
-                    _typing.update { it - chatId }
+                    heardTyping(chatId, null)
                     onMessage(message, device)
                 }
             }
             is PeerEvent.Delete -> store.message(event.messageId)?.takeIf { it.chatId == chatId && it.senderId == device.id }?.let { store.deleteMessage(it.id) }
             is PeerEvent.Read -> store.markRead(chatId, device.id, event.upTo)
-            is PeerEvent.Typing -> _typing.update { if (event.typing) it + chatId else it - chatId }
+            // Their draft shows only if this phone has Live typing on too.
+            is PeerEvent.Typing -> heardTyping(chatId, if (event.typing) Typist(event.draft?.takeIf { store.switch("live_typing", false) }) else null)
             is PeerEvent.ClipShare -> store.addClip(Clip(event.clip.id, event.clip.text, event.clip.at, device.id))
             is PeerEvent.ClipUnshare -> store.removeClip(event.id, device.id)
             is PeerEvent.ClipCopied -> {}
@@ -185,5 +212,9 @@ class Paired(
         private const val MAX_CLOCK_SKEW_MS = 2 * 60 * 1000L
         private const val RETRY_MS = 15_000L
         private const val SEND_TIMEOUT_MS = 10_000L
+        private const val TYPING_TIMEOUT_MS = 3_000L
+        /** How long "typing…" shows after the last word of it, as on the laptops. */
+        private const val TYPING_SHOWS_MS = 6_000L
+        const val MAX_LIVE_DRAFT = 300
     }
 }

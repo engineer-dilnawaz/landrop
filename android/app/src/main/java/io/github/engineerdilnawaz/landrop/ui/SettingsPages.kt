@@ -79,7 +79,7 @@ fun SettingsPage(node: Node, page: String, go: Go) {
 /** A setting saved as "on"/"off", with its default. */
 @Composable
 fun switchSetting(node: Node, key: String, default: Boolean): Boolean =
-    query(node, default, key) { node.store.setting(key)?.let { it == "on" } ?: default }
+    query(node, default, key) { node.store.switch(key, default) }
 
 fun Node.setSwitch(key: String, on: Boolean) = store.setSetting(key, if (on) "on" else "off")
 
