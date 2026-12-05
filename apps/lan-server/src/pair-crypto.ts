@@ -65,6 +65,20 @@ export const nonce = (): string => randomBytes(16).toString("base64url");
 /** Binds the asked side to its random value before it sees the asker's. */
 export const commit = (publicKey: string, value: string): string => hash("landrop-commit", publicKey, value).toString("base64url");
 
+/** The key this laptop vouches for its own messages with: only it can work it out, from its private key. */
+export const ownMessageKey = (identity: Identity): Buffer =>
+  Buffer.from(hkdfSync("sha256", identity.privateKey.export({ format: "der", type: "pkcs8" }), Buffer.alloc(0), "landrop-own-message", 32));
+
+/**
+ * This laptop's word that it sent a message, kept by the other laptop and given back with a history: a message
+ * given back as this laptop's is only kept if the word checks, so the giver can't put words in its mouth.
+ */
+export function vouch(key: Buffer, m: { id: string; createdAt: number; text?: string; sha256?: string }): string {
+  const h = createHmac("sha256", key);
+  for (const part of [m.id, String(m.createdAt), m.text ?? "", m.sha256 ?? ""]) h.update(`${part.length}:${part}`);
+  return h.digest("base64url");
+}
+
 /**
  * One round of proving the typed code, Bluetooth's "passkey entry": binds one bit of the code to this side's random
  * value for this round, so a side that doesn't know the bit can only guess it, and each round halves its chance.

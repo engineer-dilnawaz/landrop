@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { fakeDiscovery } from "../src/discovery.js";
 import { startHost } from "../src/host.js";
 import type { Network } from "../src/network.js";
-import { seal, sharedKey, signedHeaders } from "../src/pair-crypto.js";
+import { buildApp } from "../src/app.js";
+import { open as unseal, ownMessageKey, seal, sharedKey, signedHeaders, vouch } from "../src/pair-crypto.js";
 import { connect, laptop, pairDirectly, type Laptop } from "./peers.js";
 
 const open: Laptop[] = [];
@@ -32,6 +33,15 @@ const until = async (check: () => boolean, ms = 4000) => {
   const end = Date.now() + ms;
   while (!check() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
   expect(check()).toBe(true);
+};
+/** News sent as `from` would send it: sealed for `to` and signed with `from`'s key. */
+const forge = (from: Laptop, to: Laptop, event: unknown) => {
+  const body = JSON.stringify({ sealed: seal(sharedKey(from.contacts.identity(), to.contacts.identity().publicKey), JSON.stringify(event), `landrop-event:${from.id}`) });
+  return fetch(to.base + routes.peerEvents, {
+    method: "POST",
+    headers: { ...signedHeaders(from.contacts.identity(), "POST", routes.peerEvents, body), "content-type": "application/landrop-peer+json", "x-landrop-to": to.id },
+    body,
+  });
 };
 const texts = (l: Laptop, other: Laptop) => l.contacts.messages(pairChatId(other.id)).map((m) => m.text);
 
@@ -97,13 +107,77 @@ describe("talking to a paired laptop", () => {
     expect(texts(john, me)).toEqual([]);
   });
 
+  // A deleted message must stay deleted, however late or often the news of it arrives again.
+  it("never brings back a message deleted for both, even if it's heard again", async () => {
+    const { me, john } = await laptops();
+    const gone = await say(john, me, "oops");
+    await until(() => texts(me, john).length === 1);
+    expect((await john.window.api("DELETE", routes.message(gone.id))).status).toBe(204);
+    await until(() => texts(me, john).length === 0);
+    const again = { type: "message", message: { id: gone.id, chatId: pairChatId(me.id), createdAt: gone.createdAt, text: "oops" } };
+    expect((await forge(john, me, again)).status).toBe(204);
+    expect(texts(me, john)).toEqual([]);
+  });
+
+  // Another paired laptop can end up at John's old address; what it can't read must wait for John, not be dropped.
+  it("keeps a message for John when another paired laptop answers at his old address", async () => {
+    const { bus, me, john } = await laptops();
+    const ana = await laptop(bus, "Ana's PC");
+    open.push(ana);
+    pairDirectly(me, ana);
+    me.contacts.seen(john.id, ana.base);
+    await say(me, john, "for John only");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(me.contacts.next(john.id)?.event).toMatchObject({ type: "message", message: { text: "for John only" } });
+  });
+
+  // While the Wi-Fi changes, the old and new halves of this laptop can both be sending; each message must go once.
+  it("sends each message once when two halves of this laptop send at the same time", async () => {
+    const { me, john } = await laptops();
+    const other = await buildApp({
+      dataDir: join(me.dataDir, "networks", "work"),
+      networkId: "work",
+      isHost: () => true,
+      paired: { contacts: me.contacts, discovery: fakeDiscovery(fakeDiscovery.bus()) },
+      scanNetwork: async () => [],
+    });
+    await other.listen({ host: "127.0.0.1", port: 0 });
+    const otherWindow = await connect(`http://127.0.0.1:${(other.server.address() as { port: number }).port}`, "Sayyam's Mac");
+    const sent: string[] = [];
+    const realFetch = globalThis.fetch;
+    const key = sharedKey(john.contacts.identity(), me.contacts.identity().publicKey);
+    globalThis.fetch = (input, init) => {
+      if (String(input) === john.base + routes.peerEvents && typeof init?.body === "string") {
+        const event = JSON.parse(unseal(key, (JSON.parse(init.body) as { sealed: string }).sealed, `landrop-event:${me.id}`).toString()) as { type: string; message?: { id: string } };
+        if (event.type === "message") sent.push(event.message!.id);
+      }
+      return realFetch(input, init);
+    };
+    try {
+      me.contacts.seen(john.id, "http://127.0.0.1:9");
+      for (const text of ["1", "2", "3", "4", "5"]) await say(me, john, text);
+      me.contacts.seen(john.id, john.base);
+      await Promise.all([
+        say(me, john, "6"),
+        otherWindow.api("POST", routes.messages, { chatId: pairChatId(john.id), text: "7" }),
+      ]);
+      await until(() => texts(john, me).length === 7);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(new Set(sent).size).toBe(sent.length);
+    } finally {
+      globalThis.fetch = realFetch;
+      otherWindow.close();
+      await other.close();
+    }
+  });
+
   // Anyone on the Wi-Fi can reach these routes; only the paired laptop's own key may say anything there.
   it("refuses news from an unpaired device, a forged signature or a replayed request", async () => {
     const { me, john } = await laptops();
     const event = JSON.stringify({ type: "message", message: { id: crypto.randomUUID(), chatId: pairChatId(me.id), createdAt: Date.now(), text: "hey" } });
     const body = JSON.stringify({ sealed: seal(sharedKey(john.contacts.identity(), me.contacts.identity().publicKey), event, `landrop-event:${john.id}`) });
     const post = (headers: Record<string, string>) =>
-      fetch(me.base + routes.peerEvents, { method: "POST", headers: { ...headers, "content-type": "application/landrop-peer+json" }, body });
+      fetch(me.base + routes.peerEvents, { method: "POST", headers: { ...headers, "content-type": "application/landrop-peer+json", "x-landrop-to": me.id }, body });
     const stranger = await laptop(fakeDiscovery.bus(), "Stranger");
     open.push(stranger);
     expect((await post(signedHeaders(stranger.contacts.identity(), "POST", routes.peerEvents, body))).status).toBe(401);
@@ -152,7 +226,7 @@ describe("talking to a paired laptop", () => {
     const post = (body: string) =>
       fetch(me.base + routes.peerEvents, {
         method: "POST",
-        headers: { ...signedHeaders(john.contacts.identity(), "POST", routes.peerEvents, body), "content-type": "application/landrop-peer+json" },
+        headers: { ...signedHeaders(john.contacts.identity(), "POST", routes.peerEvents, body), "content-type": "application/landrop-peer+json", "x-landrop-to": me.id },
         body,
       });
     expect((await post(event)).status).toBe(400);
@@ -440,6 +514,34 @@ describe("talking to a paired laptop", () => {
       expect(texts(me, john)).toEqual([]);
     });
 
+    // A history can't be too big to send: letters outside English take more bytes than characters.
+    it("restores a long history written in any alphabet", async () => {
+      const { me, john } = await laptops();
+      const long = "€".repeat(40_000);
+      for (let i = 0; i < 14; i++) await say(john, me, `${i} ${long}`);
+      await until(() => texts(me, john).length === 14);
+      me.contacts.clearChat(pairChatId(john.id));
+      await ask(me, john);
+      await until(() => texts(me, john).length === 14, 8000);
+    }, 20_000);
+
+    // The laptop giving a history could otherwise put words in my mouth: my own messages must be ones I really sent.
+    it("doesn't take messages from a history as mine unless I sent them", async () => {
+      const { me, john } = await laptops();
+      await say(me, john, "real one");
+      await until(() => texts(john, me).length === 1);
+      me.contacts.clearChat(pairChatId(john.id));
+      expect((await me.window.api("POST", routes.historyAsk(john.id), { wantFiles: false })).status).toBe(204);
+      const { requestId } = me.contacts.historyAsked(john.id)!;
+      const fake = { id: crypto.randomUUID(), senderId: me.id, createdAt: Date.now(), text: "I owe John $500" };
+      expect((await forge(john, me, { type: "history:batch", requestId, messages: [fake], done: false })).status).toBe(204);
+      expect(texts(me, john)).toEqual([]);
+      const asked = await john.window.waitFor("history:asked", (e) => e.deviceId === me.id);
+      expect((await john.window.api("POST", routes.historyAnswer(me.id), { requestId: asked.requestId, allowed: true })).status).toBe(204);
+      await until(() => texts(me, john).includes("real one"));
+      expect(texts(me, john)).toEqual(["real one"]);
+    });
+
     it("sends only that one chat, never another chat or a deleted message", async () => {
       const { bus, me, john } = await laptops();
       const ana = await laptop(bus, "Ana's PC");
@@ -461,8 +563,12 @@ describe("talking to a paired laptop", () => {
     it("finishes after both laptops restart with the history still on its way", async () => {
       const { bus, me, john } = await laptops();
       const chat = pairChatId(me.id);
+      const myKey = ownMessageKey(me.contacts.identity());
       for (let i = 0; i < 450; i++) {
-        john.contacts.addMessage({ id: crypto.randomUUID(), chatId: chat, senderId: i % 2 ? me.id : "self", senderName: "", createdAt: 1_000 + i, text: `old ${i}` }, "home");
+        const m = { id: crypto.randomUUID(), createdAt: 1_000 + i, text: `old ${i}` };
+        john.contacts.addMessage({ ...m, chatId: chat, senderId: i % 2 ? me.id : "self", senderName: "" }, "home");
+        // What I sent came with my word that I sent it, as it does when I send for real.
+        if (i % 2) john.contacts.keepVouch(m.id, vouch(myKey, m));
       }
       expect((await me.window.api("POST", routes.historyAsk(john.id), { wantFiles: false })).status).toBe(204);
       const asked = await john.window.waitFor("history:asked", (e) => e.deviceId === me.id);

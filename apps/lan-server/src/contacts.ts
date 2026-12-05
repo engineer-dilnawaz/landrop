@@ -42,6 +42,8 @@ function setUpContacts(db: DatabaseSync): void {
       id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, network TEXT NOT NULL, created_at INTEGER NOT NULL, json TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS messages_by_chat ON messages (chat_id, network, created_at);
+    CREATE TABLE IF NOT EXISTS deleted (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS vouches (id TEXT PRIMARY KEY, vouch TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, event TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, at INTEGER NOT NULL);
@@ -144,13 +146,23 @@ export class ContactsStore {
     return row && (JSON.parse(row.json) as Message);
   }
 
-  /** Keeps a message under the Wi-Fi it reached this laptop on. False when it's already here. */
+  /** Keeps a message under the Wi-Fi it reached this laptop on. False when it's already here, or was deleted for both. */
   addMessage(message: Message, network: string): boolean {
+    if (this.db.prepare("SELECT 1 FROM deleted WHERE id = ?").get(message.id)) return false;
     return (
       this.db
         .prepare("INSERT INTO messages (id, chat_id, network, created_at, json) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING")
         .run(message.id, message.chatId, network, message.createdAt, JSON.stringify(message)).changes > 0
     );
+  }
+
+  /** Keeps the other laptop's word that it sent a message, to give back with a history. */
+  keepVouch(id: string, vouch: string): void {
+    this.db.prepare("INSERT INTO vouches (id, vouch) VALUES (?, ?) ON CONFLICT (id) DO NOTHING").run(id, vouch);
+  }
+
+  vouchOf(id: string): string | undefined {
+    return (this.db.prepare("SELECT vouch FROM vouches WHERE id = ?").get(id) as { vouch: string } | undefined)?.vouch;
   }
 
   updateMessage(message: Message): void {
@@ -160,6 +172,8 @@ export class ContactsStore {
   deleteMessage(id: string): Message | undefined {
     const message = this.message(id);
     this.db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+    // Remembered, so news of it arriving late, twice, or in a history can't bring it back.
+    this.db.prepare("INSERT INTO deleted (id) VALUES (?) ON CONFLICT (id) DO NOTHING").run(id);
     return message;
   }
 

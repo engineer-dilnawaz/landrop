@@ -512,6 +512,8 @@ const PeerMessageSchema = z.object({
       replyTo: z
         .object({ id: z.string().uuid(), senderId: z.string().max(64).optional(), senderName: z.string().max(200), preview: z.string().max(200) })
         .optional(),
+      /** The sender's word that it sent this, which only it can check: kept, and given back with a history. */
+      vouch: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
     });
 
 /** A message of a restored history: either side may have sent it, so it says who, by long-term device id. */
@@ -519,6 +521,8 @@ const HistoryMessageSchema = PeerMessageSchema.omit({ chatId: true }).extend({
   senderId: DeviceIdSchema,
   /** The Wi-Fi it was on in the giver's copy, kept so "Separate per Wi-Fi" still sorts it. */
   network: z.string().max(200).optional(),
+  /** The checksum of a file left out because only messages were asked for: part of what the vouch covers. */
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type HistoryMessage = z.infer<typeof HistoryMessageSchema>;
 

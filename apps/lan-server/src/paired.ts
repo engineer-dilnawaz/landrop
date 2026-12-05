@@ -8,7 +8,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { pairChatId, PeerEventSchema, routes, SealedPeerEventSchema, type Attachment, type ChatRead, type HistoryMessage, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
 import { HttpError } from "./chat.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
-import { open, openStream, seal, sealedSize, sealStream, sharedKey, signedHeaders, verify } from "./pair-crypto.js";
+import { open, openStream, ownMessageKey, seal, sealedSize, sealStream, sharedKey, signedHeaders, verify, vouch } from "./pair-crypto.js";
 
 /** Requests between paired laptops carry their exact bytes, so the signature can be checked over them. */
 export const PEER_CONTENT_TYPE = "application/landrop-peer+json";
@@ -16,6 +16,10 @@ export const PEER_CONTENT_TYPE = "application/landrop-peer+json";
 const MAX_CLOCK_SKEW_MS = 2 * 60 * 1000;
 /** How often news waiting for a paired device is tried again, and how long one try may take. */
 const RETRY_MS = 15_000;
+/** The paired devices being sent to now, per contacts store, so only one app sends to each at a time. */
+const sendingTo = new WeakMap<ContactsStore, Set<string>>();
+/** Which laptop news is for, so one now at the old address of another refuses it rather than losing it. */
+const TO_HEADER = "x-landrop-to";
 const SEND_TIMEOUT_MS = 10_000;
 /** Typing that can't reach the other laptop in this long is dropped: stale news of typing is wrong news. */
 const TYPING_TIMEOUT_MS = 3_000;
@@ -53,6 +57,7 @@ export interface PairedContext {
 export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   const { contacts } = ctx;
   const self = contacts.identity();
+  const ownKey = ownMessageKey(self);
   const filePath = (id: string) => join(contacts.filesDir, id);
   /** Checksums of uploads received from the window, until it confirms them. */
   const uploaded = new Map<string, string>();
@@ -147,13 +152,19 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
 
   // ---------- Sending ----------
 
-  const flushing = new Set<string>();
+  // Shared by every app on these contacts: while the Wi-Fi changes, the old app may still be sending as the new one starts.
+  let flushing = sendingTo.get(contacts);
+  if (!flushing) sendingTo.set(contacts, (flushing = new Set()));
+  const sending = flushing;
+  let closed = false;
   /** Sends a paired device what's waiting for it, in order, until it's all heard or it can't be reached. */
   async function flush(id: string): Promise<void> {
-    if (flushing.has(id)) return;
-    flushing.add(id);
+    if (sending.has(id)) return;
+    sending.add(id);
     try {
       for (;;) {
+        // A closed app stops between messages; the new one carries on from the outbox.
+        if (closed) return;
         const device = contacts.byId(id);
         const next = contacts.next(id);
         // Once unpaired, only the news of it still goes.
@@ -162,11 +173,12 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         const body = sealedBody(device, next.event);
         const res = await fetch(device.url + routes.peerEvents, {
           method: "POST",
-          headers: { ...signedHeaders(self, "POST", routes.peerEvents, body), "content-type": PEER_CONTENT_TYPE },
+          headers: { ...signedHeaders(self, "POST", routes.peerEvents, body), "content-type": PEER_CONTENT_TYPE, [TO_HEADER]: device.id },
           body,
           signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
         });
         // Refused for what it says (not who sent it): dropping it lets the rest through rather than blocking forever.
+        // Another laptop at that address answers 421 instead, so it waits for the right one.
         if (res.ok || res.status === 400) contacts.done(next.seq);
         else return ctx.onUnreachable(id);
         // The last part of a history reached the laptop that asked for it.
@@ -179,7 +191,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       app.log.debug(err, "a paired device couldn't be reached");
       ctx.onUnreachable(id);
     } finally {
-      flushing.delete(id);
+      sending.delete(id);
     }
   }
   const tell = (id: string, event: PeerEvent) => {
@@ -197,7 +209,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     const body = sealedBody(device, event);
     void fetch(device.url + routes.peerEvents, {
       method: "POST",
-      headers: { ...signedHeaders(self, "POST", routes.peerEvents, body), "content-type": PEER_CONTENT_TYPE },
+      headers: { ...signedHeaders(self, "POST", routes.peerEvents, body), "content-type": PEER_CONTENT_TYPE, [TO_HEADER]: device.id },
       body,
       signal: AbortSignal.timeout(TYPING_TIMEOUT_MS),
     }).catch(() => {});
@@ -214,12 +226,17 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const file = wantFiles && m.attachment?.status === "ready" && m.attachment.sha256 ? m.attachment : undefined;
       if (!m.text && !file) return [];
       const theirId = (id: string | undefined) => (id === "self" ? self.id : id);
+      // Their own messages go back with their word that they sent them; it covers a file even when it's left out.
+      const theirVouch = m.senderId === device.id ? contacts.vouchOf(m.id) : undefined;
+      const leftOut = !file && m.attachment?.sha256;
       return [
         {
           id: m.id,
           senderId: theirId(m.senderId)!,
           createdAt: m.createdAt,
           network,
+          ...(theirVouch && { vouch: theirVouch }),
+          ...(theirVouch && leftOut && { fileSha256: leftOut }),
           ...(m.text && { text: m.text }),
           ...(file && { attachment: { name: file.name, size: file.size, mimeType: file.mimeType, sha256: file.sha256 } }),
           ...(m.replyTo && { replyTo: { ...m.replyTo, senderId: theirId(m.replyTo.senderId) } }),
@@ -240,6 +257,9 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const senderId = ours(m.senderId);
       // Only the two of them talk in this chat.
       if (senderId !== "self" && senderId !== device.id) continue;
+      // Given back as this laptop's own: only if this laptop's word that it sent it checks.
+      const sha256 = m.attachment?.sha256 ?? m.fileSha256;
+      if (senderId === "self" && m.vouch !== vouch(ownKey, { id: m.id, createdAt: m.createdAt, text: m.text, sha256 })) continue;
       const message: Message = {
         id: m.id,
         chatId,
@@ -254,6 +274,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         ...(m.replyTo && { replyTo: { ...m.replyTo, senderId: ours(m.replyTo.senderId) } }),
       };
       if (!message.text && !message.attachment) continue;
+      if (senderId !== "self" && m.vouch) contacts.keepVouch(m.id, m.vouch);
       if (contacts.addMessage(message, m.network ?? ctx.networkId)) {
         restored++;
         if (message.attachment) restoredFiles++;
@@ -296,6 +317,8 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   }
 
   app.post(routes.peerEvents, async (request, reply) => {
+    // Meant for another laptop that used to be at this address: say so, and the sender keeps it for that one.
+    if (request.headers[TO_HEADER] !== self.id) throw new HttpError(421, "Not this laptop");
     const device = fromPaired(request);
     // Only sealed news is heard: anything in the clear, or changed on the way, is refused.
     let parsed: unknown;
@@ -326,6 +349,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
           ...(m.replyTo && { replyTo: { ...m.replyTo, senderId: m.replyTo.senderId === self.id ? "self" : m.replyTo.senderId } }),
         };
         if (!message.text && !message.attachment) break;
+        if (m.vouch) contacts.keepVouch(m.id, m.vouch);
         if (contacts.addMessage(message, ctx.networkId)) {
           ctx.tellWindow((w) => ({ type: "message:created", message: shown(message, w.device) }));
           ctx.onMessage(message);
@@ -496,7 +520,13 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const { name, size, mimeType } = ready.attachment!;
       tell(otherOf(ready.chatId).id, {
         type: "message",
-        message: { id, chatId: pairChatId(self.id), createdAt: ready.createdAt, attachment: { name, size, mimeType, sha256 } },
+        message: {
+          id,
+          chatId: pairChatId(self.id),
+          createdAt: ready.createdAt,
+          attachment: { name, size, mimeType, sha256 },
+          vouch: vouch(ownKey, { id, createdAt: ready.createdAt, sha256 }),
+        },
       });
       return shown(ready, window);
     },
@@ -540,7 +570,14 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const wireReply = message.replyTo && { ...message.replyTo, senderId: message.replyTo.senderId === "self" ? self.id : message.replyTo.senderId };
       tell(device.id, {
         type: "message",
-        message: { id: message.id, chatId: pairChatId(self.id), createdAt: message.createdAt, text, ...(wireReply && { replyTo: wireReply }) },
+        message: {
+          id: message.id,
+          chatId: pairChatId(self.id),
+          createdAt: message.createdAt,
+          text,
+          ...(wireReply && { replyTo: wireReply }),
+          vouch: vouch(ownKey, { id: message.id, createdAt: message.createdAt, text }),
+        },
       });
       return shown(message, window);
     },
@@ -604,13 +641,20 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       contacts.logHistory(requestId, { answeredAt: Date.now(), allowed: true, total: messages.length, files, ...(!messages.length && { doneAt: Date.now() }) });
       tell(id, { type: "history:answer", requestId, allowed: true, total: messages.length, bytes, files });
       // Each part waits in the outbox, so a restart on either side carries on where it stopped.
+      // Measured in bytes, the way the other laptop limits what it takes in: letters beyond English take up to 3 each.
       let batch: HistoryMessage[] = [];
       let size = 0;
       messages.forEach((m, i) => {
+        const bytes = Buffer.byteLength(JSON.stringify(m));
+        if (batch.length && size + bytes > HISTORY_BATCH_BYTES) {
+          tell(id, { type: "history:batch", requestId, messages: batch, done: false });
+          batch = [];
+          size = 0;
+        }
         batch.push(m);
-        size += JSON.stringify(m).length;
+        size += bytes;
         const last = i === messages.length - 1;
-        if (last || batch.length === HISTORY_BATCH || size >= HISTORY_BATCH_BYTES) {
+        if (last || batch.length === HISTORY_BATCH) {
           tell(id, { type: "history:batch", requestId, messages: batch, done: last });
           batch = [];
           size = 0;
@@ -663,6 +707,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     },
 
     close() {
+      closed = true;
       clearInterval(retry);
     },
   };
