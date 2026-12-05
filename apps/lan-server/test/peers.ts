@@ -11,9 +11,12 @@ import { fakeDiscovery } from "../src/discovery.js";
 /** A page connected to a LANDrop: its own window, or a guest's browser. */
 export interface Window {
   token: string;
+  /** The window's own device id on this Wi-Fi. */
+  self: string;
   events: ServerEvent[];
   waitFor<T extends ServerEvent["type"]>(type: T, match?: (e: Extract<ServerEvent, { type: T }>) => boolean, ms?: number): Promise<Extract<ServerEvent, { type: T }>>;
   api(method: string, path: string, body?: unknown): Promise<Response>;
+  send(message: unknown): void;
   close(): void;
 }
 
@@ -52,9 +55,10 @@ export async function connect(base: string, name: string): Promise<Window> {
       tabId: randomBytes(16).toString("hex"),
     }),
   );
-  const { token } = await waitFor("session:welcome");
+  const { token, self } = await waitFor("session:welcome");
   return {
     token,
+    self: self.id,
     events,
     waitFor,
     api: (method, path, body) =>
@@ -63,6 +67,7 @@ export async function connect(base: string, name: string): Promise<Window> {
         headers: { authorization: `Bearer ${token}`, ...(body !== undefined && { "content-type": "application/json" }) },
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
+    send: (message) => socket.send(JSON.stringify(message)),
     close: () => socket.close(),
   };
 }
@@ -71,12 +76,12 @@ export async function connect(base: string, name: string): Promise<Window> {
  * A LANDrop on a laptop, on this machine's loopback, finding the others on the same `bus` as if by Bonjour. Every
  * connection from 127.0.0.1 is its own window unless `guests` is turned on.
  */
-export async function laptop(bus: ReturnType<typeof fakeDiscovery.bus>, name: string, dir?: string) {
+export async function laptop(bus: ReturnType<typeof fakeDiscovery.bus>, name: string, dir?: string, networkId = "home") {
   const dataDir = dir ?? (await mkdtemp(join(tmpdir(), "landrop-laptop-")));
   const contacts = await ContactsStore.open(dataDir);
   const discovery = fakeDiscovery(bus);
   const flags = { guests: false };
-  const app = await buildApp({ dataDir: join(dataDir, "networks", "home"), networkId: "home", isHost: () => !flags.guests, paired: { contacts, discovery } });
+  const app = await buildApp({ dataDir: join(dataDir, "networks", networkId), networkId, isHost: () => !flags.guests, paired: { contacts, discovery } });
   await app.listen({ host: "127.0.0.1", port: 0 });
   const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
   const window = await connect(base, name);
@@ -99,3 +104,9 @@ export async function laptop(bus: ReturnType<typeof fakeDiscovery.bus>, name: st
   };
 }
 export type Laptop = Awaited<ReturnType<typeof laptop>>;
+
+/** Two laptops that paired earlier: each already keeps the other. */
+export function pairDirectly(a: Laptop, b: Laptop) {
+  a.contacts.add({ id: b.id, name: b.name, publicKey: b.contacts.identity().publicKey, url: b.base });
+  b.contacts.add({ id: a.id, name: a.name, publicKey: a.contacts.identity().publicKey, url: a.base });
+}

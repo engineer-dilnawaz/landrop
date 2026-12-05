@@ -40,6 +40,7 @@ import {
   MAX_ZIP_ITEMS,
   previewKind,
   privateChatId,
+  isPairChat,
   routes,
   type Attachment,
   type Device,
@@ -60,6 +61,7 @@ import { verifyAssertion, verifyRegistration } from "./passkey.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
 import type { Discovery, Seen } from "./discovery.js";
 import { registerPairing } from "./pairing.js";
+import { PEER_CONTENT_TYPE, registerPaired } from "./paired.js";
 
 export interface AppOptions {
   dataDir: string;
@@ -305,6 +307,8 @@ export async function buildApp({
     });
   }
 
+  // News from a paired laptop is kept as its exact text, so its signature can be checked over it.
+  app.addContentTypeParser(PEER_CONTENT_TYPE, { parseAs: "string" }, (_request, body, done) => done(null, body));
   // Attachment bodies are streamed by the route itself, never buffered by a parser.
   app.addContentTypeParser("application/octet-stream", (_request, _payload, done) => done(null));
   // Profile photos: read from the raw request by their route, which checks what the bytes really are.
@@ -353,18 +357,41 @@ export async function buildApp({
       selfName,
       port,
       addressOf: (request) => normalizeAddress(request.socket.remoteAddress),
-      onPaired: () => {},
+      onPaired: (device) => pairedChat?.reachable(device.id),
       listed,
     });
+  const pairedChat =
+    paired &&
+    registerPaired(app, {
+      contacts: paired.contacts,
+      networkId: networkId ?? "unknown",
+      tellWindow: (make) => {
+        for (const [socket, s] of sessions) {
+          if (!s.host || s.background || socket.readyState !== socket.OPEN) continue;
+          const event = make({ device: s.device, liveTyping: s.liveTyping });
+          if (event) socket.send(JSON.stringify(event));
+        }
+      },
+      onMessage: (message) => onMessage?.({ message }),
+    });
+  /** The window's session for a paired chat's route; guests get 403. */
+  const windowSession = (request: FastifyRequest) => {
+    const session = authenticate(request);
+    if (!session.host || !pairedChat) throw new HttpError(403, "Only this computer's own LANDrop can do that");
+    return { session, chat: pairedChat };
+  };
   if (paired) {
     const stopHearing = paired.discovery.onSeen((d) => {
       heard.set(d.id, d);
-      if (paired.contacts.byId(d.id)) paired.contacts.seen(d.id, d.url);
+      if (!paired.contacts.byId(d.id)) return;
+      paired.contacts.seen(d.id, d.url);
+      pairedChat?.reachable(d.id);
     });
     app.addHook("onListen", async () => announce());
     app.addHook("onClose", async () => {
       stopHearing();
       pairing?.close();
+      pairedChat?.close();
     });
   }
 
@@ -573,6 +600,10 @@ export async function buildApp({
 
       if (message.type === "typing") {
         if (session.background) return;
+        if (isPairChat(message.chatId)) {
+          if (session.host) pairedChat?.typing(message.chatId, message.typing, session.liveTyping && message.typing ? message.draft : undefined, message.attachments);
+          return;
+        }
         const members = store.members(message.chatId);
         if (!members || (members !== "everyone" && !members.includes(session.device.id))) return;
         const { chatId, typing, attachments } = message;
@@ -666,8 +697,13 @@ export async function buildApp({
   };
 
   app.post(routes.messages, { bodyLimit: MAX_FOLDER_LIST_BYTES, preParsing: gunzipBody }, async (request, reply) => {
-    const { device, tab } = authenticate(request);
     const body = parse(CreateMessageRequestSchema, request.body);
+    if (isPairChat(body.chatId)) {
+      const { session, chat } = windowSession(request);
+      if (!("text" in body)) throw new HttpError(400, "Files to paired devices aren't ready yet");
+      return reply.code(201).send(chat.sendText(session.device, body.chatId, body.text, body.replyToId));
+    }
+    const { device, tab } = authenticate(request);
     const message =
       "text" in body
         ? store.createText(device, body.chatId, body.text, body.replyToId)
@@ -689,12 +725,20 @@ export async function buildApp({
   });
 
   app.delete<{ Params: MessageParams }>(routes.message(":id"), async (request, reply) => {
+    if (pairedChat?.owns(request.params.id)) {
+      windowSession(request).chat.deleteMessage(request.params.id);
+      return reply.code(204).send();
+    }
     const { device } = authenticate(request);
-    const chatId = await store.remove(request.params.id, device.id, isHost(request.socket.remoteAddress));
+    await store.remove(request.params.id, device.id, isHost(request.socket.remoteAddress));
     return reply.code(204).send();
   });
 
   app.delete<{ Params: MessageParams }>(routes.chat(":id"), async (request, reply) => {
+    if (isPairChat(request.params.id)) {
+      windowSession(request).chat.clear(request.params.id);
+      return reply.code(204).send();
+    }
     const { device } = authenticate(request);
     const before = store.clearChat(request.params.id, device.id);
     // Every open tab of this device drops the messages; nobody else's copy changes.
@@ -705,8 +749,13 @@ export async function buildApp({
   });
 
   app.post<{ Params: MessageParams }>(routes.chatRead(":id"), async (request, reply) => {
-    const { device } = authenticate(request);
     const { upTo } = parse(MarkReadRequestSchema, request.body);
+    if (isPairChat(request.params.id)) {
+      const { session, chat } = windowSession(request);
+      chat.read(session.device, request.params.id, upTo);
+      return reply.code(204).send();
+    }
+    const { device } = authenticate(request);
     const read = store.markRead(request.params.id, device.id, upTo);
     // Everyone in the chat updates their ticks, including this device's other tabs.
     if (read) broadcast({ type: "chat:read", read }, read.chatId);

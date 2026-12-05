@@ -1,0 +1,175 @@
+import { pairChatId, routes, type Message } from "@landrop/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtemp } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeDiscovery } from "../src/discovery.js";
+import { startHost } from "../src/host.js";
+import type { Network } from "../src/network.js";
+import { signedHeaders } from "../src/pair-crypto.js";
+import { connect, laptop, pairDirectly, type Laptop } from "./peers.js";
+
+const open: Laptop[] = [];
+afterEach(async () => {
+  for (const l of open.splice(0)) await l.close().catch(() => {});
+});
+async function laptops() {
+  const bus = fakeDiscovery.bus();
+  const me = await laptop(bus, "Sayyam's Mac");
+  const john = await laptop(bus, "John's MacBook");
+  open.push(me, john);
+  pairDirectly(me, john);
+  return { bus, me, john };
+}
+const say = async (from: Laptop, to: Laptop, text: string) => {
+  const res = await from.window.api("POST", routes.messages, { chatId: pairChatId(to.id), text });
+  expect(res.status).toBe(201);
+  return (await res.json()) as Message;
+};
+const until = async (check: () => boolean, ms = 4000) => {
+  const end = Date.now() + ms;
+  while (!check() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  expect(check()).toBe(true);
+};
+const texts = (l: Laptop, other: Laptop) => l.contacts.messages(pairChatId(other.id)).map((m) => m.text);
+
+describe("talking to a paired laptop", () => {
+  it("delivers a message at once when the other laptop is there", async () => {
+    const { me, john } = await laptops();
+    const sent = await say(me, john, "Hi John");
+    expect(sent).toMatchObject({ chatId: pairChatId(john.id), senderId: me.window.self, text: "Hi John" });
+    const arrived = await john.window.waitFor("message:created", (e) => e.message.text === "Hi John");
+    expect(arrived.message).toMatchObject({ id: sent.id, chatId: pairChatId(me.id), senderId: me.id, senderName: "Sayyam's Mac" });
+  });
+
+  // The heart of pairing: John's laptop was off, came back with a new address, and nothing was lost or doubled.
+  it("keeps messages while John is away and delivers them once, in order, at his new address", async () => {
+    const { bus, me, john } = await laptops();
+    const johnsDir = john.dataDir;
+    await john.close();
+    open.splice(open.indexOf(john), 1);
+    for (const text of ["one", "two", "three"]) await say(me, john, text);
+    const back = await laptop(bus, "John's MacBook", johnsDir);
+    open.push(back);
+    expect(back.base).not.toBe(john.base);
+    await until(() => texts(back, me).length === 3);
+    expect(texts(back, me)).toEqual(["one", "two", "three"]);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(texts(back, me)).toEqual(["one", "two", "three"]);
+    expect(me.contacts.withNews()).toEqual([]);
+    expect(me.contacts.paired()[0]!.url).toBe(back.base);
+  });
+
+  // Each side's own copy says where it was when the message reached it, so "Separate per Wi-Fi" never hides a
+  // message from the only Wi-Fi the two laptops share.
+  it("tags each side's copy with that side's own Wi-Fi", async () => {
+    const bus = fakeDiscovery.bus();
+    const me = await laptop(bus, "Sayyam's Mac", undefined, "office");
+    const john = await laptop(bus, "John's MacBook", undefined, "home");
+    open.push(me, john);
+    pairDirectly(me, john);
+    const sent = await say(me, john, "tagged");
+    await until(() => texts(john, me).length === 1);
+    expect(me.contacts.messages(pairChatId(john.id), { network: "office" }).map((m) => m.id)).toEqual([sent.id]);
+    expect(john.contacts.messages(pairChatId(me.id), { network: "home" }).map((m) => m.id)).toEqual([sent.id]);
+  });
+
+  it("passes typing and read ticks between the two windows", async () => {
+    const { me, john } = await laptops();
+    const sent = await say(me, john, "read me");
+    await john.window.waitFor("message:created");
+    john.window.events.length = 0;
+    me.window.send({ type: "typing", chatId: pairChatId(john.id), typing: true });
+    await john.window.waitFor("typing", (e) => e.chatId === pairChatId(me.id) && e.deviceId === me.id && e.typing);
+    expect((await john.window.api("POST", routes.chatRead(pairChatId(me.id)), { upTo: sent.createdAt })).status).toBe(204);
+    const read = await me.window.waitFor("chat:read", (e) => e.read.chatId === pairChatId(john.id));
+    expect(read.read).toMatchObject({ deviceId: john.id, upTo: sent.createdAt });
+  });
+
+  it("lets the sender delete a message on both sides", async () => {
+    const { me, john } = await laptops();
+    const sent = await say(me, john, "oops");
+    await until(() => texts(john, me).length === 1);
+    expect((await me.window.api("DELETE", routes.message(sent.id))).status).toBe(204);
+    await john.window.waitFor("message:deleted", (e) => e.messageId === sent.id);
+    expect(texts(john, me)).toEqual([]);
+  });
+
+  // Anyone on the Wi-Fi can reach these routes; only the paired laptop's own key may say anything there.
+  it("refuses news from an unpaired device, a forged signature or a replayed request", async () => {
+    const { me, john } = await laptops();
+    const body = JSON.stringify({ type: "message", message: { id: crypto.randomUUID(), chatId: pairChatId(me.id), createdAt: Date.now(), text: "hey" } });
+    const post = (headers: Record<string, string>) =>
+      fetch(me.base + routes.peerEvents, { method: "POST", headers: { ...headers, "content-type": "application/landrop-peer+json" }, body });
+    const stranger = await laptop(fakeDiscovery.bus(), "Stranger");
+    open.push(stranger);
+    expect((await post(signedHeaders(stranger.contacts.identity(), "POST", routes.peerEvents, body))).status).toBe(401);
+    const forged = signedHeaders(john.contacts.identity(), "POST", routes.peerEvents, body);
+    expect((await post({ ...forged, "x-landrop-sig": signedHeaders(stranger.contacts.identity(), "POST", routes.peerEvents, body)["x-landrop-sig"]! })).status).toBe(401);
+    const real = signedHeaders(john.contacts.identity(), "POST", routes.peerEvents, body);
+    expect((await post(real)).status).toBe(204);
+    expect((await post(real)).status).toBe(401);
+    expect(texts(me, john)).toEqual(["hey"]);
+  });
+
+  // The outbox lives with the paired contacts, not with any Wi-Fi's history, so a switch can't lose or double it.
+  it("loses nothing when this laptop moves to another Wi-Fi while messages wait", async () => {
+    const bus = fakeDiscovery.bus();
+    const port = await new Promise<number>((resolve) => {
+      const probe = createServer().listen(0, "127.0.0.1", () => {
+        const { port } = probe.address() as { port: number };
+        probe.close(() => resolve(port));
+      });
+    });
+    let network: Network = { gateway: "10.0.0.1", router: "aa:aa:aa:aa:aa:aa" };
+    const switched: string[] = [];
+    const host = await startHost({
+      dataDir: await mkdtemp(join(tmpdir(), "landrop-host-")),
+      port,
+      readNetwork: async () => network,
+      checkMs: 50,
+      discovery: fakeDiscovery(bus),
+      onNetworkChange: (id) => switched.push(id),
+    });
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const mine = await connect(base, "Sayyam's Mac");
+      const john = await laptop(bus, "John's MacBook");
+      const johnsDir = john.dataDir;
+      const { requestId } = (await (await mine.api("POST", routes.pairStart, { deviceId: john.id, mode: "type" })).json()) as { requestId: string };
+      await john.window.waitFor("pair:incoming");
+      await john.window.api("POST", routes.pairAnswer, { requestId, allow: true });
+      const code = await mine.waitFor("pair:code");
+      await john.window.api("POST", routes.pairAnswer, { requestId, digits: code.digits });
+      const done = await mine.waitFor("pair:done");
+      await john.close();
+      for (const text of ["1", "2", "3", "4", "5"]) {
+        expect((await mine.api("POST", routes.messages, { chatId: pairChatId(done.device.id), text })).status).toBe(201);
+      }
+      mine.close();
+      network = { gateway: "10.0.1.1", router: "bb:bb:bb:bb:bb:bb" };
+      await until(() => switched.length === 1);
+      const back = await laptop(bus, "John's MacBook", johnsDir);
+      open.push(back);
+      const fromMe = () => back.contacts.paired().flatMap((d) => back.contacts.messages(pairChatId(d.id)).map((m) => m.text));
+      await until(() => fromMe().length === 5);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(fromMe()).toEqual(["1", "2", "3", "4", "5"]);
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("keeps paired chats from guests' phones", async () => {
+    const { me, john } = await laptops();
+    me.flags.guests = true;
+    const guest = await connect(me.base, "Guest phone");
+    expect((await guest.api("POST", routes.messages, { chatId: pairChatId(john.id), text: "sneaky" })).status).toBe(403);
+    await say(john, me, "for Sayyam only");
+    await me.window.waitFor("message:created", (e) => e.message.text === "for Sayyam only");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(guest.events.some((e) => e.type === "message:created")).toBe(false);
+    guest.close();
+  });
+});

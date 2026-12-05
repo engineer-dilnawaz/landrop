@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Message, PairedSettings, PeerEvent } from "@landrop/protocol";
+import type { ChatRead, Message, PairedSettings, PeerEvent } from "@landrop/protocol";
 import { StoreDatabase, type StorageProblem } from "./chat.js";
 import { exportPrivateKey, importIdentity, newIdentity, type Identity } from "./pair-crypto.js";
 
@@ -36,6 +36,8 @@ function setUpContacts(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, event TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    -- How far each side has read each paired chat; "self" is this laptop.
+    CREATE TABLE IF NOT EXISTS reads (chat_id TEXT NOT NULL, device_id TEXT NOT NULL, up_to INTEGER NOT NULL, PRIMARY KEY (chat_id, device_id));
   `);
 }
 
@@ -143,6 +145,17 @@ export class ContactsStore {
   /** Deletes this laptop's copy of a chat; the other side keeps theirs. */
   clearChat(chatId: string): void {
     this.db.prepare("DELETE FROM messages WHERE chat_id = ?").run(chatId);
+  }
+
+  /** Reading only moves forward. */
+  markRead(chatId: string, deviceId: string, upTo: number): void {
+    this.db
+      .prepare("INSERT INTO reads (chat_id, device_id, up_to) VALUES (?, ?, ?) ON CONFLICT (chat_id, device_id) DO UPDATE SET up_to = MAX(up_to, excluded.up_to)")
+      .run(chatId, deviceId, upTo);
+  }
+
+  reads(): ChatRead[] {
+    return this.db.prepare("SELECT chat_id AS chatId, device_id AS deviceId, up_to AS upTo FROM reads").all() as unknown as ChatRead[];
   }
 
   // ---------- Outbox ----------
