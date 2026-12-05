@@ -1,8 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -42,6 +40,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -84,9 +90,18 @@ fun ToastHost(toaster: Toaster, modifier: Modifier = Modifier) {
         delay((1000L + toast.text.length * 45L).coerceIn(1600L, 6000L))
         toaster.dismiss()
     }
+    // The last toast stays drawn while it slides away.
+    var shown by remember { mutableStateOf(toast) }
+    if (toast != null) shown = toast
+    // Like the laptop's: up from below the screen's edge with a small overshoot, then back down past it.
+    val away = with(LocalDensity.current) { 96.dp.roundToPx() } + WindowInsets.navigationBars.getBottom(LocalDensity.current)
     Box(modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 96.dp), contentAlignment = Alignment.BottomCenter) {
-        AnimatedVisibility(toast != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it / 2 } + fadeOut()) {
-            val shown = toast ?: return@AnimatedVisibility
+        AnimatedVisibility(
+            toast != null,
+            enter = slideInVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) { it + away },
+            exit = slideOutVertically(tween(320, easing = CubicBezierEasing(0.55f, 0f, 1f, 0.45f))) { it + away },
+        ) {
+            val shown = shown ?: return@AnimatedVisibility
             Row(
                 Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).clip(Pill).background(colors.foreground)
                     .padding(start = 10.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),

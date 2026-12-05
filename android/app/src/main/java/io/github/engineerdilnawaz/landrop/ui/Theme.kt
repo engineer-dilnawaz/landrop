@@ -1,5 +1,9 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.SideEffect
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -113,6 +117,15 @@ fun LanDropTheme(look: Look = Look(), content: @Composable () -> Unit) {
         surfaceContainerHigh = c.bar, surfaceContainerHighest = c.field, outline = c.divider, outlineVariant = c.divider,
         error = c.danger, inverseSurface = c.foreground, inverseOnSurface = c.panel,
     )
+    // The status and navigation bar icons follow the app's theme, not the phone's: dark on light, light on dark.
+    val view = LocalView.current
+    if (!view.isInEditMode) SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).run {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
     CompositionLocalProvider(LocalColors provides c, LocalLook provides look) {
         MaterialTheme(colorScheme = scheme, typography = Typography(), content = content)
     }

@@ -145,7 +145,7 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
             }
 
             PairSheet(node, views.values.filter { it.stage != PairView.Stage.Incoming }, go::chat)
-            ToastHost(toaster)
+            ToastHost(toaster, Modifier.align(Alignment.BottomCenter))
         }
     }
 }
