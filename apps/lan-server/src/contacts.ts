@@ -1,0 +1,209 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { Message, PairedSettings, PeerEvent } from "@landrop/protocol";
+import { StoreDatabase, type StorageProblem } from "./chat.js";
+import { exportPrivateKey, importIdentity, newIdentity, type Identity } from "./pair-crypto.js";
+
+/** A device this laptop's user paired with, as this laptop knows it. */
+export interface PairedDevice {
+  id: string;
+  name: string;
+  publicKey: string;
+  /** Where it was last heard from or announced itself. */
+  url?: string;
+  lastSeen?: number;
+  unpaired?: true;
+  repairedAt?: number;
+}
+
+/** Waits in order until the paired device has heard it. */
+export type ContactsOutboxEvent = PeerEvent;
+
+/** Nonces older than this can't be replayed anyway: requests that old are refused for their time. */
+const NONCE_KEEP_MS = 5 * 60 * 1000;
+
+function setUpContacts(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS identity (private_key TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS paired (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL, url TEXT, last_seen INTEGER,
+      unpaired INTEGER NOT NULL DEFAULT 0, repaired_at INTEGER
+    );
+    -- Each side keeps its own copy. network is the Wi-Fi this laptop was on when the message reached its copy.
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, network TEXT NOT NULL, created_at INTEGER NOT NULL, json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS messages_by_chat ON messages (chat_id, network, created_at);
+    CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, event TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, at INTEGER NOT NULL);
+  `);
+}
+
+/**
+ * The people this laptop paired with and everything said with them, kept apart from each Wi-Fi's history so it
+ * follows the laptop to every network. Opened once by the host and kept open across Wi-Fi changes.
+ */
+export class ContactsStore {
+  private constructor(
+    private readonly db: StoreDatabase,
+    private readonly self: Identity,
+  ) {}
+
+  static async open(dataDir: string, onProblem?: (problem: StorageProblem) => void): Promise<ContactsStore> {
+    const db = new StoreDatabase(dataDir, onProblem, { file: "contacts.db", schema: setUpContacts, dirs: ["contacts/files"] });
+    const row = db.prepare("SELECT private_key FROM identity").get() as { private_key: string } | undefined;
+    let self: Identity;
+    if (row) self = importIdentity(row.private_key);
+    else {
+      self = newIdentity();
+      db.prepare("INSERT INTO identity (private_key) VALUES (?)").run(exportPrivateKey(self.privateKey));
+    }
+    return new ContactsStore(db, self);
+  }
+
+  identity(): Identity {
+    return this.self;
+  }
+
+  // ---------- Paired devices ----------
+
+  paired(): PairedDevice[] {
+    return (this.db.prepare("SELECT * FROM paired ORDER BY name").all() as unknown as Row[]).map(toDevice);
+  }
+
+  byId(id: string): PairedDevice | undefined {
+    const row = this.db.prepare("SELECT * FROM paired WHERE id = ?").get(id) as Row | undefined;
+    return row && toDevice(row);
+  }
+
+  /** Keeps a device just paired. The same device paired again carries on its chat, marked where it picked up. */
+  add({ id, name, publicKey, url }: { id: string; name: string; publicKey: string; url?: string }): PairedDevice {
+    const known = this.byId(id);
+    this.db
+      .prepare(
+        `INSERT INTO paired (id, name, public_key, url, last_seen) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET name = excluded.name, public_key = excluded.public_key, url = excluded.url,
+           last_seen = excluded.last_seen, unpaired = 0, repaired_at = ?`,
+      )
+      .run(id, name, publicKey, url ?? null, Date.now(), known ? Date.now() : null);
+    return this.byId(id)!;
+  }
+
+  /** It was heard from or announced itself: it's there now, perhaps at a new address. */
+  seen(id: string, url: string): void {
+    this.db.prepare("UPDATE paired SET url = ?, last_seen = ? WHERE id = ?").run(url, Date.now(), id);
+  }
+
+  rename(id: string, name: string): void {
+    this.db.prepare("UPDATE paired SET name = ? WHERE id = ?").run(name, id);
+  }
+
+  /** Keeps the history readable and drops anything still waiting to go: nothing more is sent either way. */
+  unpair(id: string): void {
+    this.db.prepare("UPDATE paired SET unpaired = 1 WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM outbox WHERE device_id = ?").run(id);
+  }
+
+  // ---------- Messages ----------
+
+  /** A chat's messages, oldest first; only those that reached this laptop on `network` when given. */
+  messages(chatId: string, { network }: { network?: string } = {}): Message[] {
+    const rows = (
+      network === undefined
+        ? this.db.prepare("SELECT json FROM messages WHERE chat_id = ? ORDER BY created_at, rowid").all(chatId)
+        : this.db.prepare("SELECT json FROM messages WHERE chat_id = ? AND network = ? ORDER BY created_at, rowid").all(chatId, network)
+    ) as unknown as { json: string }[];
+    return rows.map((r) => JSON.parse(r.json) as Message);
+  }
+
+  message(id: string): Message | undefined {
+    const row = this.db.prepare("SELECT json FROM messages WHERE id = ?").get(id) as { json: string } | undefined;
+    return row && (JSON.parse(row.json) as Message);
+  }
+
+  /** Keeps a message under the Wi-Fi it reached this laptop on. False when it's already here. */
+  addMessage(message: Message, network: string): boolean {
+    return (
+      this.db
+        .prepare("INSERT INTO messages (id, chat_id, network, created_at, json) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING")
+        .run(message.id, message.chatId, network, message.createdAt, JSON.stringify(message)).changes > 0
+    );
+  }
+
+  updateMessage(message: Message): void {
+    this.db.prepare("UPDATE messages SET json = ? WHERE id = ?").run(JSON.stringify(message), message.id);
+  }
+
+  deleteMessage(id: string): Message | undefined {
+    const message = this.message(id);
+    this.db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+    return message;
+  }
+
+  /** Deletes this laptop's copy of a chat; the other side keeps theirs. */
+  clearChat(chatId: string): void {
+    this.db.prepare("DELETE FROM messages WHERE chat_id = ?").run(chatId);
+  }
+
+  // ---------- Outbox ----------
+
+  enqueue(deviceId: string, event: ContactsOutboxEvent): void {
+    this.db.prepare("INSERT INTO outbox (device_id, event) VALUES (?, ?)").run(deviceId, JSON.stringify(event));
+  }
+
+  next(deviceId: string): { seq: number; event: ContactsOutboxEvent } | undefined {
+    const row = this.db.prepare("SELECT seq, event FROM outbox WHERE device_id = ? ORDER BY seq LIMIT 1").get(deviceId) as
+      | { seq: number; event: string }
+      | undefined;
+    return row && { seq: row.seq, event: JSON.parse(row.event) as ContactsOutboxEvent };
+  }
+
+  done(seq: number): void {
+    this.db.prepare("DELETE FROM outbox WHERE seq = ?").run(seq);
+  }
+
+  withNews(): PairedDevice[] {
+    return (this.db.prepare("SELECT * FROM paired WHERE id IN (SELECT device_id FROM outbox)").all() as unknown as Row[]).map(toDevice);
+  }
+
+  // ---------- Settings and replay protection ----------
+
+  pairedHistory(): PairedSettings["pairedHistory"] {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = 'pairedHistory'").get() as { value: string } | undefined;
+    return row?.value === "perWifi" ? "perWifi" : "everywhere";
+  }
+
+  setPairedHistory(value: PairedSettings["pairedHistory"]): void {
+    this.db.prepare("INSERT INTO settings (key, value) VALUES ('pairedHistory', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(value);
+  }
+
+  /** True the first time a nonce is seen; old ones are forgotten, since requests that old are refused anyway. */
+  rememberNonce(nonce: string, at: number): boolean {
+    this.db.prepare("DELETE FROM nonces WHERE at < ?").run(at - NONCE_KEEP_MS);
+    return this.db.prepare("INSERT INTO nonces (nonce, at) VALUES (?, ?) ON CONFLICT (nonce) DO NOTHING").run(nonce, at).changes > 0;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+interface Row {
+  id: string;
+  name: string;
+  public_key: string;
+  url: string | null;
+  last_seen: number | null;
+  unpaired: number;
+  repaired_at: number | null;
+}
+
+const toDevice = (r: Row): PairedDevice => ({
+  id: r.id,
+  name: r.name,
+  publicKey: r.public_key,
+  ...(r.url && { url: r.url }),
+  ...(r.last_seen && { lastSeen: r.last_seen }),
+  ...(r.unpaired && { unpaired: true as const }),
+  ...(r.repaired_at && { repairedAt: r.repaired_at }),
+});

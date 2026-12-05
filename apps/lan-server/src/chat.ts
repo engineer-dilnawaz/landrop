@@ -95,15 +95,21 @@ export class StoreDatabase {
   constructor(
     private readonly dataDir: string,
     private readonly onProblem?: (problem: StorageProblem) => void,
+    /** Another database in the same folder, such as the paired contacts', with its own tables and folders. */
+    private readonly kind: { file: string; schema: (db: DatabaseSync) => void; dirs: string[] } = {
+      file: "landrop.db",
+      schema: setUpSchema,
+      dirs: ["files", "avatars"],
+    },
   ) {
     this.db = this.connect();
   }
 
   private connect(): DatabaseSync {
-    for (const dir of ["files", "avatars"]) mkdirSync(join(this.dataDir, dir), { recursive: true });
-    const db = new DatabaseSync(join(this.dataDir, "landrop.db"));
+    for (const dir of this.kind.dirs) mkdirSync(join(this.dataDir, dir), { recursive: true });
+    const db = new DatabaseSync(join(this.dataDir, this.kind.file));
     try {
-      setUpSchema(db);
+      this.kind.schema(db);
     } catch (err) {
       db.close();
       throw err;
@@ -124,7 +130,7 @@ export class StoreDatabase {
       } catch {
         // Already unusable.
       }
-      const lost = !existsSync(join(this.dataDir, "landrop.db"));
+      const lost = !existsSync(join(this.dataDir, this.kind.file));
       try {
         this.db = this.connect();
         const result = op(this.db);
