@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { ChatRead, Message, PairedSettings, PeerEvent } from "@landrop/protocol";
+import { MAX_SHARED_CLIPS, type ChatRead, type Message, type PairedSettings, type PeerEvent, type SharedClip } from "@landrop/protocol";
 import { StoreDatabase, type StorageProblem } from "./chat.js";
 import { exportPrivateKey, importIdentity, newIdentity, type Identity } from "./pair-crypto.js";
 
@@ -39,6 +39,8 @@ function setUpContacts(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, at INTEGER NOT NULL);
     -- How far each side has read each paired chat; "self" is this laptop.
     CREATE TABLE IF NOT EXISTS reads (chat_id TEXT NOT NULL, device_id TEXT NOT NULL, up_to INTEGER NOT NULL, PRIMARY KEY (chat_id, device_id));
+    -- Clips paired devices shared with this laptop: only its own window sees them, never the Wi-Fi's guests.
+    CREATE TABLE IF NOT EXISTS clips (id TEXT PRIMARY KEY, text TEXT NOT NULL, device_id TEXT NOT NULL, at INTEGER NOT NULL);
   `);
 }
 
@@ -159,6 +161,30 @@ export class ContactsStore {
 
   reads(): ChatRead[] {
     return this.db.prepare("SELECT chat_id AS chatId, device_id AS deviceId, up_to AS upTo FROM reads").all() as unknown as ChatRead[];
+  }
+
+  // ---------- Clips from paired devices ----------
+
+  /** Newest first. */
+  clips(): SharedClip[] {
+    return this.db.prepare("SELECT id, text, device_id AS deviceId, at FROM clips ORDER BY at DESC").all() as unknown as SharedClip[];
+  }
+
+  clip(id: string): SharedClip | undefined {
+    return this.db.prepare("SELECT id, text, device_id AS deviceId, at FROM clips WHERE id = ?").get(id) as SharedClip | undefined;
+  }
+
+  /** False when it's already here (heard twice). The oldest beyond the limit drop off. */
+  addClip(clip: SharedClip): boolean {
+    const added = this.db.prepare("INSERT INTO clips (id, text, device_id, at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING").run(clip.id, clip.text, clip.deviceId, clip.at).changes > 0;
+    this.db.prepare("DELETE FROM clips WHERE id NOT IN (SELECT id FROM clips ORDER BY at DESC LIMIT ?)").run(MAX_SHARED_CLIPS);
+    return added;
+  }
+
+  /** Removes a clip, only if `deviceId` (when given) shared it. True when it was here. */
+  removeClip(id: string, deviceId?: string): boolean {
+    if (deviceId) return this.db.prepare("DELETE FROM clips WHERE id = ? AND device_id = ?").run(id, deviceId).changes > 0;
+    return this.db.prepare("DELETE FROM clips WHERE id = ?").run(id).changes > 0;
   }
 
   // ---------- Outbox ----------

@@ -135,6 +135,8 @@ const LIVE_MAX_PIECE_BYTES = 2 * 1024 * 1024;
 
 /** Network scans are reused this long, so everyone opening "Available devices" at once costs one scan. */
 const NETWORK_SCAN_TTL_MS = 15_000;
+/** How often, at most, the network is scanned for a paired laptop that Bonjour can't hear. */
+const FALLBACK_SCAN_MS = 60_000;
 /** How long an address is taken to still belong to the same phone. */
 const SAME_ADDRESS_MS = 24 * 60 * 60 * 1000;
 /** How long a fresh browser's first hello waits for its phone's hardware address before joining as a new device. */
@@ -322,6 +324,8 @@ export async function buildApp({
     host: hostname(),
     ...(appVersion && { version: appVersion }),
     ...(networkId && { network: networkId }),
+    // Lets a network scan recognise a paired laptop when Bonjour can't be heard on this Wi-Fi.
+    ...(paired && { id: paired.contacts.identity().id }),
   }));
 
   // ---------- Paired devices ----------
@@ -360,6 +364,7 @@ export async function buildApp({
       onPaired: (device) => pairedChat?.reachable(device.id),
       listed,
     });
+  let lastFallbackScan = 0;
   const pairedChat =
     paired &&
     registerPaired(app, {
@@ -373,6 +378,21 @@ export async function buildApp({
         }
       },
       onMessage: (message) => onMessage?.({ message }),
+      onUnreachable: (id) => {
+        // Bonjour finds it wherever it is when it can be heard; a scan is the fallback, at most once a minute.
+        if (heard.has(id) || Date.now() - lastFallbackScan < FALLBACK_SCAN_MS) return;
+        lastFallbackScan = Date.now();
+        void scanNetwork((app.server.address() as { port: number }).port)
+          .then((devices) => {
+            for (const d of devices) {
+              const found = d.landrop?.id && paired!.contacts.byId(d.landrop.id);
+              if (!found || found.unpaired) continue;
+              paired!.contacts.seen(found.id, d.landrop!.url);
+              pairedChat?.reachable(found.id);
+            }
+          })
+          .catch((err) => app.log.debug(err, "the fallback scan failed"));
+      },
     });
   /** The window's session for a paired chat's route; guests get 403. */
   const windowSession = (request: FastifyRequest) => {
@@ -548,7 +568,9 @@ export async function buildApp({
             chatMeta: store.metaFor(session.device.id),
             isHost: isHost(request.socket.remoteAddress),
             qrScans,
-            clips: session.background ? [] : store.clips(session.device.id),
+            clips: session.background
+              ? []
+              : [...store.clips(session.device.id), ...(session.host && pairedChat ? pairedChat.clips() : [])].sort((a, b) => b.at - a.at),
             notifications: session.background ? [] : store.notificationsFor(session.device.id),
           });
           if (session.background) return;
@@ -617,10 +639,12 @@ export async function buildApp({
         const clip = store.shareClip(session.device.id, message.text);
         if (!clip) return;
         broadcast({ type: "clip:shared", clip });
+        if (session.host) pairedChat?.shareClip(clip);
         return;
       }
 
       if (message.type === "clip:copied") {
+        if (session.host && pairedChat?.copiedClip(message.id)) return;
         const copied = store.copiedClip(message.id, session.device.id);
         if (!copied) return;
         sendToDevice(copied.sharer, { type: "clip:copied", id: message.id, copy: copied.copy });
@@ -632,6 +656,8 @@ export async function buildApp({
       if (message.type === "clip:unshare") {
         const clip = store.sharedClip(message.id);
         const result = store.unshareClip(message.id, session.device.id, session.host);
+        if (result === "gone" && session.host && pairedChat?.unshareClip(message.id) === "theirs") return;
+        if (result === "removed" && session.host && clip && hostDeviceIds.has(clip.deviceId)) pairedChat?.unshareClip(message.id);
         if (result === "denied") return reply({ type: "error", message: "Only whoever shared this can stop sharing it" });
         if (result !== "removed") return;
         broadcast({ type: "clip:unshared", id: message.id });
@@ -1006,11 +1032,11 @@ export async function buildApp({
   });
 
   app.get<{ Querystring: { ids?: string; name?: string } }>(routes.zip, async (request, reply) => {
-    const { device } = authenticate(request, true);
+    authenticate(request, true);
     const ids = [...new Set((request.query.ids ?? "").split(",").filter(Boolean))];
     if (!ids.length || ids.length > MAX_ZIP_ITEMS) throw new HttpError(400, `Choose 1 to ${MAX_ZIP_ITEMS} files`);
     // Every file must be readable now: one left out silently would make a zip that looks complete but isn't.
-    const chosen = ids.map((id) => ({ id, attachment: store.availableAttachment(id, device.id) }));
+    const chosen = ids.map((id) => ({ id, attachment: readableAttachment(request, id) }));
     // A folder's bytes are its files back to back: as one entry they'd be one unusable file. Folders are saved from their own bubble.
     if (chosen.some(({ attachment }) => attachment.folder)) throw new HttpError(415, "Folders are saved from their own message");
     const folder = zipName(request.query.name ?? "");

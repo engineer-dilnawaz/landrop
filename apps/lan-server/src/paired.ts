@@ -34,6 +34,8 @@ export interface PairedContext {
   tellWindow(event: (window: WindowSession) => ServerEvent | undefined): void;
   /** A paired device's message arrived, for the host app's notification. */
   onMessage(message: Message): void;
+  /** News waits for a paired device that couldn't be reached where it was last heard: worth looking for it. */
+  onUnreachable(id: string): void;
 }
 
 /**
@@ -134,7 +136,8 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       for (;;) {
         const device = contacts.byId(id);
         const next = contacts.next(id);
-        if (!device?.url || device.unpaired || !next) return;
+        if (!device || device.unpaired || !next) return;
+        if (!device.url) return ctx.onUnreachable(id);
         const body = JSON.stringify(next.event);
         const res = await fetch(device.url + routes.peerEvents, {
           method: "POST",
@@ -144,10 +147,11 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         });
         // Refused for what it says (not who sent it): dropping it lets the rest through rather than blocking forever.
         if (res.ok || res.status === 400) contacts.done(next.seq);
-        else return;
+        else return ctx.onUnreachable(id);
       }
     } catch (err) {
       app.log.debug(err, "a paired device couldn't be reached");
+      ctx.onUnreachable(id);
     } finally {
       flushing.delete(id);
     }
@@ -264,8 +268,22 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         }));
         break;
       }
+      case "clip:share": {
+        const clip = { ...event.clip, deviceId: device.id };
+        if (contacts.addClip(clip)) ctx.tellWindow(() => ({ type: "clip:shared", clip: { ...clip, copies: [] } }));
+        break;
+      }
+      case "clip:unshare": {
+        if (contacts.removeClip(event.id, device.id)) ctx.tellWindow(() => ({ type: "clip:unshared", id: event.id }));
+        break;
+      }
+      case "clip:copied": {
+        // Not kept: who copied it shows while the window is open, as a passing note.
+        ctx.tellWindow(() => ({ type: "clip:copied", id: event.id, copy: { deviceId: device.id, at: event.at } }));
+        break;
+      }
       default:
-        // Clipboard, unpairing and history come in later steps; older news is simply heard.
+        // Unpairing and history come in later steps; older news is simply heard.
         break;
     }
     return reply.code(204).send();
@@ -417,6 +435,32 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const device = contacts.byId(chatId.slice("pair:".length));
       if (device) typingTo(device, { type: "typing", typing, ...(draft !== undefined && { draft }), ...(attachments && { attachments }) });
     },
+
+    /** This laptop's user shared a clip: every paired device gets it, now or when it's back. */
+    shareClip(clip: { id: string; text: string; at: number }) {
+      for (const d of contacts.paired()) if (!d.unpaired) tell(d.id, { type: "clip:share", clip: { id: clip.id, text: clip.text, at: clip.at } });
+    },
+
+    /** This laptop's user took a clip back: their own goes from every paired device; a paired device's goes from here. */
+    unshareClip(id: string): "own" | "theirs" {
+      if (contacts.removeClip(id)) {
+        ctx.tellWindow(() => ({ type: "clip:unshared", id }));
+        return "theirs";
+      }
+      for (const d of contacts.paired()) if (!d.unpaired) tell(d.id, { type: "clip:unshare", id });
+      return "own";
+    },
+
+    /** This laptop's user copied a clip; if a paired device shared it, that device hears so. True when it was theirs. */
+    copiedClip(id: string): boolean {
+      const clip = contacts.clip(id);
+      if (!clip) return false;
+      const device = contacts.byId(clip.deviceId);
+      if (device && !device.unpaired) tell(device.id, { type: "clip:copied", id, at: Date.now() });
+      return true;
+    },
+
+    clips: () => contacts.clips().map((c) => ({ ...c, copies: [] })),
 
     /** This laptop's paired chats as one window tab sees them. */
     history(window: { id: string; name: string }): Message[] {

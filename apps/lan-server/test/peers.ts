@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { PROTOCOL_VERSION, type ServerEvent } from "@landrop/protocol";
-import { buildApp } from "../src/app.js";
+import { buildApp, type AppOptions } from "../src/app.js";
 import { ContactsStore } from "../src/contacts.js";
 import { fakeDiscovery } from "../src/discovery.js";
 
@@ -76,12 +76,12 @@ export async function connect(base: string, name: string): Promise<Window> {
  * A LANDrop on a laptop, on this machine's loopback, finding the others on the same `bus` as if by Bonjour. Every
  * connection from 127.0.0.1 is its own window unless `guests` is turned on.
  */
-export async function laptop(bus: ReturnType<typeof fakeDiscovery.bus>, name: string, dir?: string, networkId = "home") {
+export async function laptop(bus: ReturnType<typeof fakeDiscovery.bus>, name: string, dir?: string, networkId = "home", options: Partial<AppOptions> = {}) {
   const dataDir = dir ?? (await mkdtemp(join(tmpdir(), "landrop-laptop-")));
   const contacts = await ContactsStore.open(dataDir);
   const discovery = fakeDiscovery(bus);
   const flags = { guests: false };
-  const app = await buildApp({ dataDir: join(dataDir, "networks", networkId), networkId, isHost: () => !flags.guests, paired: { contacts, discovery } });
+  const app = await buildApp({ dataDir: join(dataDir, "networks", networkId), networkId, isHost: () => !flags.guests, paired: { contacts, discovery }, ...options });
   await app.listen({ host: "127.0.0.1", port: 0 });
   const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
   const window = await connect(base, name);

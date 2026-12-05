@@ -196,6 +196,20 @@ describe("talking to a paired laptop", () => {
     expect(await download(me, sent.id)).toEqual({ status: 200, bytes });
   });
 
+  it("zips files from a paired chat for this laptop's window only", async () => {
+    const { me, john } = await laptops();
+    const a = await sendFile(me, john, "a.pdf", Buffer.from("first file"));
+    const b = await sendFile(me, john, "b.pdf", Buffer.from("second file"));
+    await until(() => [a, b].every((m) => john.contacts.message(m.id)?.attachment?.status === "ready"));
+    const zip = await fetch(`${john.base}${routes.zip}?ids=${a.id},${b.id}`, { headers: { authorization: `Bearer ${john.window.token}` } });
+    expect(zip.status).toBe(200);
+    expect(Buffer.from(await zip.arrayBuffer()).includes("second file")).toBe(true);
+    john.flags.guests = true;
+    const guest = await connect(john.base, "Guest phone");
+    expect((await fetch(`${john.base}${routes.zip}?ids=${a.id}`, { headers: { authorization: `Bearer ${guest.token}` } })).status).toBe(404);
+    guest.close();
+  });
+
   it("sends a file while John is away, and he gets it when he's back", async () => {
     const { bus, me, john } = await laptops();
     const johnsDir = john.dataDir;
@@ -207,6 +221,48 @@ describe("talking to a paired laptop", () => {
     open.push(back);
     await until(() => back.contacts.message(sent.id)?.attachment?.status === "ready");
     expect(await download(back, sent.id)).toEqual({ status: 200, bytes });
+  });
+
+  // Clips from a paired laptop live in its contacts, so only this laptop's own window sees them, never a guest's phone.
+  it("shares clips with the paired laptop, tells who copied them, takes them back, and keeps them from guests", async () => {
+    const { me, john } = await laptops();
+    john.flags.guests = true;
+    const guest = await connect(john.base, "Guest phone");
+    john.flags.guests = false;
+    me.window.send({ type: "clip:share", text: "wifi password 1234" });
+    const shared = await john.window.waitFor("clip:shared", (e) => e.clip.text === "wifi password 1234");
+    expect(shared.clip.deviceId).toBe(me.id);
+    const again = await connect(john.base, "John's MacBook");
+    const welcome = await again.waitFor("session:welcome");
+    expect(welcome.clips.map((c) => c.id)).toContain(shared.clip.id);
+    again.close();
+    john.window.send({ type: "clip:copied", id: shared.clip.id });
+    const copied = await me.window.waitFor("clip:copied", (e) => e.id === shared.clip.id);
+    expect(copied.copy.deviceId).toBe(john.id);
+    me.window.send({ type: "clip:unshare", id: shared.clip.id });
+    await john.window.waitFor("clip:unshared", (e) => e.id === shared.clip.id);
+    expect(guest.events.some((e) => e.type === "clip:shared" || e.type === "clip:unshared")).toBe(false);
+    guest.close();
+  });
+
+  // Bonjour can be blocked on some Wi-Fis: then a scan of the network finds John by the id his LANDrop reports.
+  it("finds John by scanning the network when he isn't announced and his old address is gone", async () => {
+    const john = await laptop(fakeDiscovery.bus(), "John's MacBook");
+    let scans = 0;
+    const scanNetwork = async () => {
+      scans++;
+      return [{ address: "127.0.0.1", landrop: { name: "John's MacBook", url: john.base, id: john.id } }];
+    };
+    const me = await laptop(fakeDiscovery.bus(), "Sayyam's Mac", undefined, "home", { scanNetwork });
+    open.push(me, john);
+    pairDirectly(me, john);
+    me.contacts.seen(john.id, "http://127.0.0.1:1");
+    await say(me, john, "found you");
+    await until(() => texts(john, me).includes("found you"));
+    expect((await (await fetch(john.base + routes.health)).json()).id).toBe(john.id);
+    await say(me, john, "again");
+    await until(() => texts(john, me).includes("again"));
+    expect(scans).toBe(1);
   });
 
   it("keeps paired chats from guests' phones", async () => {

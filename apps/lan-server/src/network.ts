@@ -79,15 +79,15 @@ async function describe(
 
 /**
  * Whether another computer at this address is running LANDrop on the same port, and its name.
- * Only `ok` and `host` of the health answer are used, which every released version sends.
+ * Only `ok` and `host` of the health answer are needed, which every released version sends; `id` comes with pairing.
  */
-export async function probeLanDrop(address: string, port: number, timeoutMs = 1000): Promise<{ name: string; url: string } | undefined> {
+export async function probeLanDrop(address: string, port: number, timeoutMs = 1000): Promise<{ name: string; url: string; id?: string } | undefined> {
   const url = `http://${address}:${port}`;
   try {
     const res = await fetch(url + routes.health, { signal: AbortSignal.timeout(timeoutMs) });
-    const body = (await res.json()) as { ok?: unknown; host?: unknown };
+    const body = (await res.json()) as { ok?: unknown; host?: unknown; id?: unknown };
     if (body.ok !== true || typeof body.host !== "string") return undefined;
-    return { name: body.host.replace(/\.local$/, ""), url };
+    return { name: body.host.replace(/\.local$/, ""), url, ...(typeof body.id === "string" && { id: body.id }) };
   } catch {
     return undefined; // nothing listening, not LANDrop, or too slow
   }
