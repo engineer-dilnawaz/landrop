@@ -269,7 +269,9 @@ export function Bubble({
         {album && <AlbumBody tiles={album.tiles} own={own} receipt={receipt} pinned={pinned} captioned={!!message.text} onOpen={(id) => !gestureConsumedClick.current && album.onOpen(id)} />}
         {message.text && (
           // WhatsApp-style time: floated into the last line when it fits, otherwise wrapped onto its own line.
-          <p className={`whitespace-pre-wrap wrap-break-word ${media ? "px-1.5 pt-1" : ""} ${emojiSize}`}>
+          // Under a photo the bubble's edge is only the frame's 3px, so a caption holds its time inside it (flow-root,
+          // no overhang) with a little room below, rather than letting it sit on the edge.
+          <p className={`whitespace-pre-wrap wrap-break-word ${media ? "flow-root px-1.5 pb-1 pt-1" : ""} ${emojiSize}`}>
             {linkify(shortText ?? message.text, own, emojis === 0)}
             {longText !== undefined && (
               <>
@@ -280,7 +282,7 @@ export function Bubble({
               </>
             )}
             {/* With a JSON button below, the time goes under that instead. */}
-            {!hasViewer && <span className="float-right ml-2.5 mt-2 -mb-1.5">{meta}</span>}
+            {!hasViewer && <span className={`float-right ml-2.5 mt-2 ${media ? "" : "-mb-1.5"}`}>{meta}</span>}
           </p>
         )}
         {json !== undefined && (

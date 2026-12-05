@@ -52,7 +52,7 @@ import {
 import { FolderBrowser } from "./folder-browser";
 import { MediaViewer, type MediaItem } from "./media-viewer";
 import { AlbumView } from "./album";
-import { SaveSheet } from "./save-sheet";
+import { SaveSheet, onIPhone } from "./save-sheet";
 import { FileViewer, canOpenFile } from "./file-viewer";
 import { ChatFiles } from "./chat-files";
 import { MessageInfoSheet } from "./message-info";
@@ -481,13 +481,23 @@ export default function LanDrop() {
     const timer = setTimeout(() => setCopied((c) => (c?.n === n ? { ...c, leaving: true } : c)), toastMs(copied.text));
     return () => clearTimeout(timer);
   }, [copied]);
-  // A notice goes by itself once it's been read, like every toast.
+  // Every Save link in the app (bubbles, viewers, folders) says where the file went. Only taps count: the save
+  // sheet's own scripted downloads aren't trusted clicks, and it announces them itself.
   useEffect(() => {
-    if (state.notice === undefined) return;
+    const onClick = (e: MouseEvent) => {
+      const link = e.isTrusted && e.target instanceof Element ? e.target.closest<HTMLAnchorElement>("a[download]") : null;
+      if (link) dispatch({ type: "notice", notice: `Saving “${link.download || "the file"}” to ${onIPhone() ? "Files" : "Downloads"}`, done: true });
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
+  // Something done goes by itself once it's been read; an error stays until it's dismissed.
+  useEffect(() => {
+    if (state.notice === undefined || !state.noticeDone) return;
     const notice = state.notice;
     const timer = setTimeout(() => dispatch({ type: "notice" }), toastMs(notice));
     return () => clearTimeout(timer);
-  }, [state.notice, state.noticeAt]);
+  }, [state.notice, state.noticeAt, state.noticeDone]);
   const noticeAt = state.noticeAt;
   const noticeToast: ToastNotice | undefined =
     state.notice === undefined
@@ -496,6 +506,7 @@ export default function LanDrop() {
           text: state.notice,
           n: `notice:${state.notice}`,
           done: state.noticeDone,
+          onClose: state.noticeDone ? undefined : () => dispatch({ type: "notice" }),
           action: noticeAt && {
             label: "Show",
             onPress: () => {

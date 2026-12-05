@@ -17,7 +17,7 @@ import { FILLED_BUTTON, Sheet, TEXT_BUTTON, formatBytes } from "./ui";
 
 /** Only Chromium on a secure page (in practice, the host's own window) lets a page choose where files go. */
 const canPick = () => typeof window !== "undefined" && "showDirectoryPicker" in window;
-const onIPhone = () => typeof navigator !== "undefined" && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+export const onIPhone = () => typeof navigator !== "undefined" && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 
 /**
  * Saving several files at once: as separate files or in one folder, zipped or not, where the user chooses

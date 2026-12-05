@@ -740,6 +740,8 @@ export interface ToastNotice {
   done?: boolean;
   /** One button, such as Show, that opens what the toast is about. */
   action?: { label: string; onPress: () => void };
+  /** Shows ✕: the toast stays until it's pressed, for errors and anything worth reading in full. */
+  onClose?: () => void;
 }
 
 /**
@@ -750,13 +752,13 @@ export interface ToastNotice {
 export function Toast({ notice, onGone }: { notice?: ToastNotice; onGone?: () => void }) {
   const toast = useToast(notice, (n) => n.n, onGone);
   if (!toast) return null;
-  const { text, done, action } = toast.content;
+  const { text, done, action, onClose } = toast.content;
   // On the page itself, not inside a pane: a moving or animated parent would shift what "the middle" means.
   return createPortal(
     <div
       key={toast.key}
       role={done ? "status" : "alert"}
-      className={`${toast.className} fixed bottom-24 left-1/2 z-40 flex w-max max-w-[min(92vw,30rem)] items-center gap-2.5 rounded-[22px] bg-foreground py-2.5 pl-2.5 ${action ? "pr-2" : "pr-5"} text-[14px] font-medium text-panel md:bottom-8`}
+      className={`${toast.className} fixed bottom-24 left-1/2 z-[70] flex w-max max-w-[min(92vw,30rem)] items-center gap-2.5 rounded-[22px] bg-foreground py-2.5 pl-2.5 ${action || onClose ? "pr-1.5" : "pr-5"} text-[14px] font-medium text-panel md:bottom-8`}
     >
       <svg viewBox="0 0 20 20" className="size-6 shrink-0 self-start overflow-visible" aria-hidden>
         <circle cx="10" cy="10" r="10" className={`copied-ring ${done ? "fill-accent-fill" : "fill-danger"}`} />
@@ -771,6 +773,11 @@ export function Toast({ notice, onGone }: { notice?: ToastNotice; onGone?: () =>
       {action && (
         <button onClick={action.onPress} className="shrink-0 rounded-full px-3 py-1 font-semibold underline underline-offset-2 hover:bg-panel/15">
           {action.label}
+        </button>
+      )}
+      {onClose && (
+        <button onClick={onClose} aria-label="Dismiss" title="Dismiss" className="flex size-8 shrink-0 items-center justify-center self-start rounded-full -my-1 hover:bg-panel/15">
+          <CloseIcon size={18} />
         </button>
       )}
     </div>,
