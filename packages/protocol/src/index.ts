@@ -5,7 +5,7 @@ import { z } from "zod";
  * Bump PROTOCOL_VERSION on any incompatible change; the server refuses
  * clients that speak a different version instead of misinterpreting them.
  */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 export const DEFAULT_LAN_PORT = 4545;
 
 /**
@@ -71,10 +71,16 @@ export interface KnownDevice extends Device {
   /** When its profile photo was last set, if it has one: fetch it from routes.deviceAvatar. */
   avatarAt?: number;
   /**
-   * Another computer's LANDrop, joined with Devices → Join: only this computer's own user chats with it,
-   * and only this computer's own devices are told about it.
+   * A device this computer's user paired with: only this computer's own window chats with it, in `pair:<id>`,
+   * and only that window is told about it.
    */
-  computer?: true;
+  paired?: true;
+  /** A paired device that's on this Wi-Fi with LANDrop running now. */
+  here?: boolean;
+  /** A paired device one side unpaired: its history stays readable, nothing can be sent. */
+  unpaired?: true;
+  /** When it was last paired again after an unpairing, so the chat can show where it picked up. */
+  repairedAt?: number;
 }
 
 /** Profile photos are small squares made in the browser; anything bigger is refused. */
@@ -87,8 +93,8 @@ export interface NetworkDevice {
   name?: string;
   /** A best guess from its name and hardware address; absent when there's nothing to go on. */
   kind?: NetworkDeviceKind;
-  /** Set when this device is itself running LANDrop: another computer's LANDrop to join. */
-  landrop?: { name: string; url: string };
+  /** Set when this device is itself running LANDrop: one to pair with. `id` comes from its announcement. */
+  landrop?: { name: string; url: string; id?: string };
 }
 
 export type NetworkDeviceKind = "router" | "phone" | "computer";
@@ -106,6 +112,15 @@ export function privateChatId(a: string, b: string): string {
   return `dm:${first}:${second}`;
 }
 
+/** The chat with a paired device: one per device, named after it, on every Wi-Fi. */
+export function pairChatId(deviceId: string): string {
+  return `pair:${deviceId}`;
+}
+
+export function isPairChat(chatId: string): boolean {
+  return /^pair:[0-9a-f]{32}$/.test(chatId);
+}
+
 /** "everyone" for the group, the two device ids for a private chat, undefined for anything malformed. */
 export function chatMembers(chatId: string): "everyone" | [string, string] | undefined {
   if (chatId === GROUP_CHAT_ID) return "everyone";
@@ -116,7 +131,7 @@ export function chatMembers(chatId: string): "everyone" | [string, string] | und
 /** A group's id is also its chat id. Its members aren't in the id: only the host knows them. */
 export const isGroupId = (id: string) => /^grp:[0-9a-f]{32}$/.test(id);
 
-const ChatIdSchema = z.string().refine((id) => chatMembers(id) !== undefined || isGroupId(id), "Unknown chat");
+const ChatIdSchema = z.string().refine((id) => chatMembers(id) !== undefined || isGroupId(id) || isPairChat(id), "Unknown chat");
 
 // ---------- Groups ----------
 
@@ -186,24 +201,64 @@ export type PasskeyRestoreRequest = z.input<typeof PasskeyRestoreRequestSchema>;
 export const RenameNetworkDeviceRequestSchema = z.object({ address: z.string().max(45), name: z.string().trim().max(MAX_DEVICE_NAME_LENGTH) });
 export type RenameNetworkDeviceRequest = z.input<typeof RenameNetworkDeviceRequestSchema>;
 
-/** Asks another computer's LANDrop to join this one. */
-export const InviteRequestSchema = z.object({ url: z.string().max(200) });
-export type InviteRequest = z.input<typeof InviteRequestSchema>;
+// ---------- Pairing ----------
+
+/** A device's public key: an uncompressed P-256 point, base64url. Its id is derived from it. */
+const PublicKeySchema = z.string().regex(/^[A-Za-z0-9_-]{87}$/);
+const PairNameSchema = z.string().trim().min(1).max(60);
+export type PairMode = "compare" | "type";
+
 /**
- * What one LANDrop sends another when inviting it: its port (the address is where the request comes from), its
- * user's name and device, and the key both will present on every message between them from now on.
+ * The first step of pairing, from the device whose user tapped Pair. `v` is its protocol version: the other side
+ * refuses an older one with a message saying to update. `port` is where it listens; the address is where the
+ * request comes from.
  */
-export const IncomingInviteSchema = z.object({
+export const PairStartSchema = z.object({
+  requestId: z.string().uuid(),
+  fromId: DeviceIdSchema,
+  name: PairNameSchema,
+  publicKey: PublicKeySchema,
+  v: z.number().int(),
+  mode: z.enum(["compare", "type"]),
   port: z.number().int().min(1).max(65535),
-  name: z.string().trim().min(1).max(60),
-  deviceId: z.string().regex(/^[0-9a-f]{32}$/),
-  key: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
-/** The invited computer's answer: on yes, its user's device and name, which the inviter chats with. */
-export const InviteAnswerSchema = z.union([
-  z.object({ accepted: z.literal(true), deviceId: z.string().regex(/^[0-9a-f]{32}$/), name: z.string().trim().min(1).max(60) }),
-  z.object({ accepted: z.literal(false) }),
-]);
+export type PairStart = z.infer<typeof PairStartSchema>;
+
+/**
+ * The asked device's answer once its user taps Allow: its key and a commitment to its random value, sent before it
+ * sees the asker's, so neither side can steer the 6 digits.
+ */
+export const PairCommitSchema = z.object({
+  requestId: z.string().uuid(),
+  fromId: DeviceIdSchema,
+  name: PairNameSchema,
+  publicKey: PublicKeySchema,
+  commitment: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
+export type PairCommit = z.infer<typeof PairCommitSchema>;
+
+/** A side's random value, revealed in turn: the asker's first, then the asked device's, checked against its commitment. */
+export const PairRevealSchema = z.object({ requestId: z.string().uuid(), nonce: z.string().regex(/^[A-Za-z0-9_-]{22}$/) });
+export type PairReveal = z.infer<typeof PairRevealSchema>;
+
+/** Whether this side's person confirmed the digits. Both must say ok before either keeps the other. */
+export const PairConfirmSchema = z.object({ requestId: z.string().uuid(), ok: z.boolean() });
+export type PairConfirm = z.infer<typeof PairConfirmSchema>;
+
+/** From this computer's own window: pair with the LANDrop device that announced `deviceId`. */
+export const PairStartRequestSchema = z.object({ deviceId: DeviceIdSchema, mode: z.enum(["compare", "type"]) });
+/** From this computer's own window, about a pairing in progress: Allow or Decline, then the digits matched or typed. */
+export const PairAnswerRequestSchema = z.object({
+  requestId: z.string().uuid(),
+  allow: z.boolean().optional(),
+  match: z.boolean().optional(),
+  digits: z.string().regex(/^[0-9]{6}$/).optional(),
+});
+/** Paired chats show every message, or only the ones that reached this computer on the Wi-Fi it's on now. */
+export const PairedSettingsSchema = z.object({ pairedHistory: z.enum(["everywhere", "perWifi"]) });
+export type PairedSettings = z.infer<typeof PairedSettingsSchema>;
+export const HistoryAskRequestSchema = z.object({ wantFiles: z.boolean() });
+export const HistoryAnswerRequestSchema = z.object({ requestId: z.string().uuid(), allowed: z.boolean() });
 
 export const MAX_LOUNGE_NAME_LENGTH = 40;
 
@@ -397,10 +452,7 @@ export const MAX_LIVE_DRAFT = 300;
  * are fetched afterwards from routes.peerFile and only kept if they match `sha256`; a streamed one is
  * fetched from there, a range at a time, each time someone opens it.
  */
-export const PeerEventSchema = z.union([
-  z.object({
-    type: z.literal("message"),
-    message: z.object({
+const PeerMessageSchema = z.object({
       id: z.string().uuid(),
       chatId: z.string().max(200),
       createdAt: z.number().int().nonnegative(),
@@ -421,8 +473,14 @@ export const PeerEventSchema = z.union([
       replyTo: z
         .object({ id: z.string().uuid(), senderId: z.string().max(64).optional(), senderName: z.string().max(200), preview: z.string().max(200) })
         .optional(),
-    }),
-  }),
+    });
+
+/** A message of a restored history: either side may have sent it, so it says who, by long-term device id. */
+const HistoryMessageSchema = PeerMessageSchema.omit({ chatId: true }).extend({ senderId: DeviceIdSchema });
+export type HistoryMessage = z.infer<typeof HistoryMessageSchema>;
+
+export const PeerEventSchema = z.union([
+  z.object({ type: z.literal("message"), message: PeerMessageSchema }),
   z.object({ type: z.literal("delete"), messageId: z.string().uuid() }),
   /** A file streamed from the sender's device left with it, or came back when they shared it again. */
   z.object({ type: z.literal("offline"), messageId: z.string().uuid() }),
@@ -439,6 +497,20 @@ export const PeerEventSchema = z.union([
   z.object({ type: z.literal("clip:unshare"), id: z.string().uuid() }),
   /** Its user copied an entry this computer's user shared. */
   z.object({ type: z.literal("clip:copied"), id: z.string().uuid(), at: z.number().int().nonnegative() }),
+  /** Its user unpaired: keep the history, send nothing more. */
+  z.object({ type: z.literal("unpair") }),
+  /** Its user asks for this side's copy of the chat. Nothing is sent until this computer's user allows it. */
+  z.object({ type: z.literal("history:request"), requestId: z.string().uuid(), wantFiles: z.boolean() }),
+  /** The answer to a history request, with how much is coming. */
+  z.object({
+    type: z.literal("history:answer"),
+    requestId: z.string().uuid(),
+    allowed: z.boolean(),
+    total: z.number().int().nonnegative().optional(),
+    bytes: z.number().int().nonnegative().optional(),
+  }),
+  /** Part of an allowed history, oldest first; `done` on the last. */
+  z.object({ type: z.literal("history:batch"), requestId: z.string().uuid(), messages: z.array(HistoryMessageSchema).max(200), done: z.boolean() }),
 ]);
 export type PeerEvent = z.infer<typeof PeerEventSchema>;
 
@@ -639,6 +711,22 @@ export type ServerEvent =
   /** To the tab holding a live file: PUT bytes [start, end] (inclusive) of it to routes.streamData(requestId). */
   | { type: "stream:request"; requestId: string; messageId: string; start: number; end: number }
   | { type: "attachment:progress"; messageId: string; bytesReceived: number; bytesPerSecond: number }
+  /** To this computer's own window: another device asks to pair. Kept until answered, cancelled or expired. */
+  | { type: "pair:incoming"; requestId: string; name: string; mode: PairMode }
+  /** To this computer's own window: the 6 digits for a pairing in progress, once both random values are known. */
+  | { type: "pair:code"; requestId: string; digits: string; mode: PairMode; asker: boolean }
+  /** To this computer's own window: waiting for the other side. */
+  | { type: "pair:waiting"; requestId: string; name: string; mode: PairMode }
+  /** To this computer's own window: paired; the chat is there now. */
+  | { type: "pair:done"; requestId: string; device: KnownDevice }
+  /** To this computer's own window: the pairing stopped. */
+  | { type: "pair:failed"; requestId: string; reason: "declined" | "mismatch" | "tries" | "expired" | "cancelled" | "outdated" | "unreachable"; triesLeft?: number }
+  /** To this computer's own window: wrong digits typed; this many tries are left. */
+  | { type: "pair:retry"; requestId: string; triesLeft: number }
+  /** To this computer's own window: a paired device asks for its copy of the chat. */
+  | { type: "history:asked"; requestId: string; deviceId: string; total: number; bytes: number }
+  /** To this computer's own window: how a history restore is going, or its answer. */
+  | { type: "history:progress"; chatId: string; got: number; total: number; declined?: true }
   | { type: "error"; message: string };
 
 // ---------- HTTP routes ----------
@@ -654,16 +742,31 @@ export const routes = {
   feedback: `${API_PREFIX}/feedback`,
   /** GET → { devices: NetworkDevice[] }: what else is on the host's network, minus devices using LANDrop. Takes a few seconds. */
   network: `${API_PREFIX}/network`,
-  /**
-   * POST { url } (host only) → { deviceId }: asks the LANDrop at `url` to join this one. Answers once
-   * its user accepts, with the device to chat with there; 403 if they decline, 504 if nobody answers.
-   */
-  invite: `${API_PREFIX}/invite`,
-  /** POST IncomingInvite → InviteAnswer: another LANDrop asks this computer's user to join it. */
-  inviteIncoming: `${API_PREFIX}/invite/incoming`,
-  /** POST PeerEvent, with "authorization: Peer <key>" → 204: news from a joined computer about the chat with it. */
+  /** POST PairStartRequest (this computer's window only) → { requestId }: asks an announced LANDrop to pair. */
+  pairStart: `${API_PREFIX}/pair/start`,
+  /** POST PairStart (another LANDrop) → 202: someone asks this computer's user to pair. */
+  pairIncoming: `${API_PREFIX}/pair/incoming`,
+  /** POST PairCommit (the asked LANDrop, to the asker) → PairReveal: its user allowed; the asker reveals first. */
+  pairCommit: `${API_PREFIX}/pair/commit`,
+  /** POST PairReveal (the asker, to the asked LANDrop) → PairReveal: the asked side reveals its value in turn. */
+  pairReveal: `${API_PREFIX}/pair/reveal`,
+  /** POST PairConfirm (either LANDrop, to the other) → 204: its person confirmed the digits, or didn't. */
+  pairConfirm: `${API_PREFIX}/pair/confirm`,
+  /** POST PairAnswerRequest (this computer's window only) → 204. */
+  pairAnswer: `${API_PREFIX}/pair/answer`,
+  /** POST { requestId } (this computer's window, or the other LANDrop) → 204: stop a pairing. */
+  pairCancel: `${API_PREFIX}/pair/cancel`,
+  /** GET → PairedSettings; PUT PairedSettings (this computer's window only). */
+  pairedSettings: `${API_PREFIX}/paired/settings`,
+  /** POST (this computer's window only) → 204: unpair from that device. */
+  unpair: (id: string) => `${API_PREFIX}/paired/${id}/unpair`,
+  /** POST HistoryAskRequest (this computer's window only) → 204: ask that device for its copy of the chat. */
+  historyAsk: (id: string) => `${API_PREFIX}/paired/${id}/history/ask`,
+  /** POST HistoryAnswerRequest (this computer's window only) → 204: allow or decline that device's request. */
+  historyAnswer: (id: string) => `${API_PREFIX}/paired/${id}/history/answer`,
+  /** POST PeerEvent, signed by a paired device → 204: news from it about the chat with it. */
   peerEvents: `${API_PREFIX}/peer/events`,
-  /** GET, with "authorization: Peer <key>" (and optionally Range) → the bytes of a file sent to that computer, stored or streamed. */
+  /** GET, signed by a paired device (and optionally Range) → the bytes of a file in the chat with it. */
   peerFile: (id: string) => `${API_PREFIX}/peer/files/${id}`,
   /** POST RenameNetworkDeviceRequest (host only) → 200: names a device the last scan found. */
   networkName: `${API_PREFIX}/network/name`,
