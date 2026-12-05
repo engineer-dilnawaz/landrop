@@ -387,7 +387,7 @@ export async function buildApp({
       },
       onUnreachable: (id) => {
         // Bonjour finds it wherever it is when it can be heard; a scan is the fallback, at most once a minute.
-        if (heard.has(id) || Date.now() - lastFallbackScan < FALLBACK_SCAN_MS) return;
+        if (!app.server.listening || heard.has(id) || Date.now() - lastFallbackScan < FALLBACK_SCAN_MS) return;
         lastFallbackScan = Date.now();
         void scanNetwork((app.server.address() as { port: number }).port)
           .then((devices) => {
@@ -438,10 +438,17 @@ export async function buildApp({
   };
   if (paired) {
     const stopHearing = paired.discovery.onSeen((d) => {
-      heard.set(d.id, d);
-      if (!paired.contacts.byId(d.id)) return;
-      paired.contacts.seen(d.id, d.url);
-      pairedChat?.reachable(d.id);
+      const wasHere = heard.has(d.id);
+      if (d.gone) heard.delete(d.id);
+      else heard.set(d.id, d);
+      const device = paired.contacts.byId(d.id);
+      if (!device) return;
+      if (!d.gone) {
+        paired.contacts.seen(d.id, d.url);
+        pairedChat?.reachable(d.id);
+      }
+      // "Here" or "Away" under its name follows what's heard.
+      if (wasHere !== !d.gone) tellWindow({ type: "device:updated", device: listed(paired.contacts.byId(d.id)!) });
     });
     app.addHook("onListen", async () => announce());
     app.addHook("onClose", async () => {
@@ -502,11 +509,19 @@ export async function buildApp({
     // Only worth a word when nothing at all was found: the scan asks devices directly when the table is hidden.
     const blocked = devices.length === 0 && !(await neighboursReadable());
     const names = store.networkNames();
+    // LANDrops heard by Bonjour, to pair with: only this computer's own window pairs.
+    const announced: NetworkDevice[] = authenticate(request).host
+      ? [...heard.values()].map((d) => ({ address: new URL(d.url).hostname, kind: "computer" as const, landrop: { name: d.name, url: d.url, id: d.id } }))
+      : [];
+    const scanned = devices.filter((d) => !announced.some((a) => a.landrop!.url === d.landrop?.url || (d.landrop?.id && a.landrop!.id === d.landrop.id)));
     return {
-      devices: devices.map(({ mac, ...device }) => {
-        const name = names.get(networkKey(device.address, mac));
-        return name ? { ...device, name } : device;
-      }),
+      devices: [
+        ...announced,
+        ...scanned.map(({ mac, ...device }) => {
+          const name = names.get(networkKey(device.address, mac));
+          return name ? { ...device, name } : device;
+        }),
+      ],
       ...(blocked && { localNetworkBlocked: true }),
     };
   });

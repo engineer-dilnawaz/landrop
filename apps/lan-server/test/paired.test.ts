@@ -334,7 +334,7 @@ describe("talking to a paired laptop", () => {
     open.splice(open.indexOf(john), 1);
     await say(me, john, "never delivered");
     expect((await me.window.api("POST", routes.unpair(john.id))).status).toBe(204);
-    const updated = await me.window.waitFor("device:updated", (e) => e.device.id === john.id);
+    const updated = await me.window.waitFor("device:updated", (e) => e.device.id === john.id && !!e.device.unpaired);
     expect(updated.device).toMatchObject({ paired: true, unpaired: true });
     expect((await me.window.api("POST", routes.messages, { chatId: pairChatId(john.id), text: "after" })).status).toBe(403);
     const back = await laptop(bus, "John's MacBook", johnsDir);
@@ -442,6 +442,31 @@ describe("talking to a paired laptop", () => {
       await until(() => texts(meAgain, johnAgain).length === 450, 8000);
       expect(texts(meAgain, johnAgain)).toEqual(texts(johnAgain, meAgain));
     });
+  });
+
+  it("tells the window when a paired laptop comes and goes", async () => {
+    const { bus, me, john } = await laptops();
+    const johnsDir = john.dataDir;
+    await john.close();
+    open.splice(open.indexOf(john), 1);
+    await me.window.waitFor("device:updated", (e) => e.device.id === john.id && e.device.here === false);
+    const back = await laptop(bus, "John's MacBook", johnsDir);
+    open.push(back);
+    await me.window.waitFor("device:updated", (e) => e.device.id === john.id && e.device.here === true);
+  });
+
+  it("lists LANDrops heard on the Wi-Fi in the device picker, with their ids, for the window only", async () => {
+    const bus = fakeDiscovery.bus();
+    const me = await laptop(bus, "Sayyam's Mac", undefined, "home", { scanNetwork: async () => [] });
+    const john = await laptop(bus, "John's MacBook");
+    open.push(me, john);
+    const { devices } = (await (await me.window.api("GET", routes.network)).json()) as { devices: { landrop?: { id?: string; url: string } }[] };
+    expect(devices.find((d) => d.landrop?.id === john.id)?.landrop?.url).toBe(john.base);
+    me.flags.guests = true;
+    const guest = await connect(me.base, "Guest phone");
+    const seenByGuest = (await (await guest.api("GET", routes.network)).json()) as { devices: { landrop?: { id?: string } }[] };
+    expect(seenByGuest.devices.some((d) => d.landrop?.id === john.id)).toBe(false);
+    guest.close();
   });
 
   describe("the chat list", () => {

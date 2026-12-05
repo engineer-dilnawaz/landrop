@@ -81,7 +81,7 @@ export async function laptop(bus: ReturnType<typeof fakeDiscovery.bus>, name: st
   const contacts = await ContactsStore.open(dataDir);
   const discovery = fakeDiscovery(bus);
   const flags = { guests: false };
-  const app = await buildApp({ dataDir: join(dataDir, "networks", networkId), networkId, isHost: () => !flags.guests, paired: { contacts, discovery }, ...options });
+  const app = await buildApp({ dataDir: join(dataDir, "networks", networkId), networkId, isHost: () => !flags.guests, paired: { contacts, discovery }, scanNetwork: async () => [], ...options });
   await app.listen({ host: "127.0.0.1", port: 0 });
   const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
   const window = await connect(base, name);

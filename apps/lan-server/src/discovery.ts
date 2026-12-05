@@ -15,6 +15,8 @@ export interface Seen {
   name: string;
   url: string;
   v: number;
+  /** It stopped announcing: quit, or left the Wi-Fi. */
+  gone?: true;
 }
 
 /**
@@ -45,6 +47,11 @@ export function bonjourDiscovery(): Discovery {
   };
   const browser = bonjour.find({ type: SERVICE_TYPE }, heard);
   browser.on("txt-update", heard);
+  browser.on("down", (service: Service) => {
+    const txt = (service.txt ?? {}) as Record<string, string>;
+    if (!txt.id || txt.id === mine) return;
+    for (const listener of listeners) listener({ id: txt.id, name: txt.name ?? service.name, url: "", v: Number(txt.v) || 0, gone: true });
+  });
   return {
     announce({ id, name, port, v }) {
       mine = id;
@@ -88,6 +95,7 @@ export function fakeDiscovery(bus: Bus): Discovery & { seen(device: Seen): void 
     async stop() {
       listeners.clear();
       bus.delete(me);
+      if (me.last) for (const other of bus) other.hear({ ...me.last, gone: true });
     },
   };
 }
