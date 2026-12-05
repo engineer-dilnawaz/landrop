@@ -1,0 +1,40 @@
+{
+  "a": {
+    "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg3_XzXUqweC9NlJUtR-eORcQhtb4j288Qh05R1Ip-CbmhRANCAAQc1pHMDkCG4LROv1Rpf5U_UALDKa2vQjurGtl6b3d5UANRaHm-TKbE8Oo6K5ZLU-GLnUG5vo9wG28U8zOVgmTC",
+    "publicKey": "BBzWkcwOQIbgtE6_VGl_lT9QAsMpra9CO6sa2Xpvd3lQA1Foeb5MpsTw6jorlktT4YudQbm-j3AbbxTzM5WCZMI",
+    "id": "403b82bc6251217714fd0d8ff192c095"
+  },
+  "b": {
+    "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgCcjYrJQePLncVJLwMK4R-fKk3L0EAx9EWQweUvJS58KhRANCAATk5xsx-G0OaKrIHJ-6F0LyUpCdsWopTKCjw-sgHreFG-_pwa4x66w-mWqPF1II51n-5F3Ftbo1wvpDcjIw2rJQ",
+    "publicKey": "BOTnGzH4bQ5oqsgcn7oXQvJSkJ2xailMoKPD6yAet4Ub7-nBrjHrrD6Zao8XUgjnWf7kXcW1ujXC-kNyMjDaslA",
+    "id": "898bdb3310f0961547f67cc8c8336081"
+  },
+  "deviceIdOfA": "403b82bc6251217714fd0d8ff192c095",
+  "nonceA": "q83vEjRWeJCrze8SNFZ4kA",
+  "nonceB": "AAECAwQFBgcICQoLDA0ODw",
+  "commitB": "lwOgS1bOlYubNwi7eT1nB2fVwKbzH9GK6aLZ2VcN0og",
+  "digits": "523568",
+  "requestId": "6f1c2a4e-8b3d-4f5a-9c7e-1d2b3a4c5e6f",
+  "passkeyCommit": [
+    "VnK4_M4yeUirI7JPGTPpD4Zi-E2jds8ywpc0tmNF2OQ",
+    "EeeDfg_2M4CTeqn6gj4KlqdIWX23-XbufvYZ7cxdHgw"
+  ],
+  "message": {
+    "id": "0b6e1f2a-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "createdAt": 1796486853010,
+    "text": "Hi from the laptop — ünïcode 👋"
+  },
+  "vouchA": "Y597tj5lvkI4Yn_E7LRiYKaECYxUA_deUzEd1peTD4A",
+  "vouchFileA": "gvvxJiLW28jGDw6pBUVpjzE5mJbqoXsMiXPfI-_wcNg",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/peer/events",
+    "body": "{\"sealed\":\"abc\"}",
+    "at": 1796486853010,
+    "nonce": "q83vEjRWeJCrze8SNFZ4kA"
+  },
+  "signatureA": "6kiCmgYG_akKtB_G5r-3ldGZhtSO9kpdjeNPjL4Tv-2c0vCwtVAcuDmJu9ybm4CtR-Mi-wZc7Sbh9ybjl-0UXw",
+  "sharedKey": "cfae0d6ee33d002619c5a6a6689c6e847d7c7496c90fa6875dcb374e1e18949b",
+  "event": "{\"type\":\"message\",\"message\":{\"id\":\"0b6e1f2a-3c4d-4e5f-8a9b-0c1d2e3f4a5b\",\"createdAt\":1796486853010,\"text\":\"Hi from the laptop — ünïcode 👋\",\"chatId\":\"pair:403b82bc6251217714fd0d8ff192c095\"}}",
+  "sealedByA": "hNTihUUX2wxCgSzagVJln14qwHTz0lhnc5eqLbnryBPZGPd0652KE86w1c1YnHznVtgjO817J4C4ALnkgTm4x5cgfbRnxAdc39elY2GxoNeEE18sIBjDWcjqdTOodvL8zmKjJ1M5mv-yj7PG4vfFFpN_8QAKJ8VFbEwYBMyqcgpDWF1mjs0yxFLIwQaaqZgQSDsf-nQOxXajagkpmBPp60Pt13HxTOLtvO-Bi4yui81yTAxvTtRH5m-YYJR9S09Q-LeqGi2MPEeyVhl3kIARRGvboQmrcLTynzEsBBfePjg"
+}

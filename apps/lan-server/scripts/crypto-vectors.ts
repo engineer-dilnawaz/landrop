@@ -1,0 +1,35 @@
+// Writes packages/protocol/fixtures/crypto-vectors.json: values the laptops' pairing crypto makes, for the Android
+// app's tests to match byte for byte. test/crypto-vectors.test.ts checks the file still matches this code.
+// Run: npx tsx scripts/crypto-vectors.ts
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { commit, deviceIdOf, digits, exportPrivateKey, newIdentity, ownMessageKey, passkeyCommit, seal, sharedKey, sign, vouch } from "../src/pair-crypto.js";
+
+const a = newIdentity();
+const b = newIdentity();
+const [nonceA, nonceB] = ["q83vEjRWeJCrze8SNFZ4kA", "AAECAwQFBgcICQoLDA0ODw"];
+const requestId = "6f1c2a4e-8b3d-4f5a-9c7e-1d2b3a4c5e6f";
+const message = { id: "0b6e1f2a-3c4d-4e5f-8a9b-0c1d2e3f4a5b", createdAt: 1796486853010, text: "Hi from the laptop — ünïcode 👋" };
+const request = { method: "POST", path: "/api/v1/peer/events", body: '{"sealed":"abc"}', at: 1796486853010, nonce: nonceA };
+const event = JSON.stringify({ type: "message", message: { ...message, chatId: `pair:${a.id}` } });
+
+const vectors = {
+  a: { privateKey: exportPrivateKey(a.privateKey), publicKey: a.publicKey, id: a.id },
+  b: { privateKey: exportPrivateKey(b.privateKey), publicKey: b.publicKey, id: b.id },
+  deviceIdOfA: deviceIdOf(a.publicKey),
+  nonceA,
+  nonceB,
+  commitB: commit(b.publicKey, nonceB),
+  digits: digits(a.publicKey, b.publicKey, nonceA, nonceB),
+  requestId,
+  passkeyCommit: [0, 1].map((bit) => passkeyCommit(nonceA, requestId, 7, a.publicKey, b.publicKey, bit)),
+  message,
+  vouchA: vouch(ownMessageKey(a), message),
+  vouchFileA: vouch(ownMessageKey(a), { id: message.id, createdAt: message.createdAt, sha256: "ab".repeat(32) }),
+  request,
+  signatureA: sign(a.privateKey, request),
+  sharedKey: sharedKey(a, b.publicKey).toString("hex"),
+  event,
+  sealedByA: seal(sharedKey(a, b.publicKey), event, `landrop-event:${a.id}`),
+};
+writeFileSync(join(import.meta.dirname, "../../../packages/protocol/fixtures/crypto-vectors.json"), JSON.stringify(vectors, null, 2) + "\n");
