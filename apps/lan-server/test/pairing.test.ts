@@ -1,0 +1,162 @@
+import { routes, type ServerEvent } from "@landrop/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+import { fakeDiscovery } from "../src/discovery.js";
+import { connect, laptop, type Laptop } from "./peers.js";
+
+const open: Laptop[] = [];
+afterEach(async () => {
+  for (const l of open.splice(0)) await l.close();
+});
+async function two() {
+  const bus = fakeDiscovery.bus();
+  const me = await laptop(bus, "Sayyam's Mac");
+  const john = await laptop(bus, "John's MacBook");
+  open.push(me, john);
+  return { me, john, bus };
+}
+const json = async <T>(res: Response | Promise<Response>) => {
+  const r = await res;
+  if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
+  return (r.status === 204 ? undefined : r.json()) as T;
+};
+/** I tap Pair on John's laptop and John taps Allow; both windows then show the digits. */
+async function untilDigits(me: Laptop, john: Laptop, mode: "compare" | "type") {
+  const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id, mode }));
+  const incoming = await john.window.waitFor("pair:incoming", (e) => e.requestId === requestId);
+  expect(incoming).toMatchObject({ name: "Sayyam's Mac", mode });
+  await json(john.window.api("POST", routes.pairAnswer, { requestId, allow: true }));
+  const mine = await me.window.waitFor("pair:code", (e) => e.requestId === requestId);
+  const johns = await john.window.waitFor("pair:code", (e) => e.requestId === requestId);
+  return { requestId, mine, johns };
+}
+const pairedIn = (l: Laptop) => l.contacts.paired().map((d) => d.id);
+
+describe("pairing two laptops", () => {
+  it("compare: both screens show the same digits, and when both say they match each keeps the other", async () => {
+    const { me, john } = await two();
+    const { requestId, mine, johns } = await untilDigits(me, john, "compare");
+    expect(mine.digits).toMatch(/^\d{6}$/);
+    expect(johns.digits).toBe(mine.digits);
+    await json(me.window.api("POST", routes.pairAnswer, { requestId, match: true }));
+    expect(pairedIn(me)).toEqual([]); // not before John says so too
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, match: true }));
+    const done = await me.window.waitFor("pair:done", (e) => e.requestId === requestId);
+    await john.window.waitFor("pair:done", (e) => e.requestId === requestId);
+    expect(done.device).toMatchObject({ id: john.id, name: "John's MacBook", paired: true });
+    expect(pairedIn(me)).toEqual([john.id]);
+    expect(pairedIn(john)).toEqual([me.id]);
+  });
+
+  it("compare: when one person says the digits differ, it stops on both sides and nothing is kept", async () => {
+    const { me, john } = await two();
+    const { requestId } = await untilDigits(me, john, "compare");
+    await json(me.window.api("POST", routes.pairAnswer, { requestId, match: true }));
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, match: false }));
+    await me.window.waitFor("pair:failed", (e) => e.requestId === requestId && e.reason === "mismatch");
+    await john.window.waitFor("pair:failed", (e) => e.requestId === requestId && e.reason === "mismatch");
+    expect(pairedIn(me)).toEqual([]);
+    expect(pairedIn(john)).toEqual([]);
+  });
+
+  it("type: John types the digits shown on my screen and we're paired", async () => {
+    const { me, john } = await two();
+    const { requestId, mine, johns } = await untilDigits(me, john, "type");
+    expect(mine.asker).toBe(true);
+    expect(johns.asker).toBe(false);
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, digits: mine.digits }));
+    await me.window.waitFor("pair:done", (e) => e.requestId === requestId);
+    await john.window.waitFor("pair:done", (e) => e.requestId === requestId);
+    expect(pairedIn(me)).toEqual([john.id]);
+  });
+
+  it("type: three wrong tries cancel it on both sides", async () => {
+    const { me, john } = await two();
+    const { requestId, mine } = await untilDigits(me, john, "type");
+    const wrong = mine.digits === "000000" ? "111111" : "000000";
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, digits: wrong }));
+    await john.window.waitFor("pair:retry", (e) => e.triesLeft === 2);
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, digits: wrong }));
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, digits: wrong }));
+    await john.window.waitFor("pair:failed", (e) => e.reason === "tries");
+    await me.window.waitFor("pair:failed", (e) => e.reason === "tries");
+    expect(pairedIn(john)).toEqual([]);
+  });
+
+  // The digits prove nobody sits in the middle only if they're never sent: each side works them out.
+  it("never sends the digits between the laptops", async () => {
+    const { me, john } = await two();
+    const bodies: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      if (typeof init?.body === "string" && !String(input).includes(routes.pairAnswer)) bodies.push(init.body);
+      return realFetch(input, init);
+    };
+    try {
+      const { requestId, mine } = await untilDigits(me, john, "type");
+      await json(john.window.api("POST", routes.pairAnswer, { requestId, digits: mine.digits }));
+      await me.window.waitFor("pair:done");
+      expect(bodies.length).toBeGreaterThan(2);
+      for (const body of bodies) expect(body).not.toContain(mine.digits);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("tells me when John declines", async () => {
+    const { me, john } = await two();
+    const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id, mode: "compare" }));
+    await john.window.waitFor("pair:incoming");
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, allow: false }));
+    await me.window.waitFor("pair:failed", (e) => e.requestId === requestId && e.reason === "declined");
+  });
+
+  // A device in the middle would have to change its random value after seeing mine; the commitment catches it.
+  it("fails when the revealed value doesn't match the commitment", async () => {
+    const { me, john } = await two();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      if (String(input).endsWith(routes.pairReveal) && typeof init?.body === "string") {
+        const body = JSON.parse(init.body) as { nonce: string };
+        init = { ...init, body: JSON.stringify({ ...body, nonce: "A".repeat(22) }) };
+      }
+      return realFetch(input, init);
+    };
+    try {
+      const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id, mode: "compare" }));
+      await john.window.waitFor("pair:incoming");
+      await json(john.window.api("POST", routes.pairAnswer, { requestId, allow: true }));
+      await me.window.waitFor("pair:failed", (e) => e.requestId === requestId && e.reason === "mismatch");
+      expect(me.window.events.some((e) => e.type === "pair:code")).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("refuses a LANDrop that's too old, saying to update it", async () => {
+    const { me, bus } = await two();
+    const old = fakeDiscovery(bus);
+    old.announce({ id: "9".repeat(32), name: "Old Mac", port: 9, v: 9 });
+    const res = await me.window.api("POST", routes.pairStart, { deviceId: "9".repeat(32), mode: "compare" });
+    expect(res.status).toBe(426);
+    expect(((await res.json()) as { message: string }).message).toBe("That device needs the latest LANDrop. Update it there, then try again.");
+    await old.stop();
+  });
+
+  it("lets only this laptop's own window start a pairing", async () => {
+    const { me, john } = await two();
+    me.flags.guests = true;
+    const guest = await connect(me.base, "Guest phone");
+    expect((await guest.api("POST", routes.pairStart, { deviceId: john.id, mode: "compare" })).status).toBe(403);
+    guest.close();
+  });
+
+  it("shows the request when John opens his window later", async () => {
+    const { me, john } = await two();
+    john.window.close();
+    const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id, mode: "compare" }));
+    const later = await connect(john.base, "John's MacBook");
+    const incoming: ServerEvent = await later.waitFor("pair:incoming", (e) => e.requestId === requestId);
+    expect(incoming).toMatchObject({ name: "Sayyam's Mac" });
+    later.close();
+  });
+});

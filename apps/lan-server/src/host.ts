@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { buildApp, type AppOptions } from "./app.js";
+import { ContactsStore } from "./contacts.js";
+import { bonjourDiscovery, type Discovery } from "./discovery.js";
 import { currentNetwork, type Network } from "./network.js";
 import { cleanStart } from "./reset.js";
 
@@ -10,7 +12,9 @@ const NETWORK_CHECK_MS = 10_000;
 /** Where history goes while the computer isn't on any network. */
 const NO_NETWORK = "no-network";
 
-type HostOptions = Omit<AppOptions, "dataDir"> & {
+type HostOptions = Omit<AppOptions, "dataDir" | "paired"> & {
+  /** How this laptop finds its paired devices; Bonjour unless a test gives its own. */
+  discovery?: Discovery;
   /** Each network's history is kept in its own folder under here. */
   dataDir: string;
   port: number;
@@ -37,14 +41,18 @@ export async function startHost({
   onNetworkChange,
   extraResetFiles = [],
   onReset,
+  discovery = bonjourDiscovery(),
   ...options
 }: HostOptions) {
   if (await cleanStart(dataDir, extraResetFiles)) onReset?.();
+  // Paired devices and their chats aren't any one network's: kept open while the networks' histories come and go.
+  const contacts = await ContactsStore.open(dataDir, options.onStorageProblem);
+  const paired = { contacts, discovery };
   let network = await readNetwork();
   let current = network ? idOf(network) : NO_NETWORK;
   const open = async (id: string) => {
     if (network) await adoptHistoryByAddress(dataDir, network);
-    const app = await buildApp({ ...options, dataDir: join(dataDir, "networks", id), networkId: id });
+    const app = await buildApp({ ...options, dataDir: join(dataDir, "networks", id), networkId: id, paired });
     await app.listen({ host: "0.0.0.0", port });
     return app;
   };
@@ -80,6 +88,8 @@ export async function startHost({
       clearInterval(timer);
       await switching;
       await app?.close();
+      await discovery.stop();
+      contacts.close();
     },
   };
 }

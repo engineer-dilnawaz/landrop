@@ -245,6 +245,12 @@ export type PairReveal = z.infer<typeof PairRevealSchema>;
 export const PairConfirmSchema = z.object({ requestId: z.string().uuid(), ok: z.boolean() });
 export type PairConfirm = z.infer<typeof PairConfirmSchema>;
 
+/** Stops a pairing: from this computer's window (cancelled), or from the other LANDrop, saying why it stopped there. */
+export const PairCancelSchema = z.object({
+  requestId: z.string().uuid(),
+  reason: z.enum(["declined", "mismatch", "tries", "expired", "cancelled"]).optional(),
+});
+
 /** From this computer's own window: pair with the LANDrop device that announced `deviceId`. */
 export const PairStartRequestSchema = z.object({ deviceId: DeviceIdSchema, mode: z.enum(["compare", "type"]) });
 /** From this computer's own window, about a pairing in progress: Allow or Decline, then the digits matched or typed. */
@@ -748,13 +754,13 @@ export const routes = {
   pairIncoming: `${API_PREFIX}/pair/incoming`,
   /** POST PairCommit (the asked LANDrop, to the asker) → PairReveal: its user allowed; the asker reveals first. */
   pairCommit: `${API_PREFIX}/pair/commit`,
-  /** POST PairReveal (the asker, to the asked LANDrop) → PairReveal: the asked side reveals its value in turn. */
+  /** POST PairReveal (the asked LANDrop, to the asker) → 204: its value in turn, checked against its commitment. */
   pairReveal: `${API_PREFIX}/pair/reveal`,
   /** POST PairConfirm (either LANDrop, to the other) → 204: its person confirmed the digits, or didn't. */
   pairConfirm: `${API_PREFIX}/pair/confirm`,
   /** POST PairAnswerRequest (this computer's window only) → 204. */
   pairAnswer: `${API_PREFIX}/pair/answer`,
-  /** POST { requestId } (this computer's window, or the other LANDrop) → 204: stop a pairing. */
+  /** POST { requestId, reason? } (this computer's window, or the other LANDrop) → 204: stop a pairing. */
   pairCancel: `${API_PREFIX}/pair/cancel`,
   /** GET → PairedSettings; PUT PairedSettings (this computer's window only). */
   pairedSettings: `${API_PREFIX}/paired/settings`,

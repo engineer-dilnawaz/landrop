@@ -44,6 +44,7 @@ import {
   type Attachment,
   type Device,
   type FolderFile,
+  type KnownDevice,
   type Message,
   type NetworkDevice,
   type ServerEvent,
@@ -56,6 +57,9 @@ import { FolderIndex } from "./folder.js";
 import { zipFolder } from "./zip.js";
 import { isAllowedOrigin } from "./origin.js";
 import { verifyAssertion, verifyRegistration } from "./passkey.js";
+import type { ContactsStore, PairedDevice } from "./contacts.js";
+import type { Discovery, Seen } from "./discovery.js";
+import { registerPairing } from "./pairing.js";
 
 export interface AppOptions {
   dataDir: string;
@@ -94,6 +98,11 @@ export interface AppOptions {
    * the feedback route answers that it is not available.
    */
   onFeedback?: (feedback: Feedback & { platform: string }) => Promise<boolean>;
+  /**
+   * The devices this laptop paired with, and how it finds them: kept by the host across Wi-Fi changes. Without it
+   * (the terminal server, most tests) there is no pairing.
+   */
+  paired?: { contacts: ContactsStore; discovery: Discovery };
   /** The history file couldn't be saved to (disk full, access refused) or had vanished; the host app tells its user. */
   onStorageProblem?: (problem: StorageProblem) => void;
   /** Something new in the Notifications tab of this computer's own LANDrop, worded, so the host app can show an alert. */
@@ -147,6 +156,7 @@ export async function buildApp({
   onNotification,
   onFeedback,
   onStorageProblem,
+  paired,
 }: AppOptions) {
   const app = Fastify({
     // Shutdown must not wait on a client that never finishes reading a response (e.g. a sleeping phone).
@@ -310,6 +320,54 @@ export async function buildApp({
     ...(networkId && { network: networkId }),
   }));
 
+  // ---------- Paired devices ----------
+
+  /** The LANDrops announcing themselves on this Wi-Fi now, by id. */
+  const heard = new Map<string, Seen>();
+  const tellWindow = (event: ServerEvent) => {
+    const data = JSON.stringify(event);
+    for (const [socket, s] of sessions) if (s.host && !s.background && socket.readyState === socket.OPEN) socket.send(data);
+  };
+  /** This laptop's name to other LANDrops: its window's, or the computer's until the window has opened. */
+  const selfName = () => [...sessions.values()].find((s) => s.host)?.device.name ?? hostname().replace(/\.local$/, "");
+  const port = () => (app.server.address() as { port: number }).port;
+  const listed = (d: PairedDevice): KnownDevice => ({
+    id: d.id,
+    name: d.name,
+    lastSeen: d.lastSeen ?? 0,
+    paired: true,
+    here: heard.has(d.id),
+    ...(d.unpaired && { unpaired: true as const }),
+    ...(d.repairedAt && { repairedAt: d.repairedAt }),
+  });
+  const announce = () => paired && app.server.listening && paired.discovery.announce({ id: paired.contacts.identity().id, name: selfName(), port: port(), v: PROTOCOL_VERSION });
+  const pairing =
+    paired &&
+    registerPairing(app, {
+      contacts: paired.contacts,
+      tellWindow,
+      windowOnly: (request) => {
+        if (!authenticate(request).host) throw new HttpError(403, "Only this computer's own LANDrop can do that");
+      },
+      heard: (id) => heard.get(id),
+      selfName,
+      port,
+      addressOf: (request) => normalizeAddress(request.socket.remoteAddress),
+      onPaired: () => {},
+      listed,
+    });
+  if (paired) {
+    const stopHearing = paired.discovery.onSeen((d) => {
+      heard.set(d.id, d);
+      if (paired.contacts.byId(d.id)) paired.contacts.seen(d.id, d.url);
+    });
+    app.addHook("onListen", async () => announce());
+    app.addHook("onClose", async () => {
+      stopHearing();
+      pairing?.close();
+    });
+  }
+
   // Read on each request: the host may have changed networks since it started.
   app.get(routes.join, async () => ({ urls: joinUrls((app.server.address() as { port: number }).port) }));
   // Only this computer's own app may ask; guests' browsers get nothing.
@@ -467,7 +525,11 @@ export async function buildApp({
             notifications: session.background ? [] : store.notificationsFor(session.device.id),
           });
           if (session.background) return;
-          if (isHost(request.socket.remoteAddress)) hostDeviceIds.add(session.device.id);
+          if (isHost(request.socket.remoteAddress)) {
+            hostDeviceIds.add(session.device.id);
+            for (const event of pairing?.waiting() ?? []) reply(event);
+            announce();
+          }
           if (message.viaQr) broadcast({ type: "qr:scanned", scans: qrScans });
           if (isNew) {
             for (const other of store.directory()) {
