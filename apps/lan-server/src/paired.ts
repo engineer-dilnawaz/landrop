@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { pairChatId, PeerEventSchema, routes, type Attachment, type ChatRead, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
+import { pairChatId, PeerEventSchema, routes, type Attachment, type ChatRead, type HistoryMessage, type Message, type PeerEvent, type ServerEvent } from "@landrop/protocol";
 import { HttpError } from "./chat.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
 import { signedHeaders, verify } from "./pair-crypto.js";
@@ -19,6 +19,9 @@ const RETRY_MS = 15_000;
 const SEND_TIMEOUT_MS = 10_000;
 /** Typing that can't reach the other laptop in this long is dropped: stale news of typing is wrong news. */
 const TYPING_TIMEOUT_MS = 3_000;
+/** A history goes in parts of at most this many messages and about this many bytes, well under a request's limit. */
+const HISTORY_BATCH = 200;
+const HISTORY_BATCH_BYTES = 512 * 1024;
 
 /** This laptop's own window, as the chat sees it on this Wi-Fi. */
 export interface WindowSession {
@@ -105,7 +108,8 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   /** Files from a paired device that haven't arrived yet: tried again whenever it's reachable. */
   const fetchWaiting = (device: PairedDevice) => {
     for (const m of contacts.messages(pairChatId(device.id))) {
-      if (m.senderId === device.id && m.attachment?.status === "uploading") void fetchFile(device, m);
+      // A checksum means it's stored on the other side: sent by it, or restored from its copy.
+      if (m.attachment?.sha256 && m.attachment.status === "uploading") void fetchFile(device, m);
     }
   };
 
@@ -178,6 +182,62 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       body,
       signal: AbortSignal.timeout(TYPING_TIMEOUT_MS),
     }).catch(() => {});
+  };
+
+  // ---------- History ----------
+
+  /** Requests for this laptop's copy of a chat, waiting for its user to allow them, by who asked. */
+  const asks = new Map<string, { requestId: string; wantFiles: boolean }>();
+
+  /** What a history gives: the chat's messages as the other side will store them; files only if asked for. */
+  const givable = (device: PairedDevice, wantFiles: boolean): HistoryMessage[] =>
+    contacts.tagged(pairChatId(device.id)).flatMap(({ message: m, network }) => {
+      const file = wantFiles && m.attachment?.status === "ready" && m.attachment.sha256 ? m.attachment : undefined;
+      if (!m.text && !file) return [];
+      const theirId = (id: string | undefined) => (id === "self" ? self.id : id);
+      return [
+        {
+          id: m.id,
+          senderId: theirId(m.senderId)!,
+          createdAt: m.createdAt,
+          network,
+          ...(m.text && { text: m.text }),
+          ...(file && { attachment: { name: file.name, size: file.size, mimeType: file.mimeType, sha256: file.sha256 } }),
+          ...(m.replyTo && { replyTo: { ...m.replyTo, senderId: theirId(m.replyTo.senderId) } }),
+        },
+      ];
+    });
+
+  const progress = (device: PairedDevice, got: number, total: number, declined?: true) =>
+    ctx.tellWindow(() => ({ type: "history:progress", chatId: pairChatId(device.id), got, total, ...(declined && { declined }) }));
+
+  /** Merges part of a history by id: what's already here stays as it is, so asking twice doubles nothing. */
+  const merge = (device: PairedDevice, messages: HistoryMessage[], wantFiles: boolean) => {
+    const chatId = pairChatId(device.id);
+    const ours = (id: string | undefined) => (id === self.id ? "self" : id);
+    for (const m of messages) {
+      const senderId = ours(m.senderId);
+      // Only the two of them talk in this chat.
+      if (senderId !== "self" && senderId !== device.id) continue;
+      const message: Message = {
+        id: m.id,
+        chatId,
+        senderId,
+        senderName: senderId === "self" ? "" : device.name,
+        createdAt: m.createdAt,
+        ...(m.text && { text: m.text }),
+        ...(wantFiles &&
+          m.attachment?.sha256 && {
+            attachment: { name: m.attachment.name, size: m.attachment.size, mimeType: m.attachment.mimeType, sha256: m.attachment.sha256, status: "uploading" as const },
+          }),
+        ...(m.replyTo && { replyTo: { ...m.replyTo, senderId: ours(m.replyTo.senderId) } }),
+      };
+      if (!message.text && !message.attachment) continue;
+      if (contacts.addMessage(message, m.network ?? ctx.networkId)) {
+        ctx.tellWindow((w) => ({ type: "message:created", message: shown(message, w.device) }));
+        void fetchFile(device, message);
+      }
+    }
   };
 
   // ---------- Receiving ----------
@@ -290,8 +350,36 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         ctx.onUnpaired(device.id);
         break;
       }
+      case "history:request": {
+        asks.set(device.id, { requestId: event.requestId, wantFiles: event.wantFiles });
+        const messages = givable(device, event.wantFiles);
+        const bytes = messages.reduce((sum, m) => sum + (m.attachment?.size ?? 0), 0);
+        ctx.tellWindow(() => ({ type: "history:asked", requestId: event.requestId, deviceId: device.id, total: messages.length, bytes }));
+        break;
+      }
+      case "history:answer": {
+        const asked = contacts.historyAsked(device.id);
+        if (asked?.requestId !== event.requestId) break;
+        if (!event.allowed || !event.total) {
+          contacts.setHistoryAsked(device.id, undefined);
+          progress(device, 0, 0, event.allowed ? undefined : true);
+          break;
+        }
+        contacts.setHistoryAsked(device.id, { ...asked, total: event.total });
+        progress(device, asked.got, event.total);
+        break;
+      }
+      case "history:batch": {
+        const asked = contacts.historyAsked(device.id);
+        if (asked?.requestId !== event.requestId) break;
+        merge(device, event.messages, asked.wantFiles);
+        const got = asked.got + event.messages.length;
+        const total = Math.max(asked.total ?? got, got);
+        contacts.setHistoryAsked(device.id, event.done ? undefined : { ...asked, got });
+        progress(device, got, total);
+        break;
+      }
       default:
-        // History comes in a later step; older news is simply heard.
         break;
     }
     return reply.code(204).send();
@@ -301,7 +389,8 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
   app.get<{ Params: { id: string } }>(routes.peerFile(":id"), async (request, reply) => {
     const device = fromPaired(request);
     const message = contacts.message(request.params.id);
-    if (!message || message.chatId !== pairChatId(device.id) || message.senderId !== "self" || message.attachment?.status !== "ready") {
+    // Any file of the chat between the two of them: its own, or one this laptop gives back with a history.
+    if (!message || message.chatId !== pairChatId(device.id) || message.attachment?.status !== "ready") {
       throw new HttpError(404, "No such file");
     }
     return reply.header("content-type", "application/octet-stream").header("content-length", message.attachment.size).send(createReadStream(filePath(message.id)));
@@ -442,6 +531,41 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     typing(chatId: string, typing: boolean, draft: string | undefined, attachments: string | undefined) {
       const device = contacts.byId(chatId.slice("pair:".length));
       if (device) typingTo(device, { type: "typing", typing, ...(draft !== undefined && { draft }), ...(attachments && { attachments }) });
+    },
+
+    /** This laptop's user asks a paired device for its copy of the chat; one request at a time. */
+    askHistory(id: string, wantFiles: boolean) {
+      const device = contacts.byId(id);
+      if (!device) throw new HttpError(404, "Not a paired device");
+      if (device.unpaired) throw new HttpError(403, "You're no longer paired with that device. Pair again to ask.");
+      const requestId = randomUUID();
+      contacts.setHistoryAsked(id, { requestId, wantFiles, got: 0 });
+      tell(id, { type: "history:request", requestId, wantFiles });
+    },
+
+    /** This laptop's user allowed or declined a paired device's request; allowed, the chat goes in parts, oldest first. */
+    answerHistory(id: string, requestId: string, allowed: boolean) {
+      const device = contacts.byId(id);
+      const ask = asks.get(id);
+      if (!device || ask?.requestId !== requestId) throw new HttpError(404, "That request isn't waiting any more");
+      asks.delete(id);
+      if (!allowed || device.unpaired) return tell(id, { type: "history:answer", requestId, allowed: false });
+      const messages = givable(device, ask.wantFiles);
+      const bytes = messages.reduce((sum, m) => sum + (m.attachment?.size ?? 0), 0);
+      tell(id, { type: "history:answer", requestId, allowed: true, total: messages.length, bytes });
+      // Each part waits in the outbox, so a restart on either side carries on where it stopped.
+      let batch: HistoryMessage[] = [];
+      let size = 0;
+      messages.forEach((m, i) => {
+        batch.push(m);
+        size += JSON.stringify(m).length;
+        const last = i === messages.length - 1;
+        if (last || batch.length === HISTORY_BATCH || size >= HISTORY_BATCH_BYTES) {
+          tell(id, { type: "history:batch", requestId, messages: batch, done: last });
+          batch = [];
+          size = 0;
+        }
+      });
     },
 
     /** This laptop's user unpaired: nothing waiting goes, except the news of it, which the other side hears when it can. */

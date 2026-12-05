@@ -21,6 +21,8 @@ import {
   MAX_TEXT_LENGTH,
   MarkReadRequestSchema,
   PairedSettingsSchema,
+  HistoryAskRequestSchema,
+  HistoryAnswerRequestSchema,
   PROTOCOL_VERSION,
   SubmitChecksumRequestSchema,
   UpdateChatMetaRequestSchema,
@@ -404,6 +406,17 @@ export async function buildApp({
     const device = paired!.contacts.byId(request.params.id);
     if (!device) throw new HttpError(404, "Not a paired device");
     if (!device.unpaired) chat.unpair(device.id);
+    return reply.code(204).send();
+  });
+  app.post<{ Params: { id: string } }>(routes.historyAsk(":id"), async (request, reply) => {
+    const { chat } = windowSession(request);
+    chat.askHistory(request.params.id, parse(HistoryAskRequestSchema, request.body).wantFiles);
+    return reply.code(204).send();
+  });
+  app.post<{ Params: { id: string } }>(routes.historyAnswer(":id"), async (request, reply) => {
+    const { chat } = windowSession(request);
+    const { requestId, allowed } = parse(HistoryAnswerRequestSchema, request.body);
+    chat.answerHistory(request.params.id, requestId, allowed);
     return reply.code(204).send();
   });
   app.get(routes.pairedSettings, async (request) => {

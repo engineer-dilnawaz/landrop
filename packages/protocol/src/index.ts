@@ -482,7 +482,11 @@ const PeerMessageSchema = z.object({
     });
 
 /** A message of a restored history: either side may have sent it, so it says who, by long-term device id. */
-const HistoryMessageSchema = PeerMessageSchema.omit({ chatId: true }).extend({ senderId: DeviceIdSchema });
+const HistoryMessageSchema = PeerMessageSchema.omit({ chatId: true }).extend({
+  senderId: DeviceIdSchema,
+  /** The Wi-Fi it was on in the giver's copy, kept so "Separate per Wi-Fi" still sorts it. */
+  network: z.string().max(200).optional(),
+});
 export type HistoryMessage = z.infer<typeof HistoryMessageSchema>;
 
 export const PeerEventSchema = z.union([

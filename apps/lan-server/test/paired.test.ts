@@ -301,6 +301,101 @@ describe("talking to a paired laptop", () => {
     expect(me.contacts.next(john.id)).toBeUndefined();
   });
 
+  describe("getting history back", () => {
+    /** A chat as either side sees it: who said what, with "me" and "them" instead of ids. */
+    const story = (l: Laptop, other: Laptop) =>
+      l.contacts.messages(pairChatId(other.id)).map((m) => `${m.id} ${m.senderId === "self" ? l.name : other.name}: ${m.text ?? m.attachment?.name}`);
+    const ask = async (me: Laptop, john: Laptop, allowed = true) => {
+      expect((await me.window.api("POST", routes.historyAsk(john.id), { wantFiles: true })).status).toBe(204);
+      const asked = await john.window.waitFor("history:asked", (e) => e.deviceId === me.id);
+      // Gone from the list, so asking again waits for the new request.
+      john.window.events.splice(john.window.events.indexOf(asked), 1);
+      expect((await john.window.api("POST", routes.historyAnswer(me.id), { requestId: asked.requestId, allowed })).status).toBe(204);
+      return asked;
+    };
+
+    it("restores a deleted chat, files included, once the other side allows it", async () => {
+      const { me, john } = await laptops();
+      await say(me, john, "one");
+      await say(john, me, "two");
+      const file = await sendFile(john, me, "photo.pdf", Buffer.from("the photo bytes"));
+      await say(me, john, "three");
+      await until(() => story(me, john).length === 4 && me.contacts.message(file.id)?.attachment?.status === "ready");
+      const before = story(me, john);
+      expect((await me.window.api("DELETE", routes.chat(pairChatId(john.id)))).status).toBe(204);
+      expect(story(me, john)).toEqual([]);
+      const asked = await ask(me, john);
+      expect(asked).toMatchObject({ total: 4, bytes: "the photo bytes".length });
+      await me.window.waitFor("history:progress", (e) => e.chatId === pairChatId(john.id) && e.got === 4 && e.total === 4);
+      expect(story(me, john)).toEqual(before);
+      await until(() => me.contacts.message(file.id)?.attachment?.status === "ready");
+      expect(await download(me, file.id)).toEqual({ status: 200, bytes: Buffer.from("the photo bytes") });
+    });
+
+    it("doesn't double anything when asked twice", async () => {
+      const { me, john } = await laptops();
+      await say(me, john, "only once");
+      await until(() => texts(john, me).length === 1);
+      await ask(me, john);
+      await me.window.waitFor("history:progress", (e) => e.total === 1);
+      me.window.events.length = 0;
+      await ask(me, john);
+      await me.window.waitFor("history:progress", (e) => e.total === 1);
+      expect(texts(me, john)).toEqual(["only once"]);
+    });
+
+    it("sends nothing when declined", async () => {
+      const { me, john } = await laptops();
+      await say(john, me, "kept private");
+      await until(() => texts(me, john).length === 1);
+      me.contacts.clearChat(pairChatId(john.id));
+      await ask(me, john, false);
+      await me.window.waitFor("history:progress", (e) => e.chatId === pairChatId(john.id) && e.declined === true);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(texts(me, john)).toEqual([]);
+    });
+
+    it("sends only that one chat, never another chat or a deleted message", async () => {
+      const { bus, me, john } = await laptops();
+      const ana = await laptop(bus, "Ana's PC");
+      open.push(ana);
+      pairDirectly(john, ana);
+      await say(john, ana, "for Ana only");
+      const gone = await say(john, me, "deleted later");
+      await say(john, me, "still here");
+      await until(() => texts(me, john).length === 2 && texts(ana, john).length === 1);
+      expect((await john.window.api("DELETE", routes.message(gone.id))).status).toBe(204);
+      await until(() => texts(me, john).length === 1);
+      me.contacts.clearChat(pairChatId(john.id));
+      await ask(me, john);
+      await me.window.waitFor("history:progress", (e) => e.got === e.total);
+      expect(texts(me, john)).toEqual(["still here"]);
+      expect(me.contacts.messages(pairChatId(ana.id))).toEqual([]);
+    });
+
+    it("finishes after both laptops restart with the history still on its way", async () => {
+      const { bus, me, john } = await laptops();
+      const chat = pairChatId(me.id);
+      for (let i = 0; i < 450; i++) {
+        john.contacts.addMessage({ id: crypto.randomUUID(), chatId: chat, senderId: i % 2 ? me.id : "self", senderName: "", createdAt: 1_000 + i, text: `old ${i}` }, "home");
+      }
+      expect((await me.window.api("POST", routes.historyAsk(john.id), { wantFiles: false })).status).toBe(204);
+      const asked = await john.window.waitFor("history:asked", (e) => e.deviceId === me.id);
+      expect(asked.total).toBe(450);
+      const [myDir, johnsDir] = [me.dataDir, john.dataDir];
+      await me.close();
+      open.splice(open.indexOf(me), 1);
+      expect((await john.window.api("POST", routes.historyAnswer(me.id), { requestId: asked.requestId, allowed: true })).status).toBe(204);
+      await john.close();
+      open.splice(open.indexOf(john), 1);
+      const meAgain = await laptop(bus, "Sayyam's Mac", myDir);
+      const johnAgain = await laptop(bus, "John's MacBook", johnsDir);
+      open.push(meAgain, johnAgain);
+      await until(() => texts(meAgain, johnAgain).length === 450, 8000);
+      expect(texts(meAgain, johnAgain)).toEqual(texts(johnAgain, meAgain));
+    });
+  });
+
   describe("the chat list", () => {
     const welcome = async (l: Laptop, name = "Another tab") => {
       const tab = await connect(l.base, name);

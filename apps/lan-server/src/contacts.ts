@@ -16,6 +16,14 @@ export interface PairedDevice {
   repairedAt?: number;
 }
 
+/** A history request this laptop made: how much has come of how much. */
+export interface HistoryAsked {
+  requestId: string;
+  wantFiles: boolean;
+  got: number;
+  total?: number;
+}
+
 /** Waits in order until the paired device has heard it. */
 export type ContactsOutboxEvent = PeerEvent;
 
@@ -123,6 +131,12 @@ export class ContactsStore {
     return rows.map((r) => JSON.parse(r.json) as Message);
   }
 
+  /** A chat's messages with the Wi-Fi each was tagged with here, oldest first. */
+  tagged(chatId: string): { message: Message; network: string }[] {
+    const rows = this.db.prepare("SELECT json, network FROM messages WHERE chat_id = ? ORDER BY created_at, rowid").all(chatId) as unknown as { json: string; network: string }[];
+    return rows.map((r) => ({ message: JSON.parse(r.json) as Message, network: r.network }));
+  }
+
   message(id: string): Message | undefined {
     const row = this.db.prepare("SELECT json FROM messages WHERE id = ?").get(id) as { json: string } | undefined;
     return row && (JSON.parse(row.json) as Message);
@@ -217,6 +231,17 @@ export class ContactsStore {
 
   setPairedHistory(value: PairedSettings["pairedHistory"]): void {
     this.db.prepare("INSERT INTO settings (key, value) VALUES ('pairedHistory', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(value);
+  }
+
+  /** The history this laptop asked a paired device for, while it's on its way; kept so a restart still takes it. */
+  historyAsked(deviceId: string): HistoryAsked | undefined {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(`history:${deviceId}`) as { value: string } | undefined;
+    return row && (JSON.parse(row.value) as HistoryAsked);
+  }
+
+  setHistoryAsked(deviceId: string, asked: HistoryAsked | undefined): void {
+    if (!asked) this.db.prepare("DELETE FROM settings WHERE key = ?").run(`history:${deviceId}`);
+    else this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(`history:${deviceId}`, JSON.stringify(asked));
   }
 
   /** True the first time a nonce is seen; old ones are forgotten, since requests that old are refused anyway. */
