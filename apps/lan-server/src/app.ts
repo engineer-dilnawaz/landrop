@@ -354,7 +354,8 @@ export async function buildApp({
     ...(d.unpaired && { unpaired: true as const }),
     ...(d.repairedAt && { repairedAt: d.repairedAt }),
     pairEvents: paired!.contacts.pairEvents(d.id),
-    ...(heard.get(d.id)?.a && { avatarAt: heard.get(d.id)!.a }),
+    // Heard: the photo it has now. Away: the one kept from when it was here.
+    ...((heard.has(d.id) ? heard.get(d.id)!.a : d.photoAt) && { avatarAt: heard.has(d.id) ? heard.get(d.id)!.a : d.photoAt }),
     ...((heard.get(d.id)?.f ?? d.face) && { face: heard.get(d.id)?.f ?? d.face }),
   });
   /** This laptop's own face, as its window shows itself: other LANDrops show the same. */
@@ -371,9 +372,16 @@ export async function buildApp({
   const theirPhotos = new Map<string, { a: number; data: Buffer; type: string }>();
   const theirPhoto = async (id: string) => {
     const seen = heard.get(id);
-    if (!seen?.a) return undefined;
-    const kept = theirPhotos.get(id);
-    if (kept?.a === seen.a) return kept;
+    const contact = paired?.contacts.byId(id);
+    if (!seen) {
+      // Away: a paired laptop's kept photo.
+      const data = contact?.photoAt ? await paired!.contacts.photo(id) : undefined;
+      const type = data && imageType(data);
+      return data && type ? { a: contact!.photoAt!, data, type } : undefined;
+    }
+    if (!seen.a) return undefined;
+    const cached = theirPhotos.get(id);
+    if (cached?.a === seen.a) return cached;
     const res = await fetch(seen.url + routes.peerAvatar, { signal: AbortSignal.timeout(3000) }).catch(() => undefined);
     if (!res?.ok || Number(res.headers.get("content-length") ?? 0) > MAX_AVATAR_BYTES) return undefined;
     const data = Buffer.from(await res.arrayBuffer());
@@ -381,6 +389,7 @@ export async function buildApp({
     if (!type) return undefined;
     const photo = { a: seen.a, data, type };
     theirPhotos.set(id, photo);
+    if (contact && contact.photoAt !== seen.a) await paired!.contacts.keepPhoto(id, seen.a, data);
     return photo;
   };
   const pairing =
@@ -509,6 +518,9 @@ export async function buildApp({
       if (!device) return;
       if (!d.gone) {
         paired.contacts.seen(d.id, d.url, d.f);
+        // Keep its photo for when it's away; drop the kept one once it has none.
+        if (d.a && d.a !== device.photoAt) void theirPhoto(d.id).catch(() => {});
+        else if (!d.a && device.photoAt) void paired.contacts.dropPhoto(d.id).catch(() => {});
         pairedChat?.reachable(d.id);
       }
       // "Here" or "Away" under its name follows what's heard.

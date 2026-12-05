@@ -1,3 +1,4 @@
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { MAX_SHARED_CLIPS, type ChatRead, type HistoryLog, type Message, type PairEvent, type PairedSettings, type PeerEvent, type SharedClip } from "@landrop/protocol";
@@ -16,6 +17,8 @@ export interface PairedDevice {
   repairedAt?: number;
   /** The id its own window draws its default face from. */
   face?: string;
+  /** The version of its photo kept here, so it shows while it's away. */
+  photoAt?: number;
 }
 
 /** A history request this laptop made: how much has come of how much. */
@@ -37,7 +40,7 @@ function setUpContacts(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS identity (private_key TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS paired (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL, url TEXT, last_seen INTEGER,
-      unpaired INTEGER NOT NULL DEFAULT 0, repaired_at INTEGER, face TEXT
+      unpaired INTEGER NOT NULL DEFAULT 0, repaired_at INTEGER, face TEXT, photo_at INTEGER
     );
     -- Each side keeps its own copy. network is the Wi-Fi this laptop was on when the message reached its copy.
     CREATE TABLE IF NOT EXISTS messages (
@@ -60,6 +63,7 @@ function setUpContacts(db: DatabaseSync): void {
   // Contacts kept before laptops told each other their faces.
   const pairedColumns = (db.prepare("PRAGMA table_info(paired)").all() as { name: string }[]).map((c) => c.name);
   if (!pairedColumns.includes("face")) db.exec("ALTER TABLE paired ADD COLUMN face TEXT");
+  if (!pairedColumns.includes("photo_at")) db.exec("ALTER TABLE paired ADD COLUMN photo_at INTEGER");
 }
 
 /**
@@ -72,10 +76,12 @@ export class ContactsStore {
     private readonly self: Identity,
     /** Where paired chats' files are kept, one per message id. */
     readonly filesDir: string,
+    /** Paired laptops' photos, one per device id. */
+    private readonly photosDir: string,
   ) {}
 
   static async open(dataDir: string, onProblem?: (problem: StorageProblem) => void): Promise<ContactsStore> {
-    const db = new StoreDatabase(dataDir, onProblem, { file: "contacts.db", schema: setUpContacts, dirs: ["contacts/files"] });
+    const db = new StoreDatabase(dataDir, onProblem, { file: "contacts.db", schema: setUpContacts, dirs: ["contacts/files", "contacts/photos"] });
     const row = db.prepare("SELECT private_key FROM identity").get() as { private_key: string } | undefined;
     let self: Identity;
     if (row) self = importIdentity(row.private_key);
@@ -83,7 +89,7 @@ export class ContactsStore {
       self = newIdentity();
       db.prepare("INSERT INTO identity (private_key) VALUES (?)").run(exportPrivateKey(self.privateKey));
     }
-    return new ContactsStore(db, self, join(dataDir, "contacts", "files"));
+    return new ContactsStore(db, self, join(dataDir, "contacts", "files"), join(dataDir, "contacts", "photos"));
   }
 
   identity(): Identity {
@@ -134,6 +140,21 @@ export class ContactsStore {
   }
 
   /** Keeps the history readable and drops anything still waiting to go: nothing more is sent either way. */
+  /** Keeps a paired laptop's photo, version `at`, so it shows while that laptop is away. */
+  async keepPhoto(id: string, at: number, data: Buffer): Promise<void> {
+    await writeFile(join(this.photosDir, id), data);
+    this.db.prepare("UPDATE paired SET photo_at = ? WHERE id = ?").run(at, id);
+  }
+
+  async dropPhoto(id: string): Promise<void> {
+    this.db.prepare("UPDATE paired SET photo_at = NULL WHERE id = ?").run(id);
+    await rm(join(this.photosDir, id), { force: true });
+  }
+
+  async photo(id: string): Promise<Buffer | undefined> {
+    return this.byId(id)?.photoAt ? readFile(join(this.photosDir, id)).catch(() => undefined) : undefined;
+  }
+
   unpair(id: string): void {
     if (this.byId(id)?.unpaired === undefined) this.logPairEvent(id, "unpaired");
     this.db.prepare("UPDATE paired SET unpaired = 1 WHERE id = ?").run(id);
@@ -321,6 +342,7 @@ interface Row {
   unpaired: number;
   repaired_at: number | null;
   face: string | null;
+  photo_at: number | null;
 }
 
 const toDevice = (r: Row): PairedDevice => ({
@@ -332,4 +354,5 @@ const toDevice = (r: Row): PairedDevice => ({
   ...(r.unpaired && { unpaired: true as const }),
   ...(r.repaired_at && { repairedAt: r.repaired_at }),
   ...(r.face && { face: r.face }),
+  ...(r.photo_at && { photoAt: r.photo_at }),
 });

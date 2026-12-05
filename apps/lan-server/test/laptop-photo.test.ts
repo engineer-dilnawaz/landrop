@@ -71,4 +71,31 @@ describe("a laptop's photo on other LANDrops", () => {
     const away = await me.window.waitFor("device:updated", (e) => e.device.id === john.id && !e.device.here);
     expect(away.device.face).toBe(john.window.self);
   });
+
+  it("a paired laptop's photo stays with me while John is away, until he removes it", async () => {
+    const bus = fakeDiscovery.bus();
+    const me = await laptop(bus, "Sayyam's Mac");
+    const john = await laptop(bus, "John's MacBook");
+    open.push(me);
+    pairDirectly(me, john);
+    await setPhoto(john, PHOTO);
+    const shown = await me.window.waitFor("device:updated", (e) => e.device.id === john.id && !!e.device.avatarAt);
+    expect((await photoOf(me, john.id, shown.device.avatarAt)).status).toBe(200);
+    await john.close();
+    const away = await me.window.waitFor("device:updated", (e) => e.device.id === john.id && !e.device.here);
+    expect(away.device.avatarAt).toBeGreaterThan(0);
+    const res = await photoOf(me, john.id, away.device.avatarAt);
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(PHOTO);
+  });
+
+  it("when a paired John removes his photo, my kept copy goes too", async () => {
+    const { me, john } = await two();
+    pairDirectly(me, john);
+    await setPhoto(john, PHOTO);
+    await me.window.waitFor("device:updated", (e) => e.device.id === john.id && !!e.device.avatarAt);
+    await fetch(john.base + routes.deviceAvatar(john.window.self), { method: "DELETE", headers: { authorization: `Bearer ${john.window.token}` } });
+    await me.window.waitFor("device:updated", (e) => e.device.id === john.id && !e.device.avatarAt);
+    expect((await photoOf(me, john.id)).status).toBe(404);
+  });
 });
