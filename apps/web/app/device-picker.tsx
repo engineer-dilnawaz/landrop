@@ -134,7 +134,8 @@ export function DevicePicker({
               </div>
             )}
             <LanDropSection devices={otherLanDrops} onPair={onPair} paired={paired} onUnpair={onUnpair} />
-            {onLanDrop.length === 0 && otherLanDrops.length === 0 && (
+            {onLanDrop.length === 0 && otherLanDrops.length === 0 && network === undefined && <LoadingRows />}
+            {onLanDrop.length === 0 && otherLanDrops.length === 0 && network !== undefined && (
               <EmptyState kind="devices" title="No other devices yet">
                 Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
               </EmptyState>
@@ -145,6 +146,23 @@ export function DevicePicker({
         )}
       </div>
     </div>
+  );
+}
+
+/** Placeholder rows, shaped like device rows, while the Wi-Fi is still being searched. */
+function LoadingRows() {
+  return (
+    <ul aria-label="Looking for devices" aria-busy className="px-2 pt-5">
+      {[0, 1, 2].map((i) => (
+        <li key={i} className="flex h-[68px] items-center gap-3.5 px-3">
+          <span className="shimmer size-[49px] shrink-0 rounded-full bg-field" />
+          <div className="flex flex-1 flex-col gap-2">
+            <span className="shimmer h-3.5 w-2/5 rounded-md bg-field" />
+            <span className="shimmer h-3 w-1/4 rounded-md bg-field" />
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 
