@@ -68,12 +68,17 @@ export function NotificationsPanel({
       <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col md:pt-4">
         <header className="flex h-16 shrink-0 items-center gap-3 px-2 pt-[env(safe-area-inset-top)] box-content md:box-border md:pt-0">
           <div className="min-w-0 flex-1 pl-3">
-            <h1 id="notifications-title" className="text-[20px] font-semibold leading-tight tracking-tight">
+            <h1 id="notifications-title" className="flex items-center gap-2 text-[20px] font-semibold leading-tight tracking-tight">
               Notifications
+              {/* How many are new, as a count beside the title like an unread chat's, not a pill that looks tappable. */}
+              {unread > 0 && (
+                <span aria-label={`${unread} new`} className="flex h-5 min-w-5 items-center justify-center rounded-lg bg-accent-fill px-1.5 text-[12px] font-semibold tracking-normal tabular-nums text-white">
+                  {unread}
+                </span>
+              )}
             </h1>
             <p className="truncate text-[13px] text-muted">Pairing, chat history, new devices and your clipboard</p>
           </div>
-          {unread > 0 && <span className="mr-3 shrink-0 rounded-full bg-accent-fill px-2.5 py-0.5 text-[12.5px] font-medium text-white tabular-nums">{unread} new</span>}
         </header>
         {notifications.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 pb-16 text-center text-muted">
@@ -138,6 +143,11 @@ function NotificationRow({
           {label} · {formatTime(n.at)}
         </span>
       </span>
+      {/* The new dot's place is kept on every row, so a row doesn't shift when it comes or goes. */}
+      <span
+        aria-label={fresh && !answer ? "New" : undefined}
+        className={`size-2.5 shrink-0 rounded-full ${fresh && !answer ? "bg-accent-fill" : ""}`}
+      />
       {answer ? (
         <span className="shrink-0 rounded-full bg-accent-fill px-3 py-1 text-[13px] font-medium text-white">Answer</span>
       ) : (
@@ -145,7 +155,6 @@ function NotificationRow({
           <ChevronIcon size={16} />
         </span>
       )}
-      {fresh && !answer && <span aria-label="New" className="size-2.5 shrink-0 rounded-full bg-accent-fill" />}
     </button>
   );
 }
