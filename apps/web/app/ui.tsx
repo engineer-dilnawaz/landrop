@@ -686,8 +686,11 @@ export function Segmented<T extends string>({
   );
 }
 
-/** How long the "Copied" toast stays from the copy until it drops away: long enough to rise, read it and see the tick draw. */
-export const COPIED_TOAST_MS = 1600;
+/**
+ * How long a toast stays from when it rises until it drops away: long enough to rise, read it and see its icon
+ * draw, and longer for longer text, up to six seconds.
+ */
+export const toastMs = (text: string) => Math.min(6000, Math.max(1600, 1000 + text.length * 45));
 /** Match .toast-fade and .toast-out in globals.css. */
 const TOAST_FADE_MS = 200;
 const TOAST_OUT_MS = 320;
@@ -728,33 +731,48 @@ export function useToast<T>(item: T | undefined, id: (item: T) => string | numbe
   return content === undefined ? undefined : { content, key: id(content), className: `toast-${phase}` };
 }
 
-export interface CopiedNotice {
+/** What a toast says. The app has one kind of toast, used for everything. */
+export interface ToastNotice {
   text: string;
-  /** Counts up with each copy, so a new copy is told apart from the one showing. */
-  n: number;
+  /** Tells a new toast apart from the one showing; the same id again changes nothing. */
+  n: number | string;
+  /** A tick for something done (copied, saved, forwarded); otherwise an "!" for something to know. */
+  done?: boolean;
+  /** One button, such as Show, that opens what the toast is about. */
+  action?: { label: string; onPress: () => void };
 }
 
 /**
- * A quick confirmation that something was copied: a dark pill on light themes, a light one on dark, so it stands
- * apart from anything behind it. It rises from the bottom, its tick pops and draws, and it drops back down.
+ * The app's toast: a dark pill on light themes, a light one on dark, so it stands apart from anything behind it.
+ * It rises from the bottom, its icon pops and draws, and it drops back down. Long text wraps.
  * `notice` undefined sends it away; `onGone` runs once it's fully off screen.
  */
-export function CopiedToast({ notice, onGone }: { notice?: CopiedNotice; onGone: () => void }) {
+export function Toast({ notice, onGone }: { notice?: ToastNotice; onGone?: () => void }) {
   const toast = useToast(notice, (n) => n.n, onGone);
   if (!toast) return null;
+  const { text, done, action } = toast.content;
   // On the page itself, not inside a pane: a moving or animated parent would shift what "the middle" means.
   return createPortal(
     <div
       key={toast.key}
-      role="status"
-      className={`${toast.className} fixed bottom-24 left-1/2 z-40 flex items-center gap-2.5 whitespace-nowrap rounded-full bg-foreground py-2.5 pl-2.5 pr-5 text-[14px] font-medium text-panel md:bottom-8`}
+      role={done ? "status" : "alert"}
+      className={`${toast.className} fixed bottom-24 left-1/2 z-40 flex w-max max-w-[min(92vw,30rem)] items-center gap-2.5 rounded-[22px] bg-foreground py-2.5 pl-2.5 ${action ? "pr-2" : "pr-5"} text-[14px] font-medium text-panel md:bottom-8`}
     >
-      <svg viewBox="0 0 20 20" className="size-6 shrink-0 overflow-visible" aria-hidden>
-        <circle cx="10" cy="10" r="10" className="copied-ring fill-accent-fill" />
-        <circle cx="10" cy="10" r="10" className="copied-dot fill-accent-fill" />
-        <path d="m6 10.5 2.6 2.6L14 7.6" pathLength={1} className="copied-tick" fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      <svg viewBox="0 0 20 20" className="size-6 shrink-0 self-start overflow-visible" aria-hidden>
+        <circle cx="10" cy="10" r="10" className={`copied-ring ${done ? "fill-accent-fill" : "fill-danger"}`} />
+        <circle cx="10" cy="10" r="10" className={`copied-dot ${done ? "fill-accent-fill" : "fill-danger"}`} />
+        {done ? (
+          <path d="m6 10.5 2.6 2.6L14 7.6" pathLength={1} className="copied-tick" fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        ) : (
+          <path d="M10 5.5v5.5M10 14.4v.1" pathLength={1} className="copied-tick" fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round" />
+        )}
       </svg>
-      {toast.content.text}
+      <span className="min-w-0 py-0.5 leading-5">{text}</span>
+      {action && (
+        <button onClick={action.onPress} className="shrink-0 rounded-full px-3 py-1 font-semibold underline underline-offset-2 hover:bg-panel/15">
+          {action.label}
+        </button>
+      )}
     </div>,
     document.body
   );

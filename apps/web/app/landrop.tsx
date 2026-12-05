@@ -76,17 +76,15 @@ import {
   AvatarPhotos,
   ChatActionsSheet,
   ChatSheet,
-  CloseIcon,
-  CopiedToast,
-  COPIED_TOAST_MS,
+  Toast,
+  toastMs,
   CopyIcon,
   ForwardIcon,
   InfoIcon,
   ReplyIcon,
   SaveIcon,
   TrashIcon,
-  useToast,
-  type CopiedNotice,
+  type ToastNotice,
   LockIcon,
   Logo,
   PlusIcon,
@@ -155,13 +153,15 @@ interface State {
   notice?: string;
   /** The message a notice is about, which its Show button opens. */
   noticeAt?: { chatId: string; messageId: string };
+  /** The notice says something was done, so it shows a tick rather than an "!". */
+  noticeDone?: boolean;
 }
 
 type Action =
   /** `using`: this device was watching or saving the file of the message the event is about. */
   | { type: "event"; event: ServerEvent; using?: boolean }
   | { type: "disconnected" }
-  | { type: "notice"; notice?: string }
+  | { type: "notice"; notice?: string; done?: boolean }
   | { type: "loadRead"; stored: Record<string, number> | null }
   | { type: "read"; chatId: string }
   /** Drops typists not heard from in a while. */
@@ -230,7 +230,7 @@ function reducer(state: State, action: Action): State {
     }
     return typing === state.typing ? state : { ...state, typing };
   }
-  if (action.type === "notice") return { ...state, notice: action.notice, noticeAt: undefined };
+  if (action.type === "notice") return { ...state, notice: action.notice, noticeAt: undefined, noticeDone: action.done };
   if (action.type === "loadRead") {
     if (state.readAt) return state;
     // A device's first visit: everything already in the history counts as read.
@@ -471,18 +471,39 @@ export default function LanDrop() {
    * The "Copied" toast: what was copied for it, if it came from a clipboard entry, and `leaving` once it's on its way
    * out. Kept until it's fully gone, so that entry's copy buttons stay off until then.
    */
-  const [copied, setCopied] = useState<CopiedNotice & { source?: string; leaving?: true }>();
+  const [copied, setCopied] = useState<{ text: string; n: number; source?: string; leaving?: true }>();
   // Copying the same entry again while its toast shows changes nothing.
   const showCopied = (text = "Copied", source?: string) =>
     setCopied((c) => (source !== undefined && c?.source === source ? c : { text, source, n: (c?.n ?? 0) + 1 }));
   useEffect(() => {
     if (copied === undefined || copied.leaving) return;
     const n = copied.n;
-    const timer = setTimeout(() => setCopied((c) => (c?.n === n ? { ...c, leaving: true } : c)), COPIED_TOAST_MS);
+    const timer = setTimeout(() => setCopied((c) => (c?.n === n ? { ...c, leaving: true } : c)), toastMs(copied.text));
     return () => clearTimeout(timer);
   }, [copied]);
-  /** The bottom notice, as a toast: a different one fades this one first, and dismissing it drops it away. */
-  const noticeToast = useToast(state.notice === undefined ? undefined : { text: state.notice, at: state.noticeAt }, (n) => n.text);
+  // A notice goes by itself once it's been read, like every toast.
+  useEffect(() => {
+    if (state.notice === undefined) return;
+    const notice = state.notice;
+    const timer = setTimeout(() => dispatch({ type: "notice" }), toastMs(notice));
+    return () => clearTimeout(timer);
+  }, [state.notice, state.noticeAt]);
+  const noticeAt = state.noticeAt;
+  const noticeToast: ToastNotice | undefined =
+    state.notice === undefined
+      ? undefined
+      : {
+          text: state.notice,
+          n: `notice:${state.notice}`,
+          done: state.noticeDone,
+          action: noticeAt && {
+            label: "Show",
+            onPress: () => {
+              openChat(noticeAt.chatId, noticeAt.messageId);
+              dispatch({ type: "notice" });
+            },
+          },
+        };
   const [viewing, setViewing] = useState<string>();
   /** The PDF, text or code file open in the viewer. */
   const [reading, setReading] = useState<string>();
@@ -695,7 +716,7 @@ export default function LanDrop() {
               if (error) return dispatch({ type: "notice", notice: error });
               if (!restored) {
                 setPasskeyOn(true);
-                return dispatch({ type: "notice", notice: `${passkeyLabel()} restore is on: a new phone can get this device back.` });
+                return dispatch({ type: "notice", notice: `${passkeyLabel()} restore is on: a new phone can get this device back.`, done: true });
               }
               identityRef.current = restored;
               saveIdentity(restored);
@@ -1487,6 +1508,7 @@ export default function LanDrop() {
     dispatch({
       type: "notice",
       notice: failed ? `Forwarded ${picked.length - failed} of ${picked.length}. The rest weren't stored on the host yet.` : `Forwarded to ${target.title}`,
+      done: !failed,
     });
   }
 
@@ -1794,35 +1816,9 @@ export default function LanDrop() {
           )}
         </section>
 
-        <CopiedToast notice={copied?.leaving ? undefined : copied} onGone={() => setCopied(undefined)} />
+        {/* The app's one toast: "Copied", or else the latest notice. */}
+        <Toast notice={copied && !copied.leaving ? { ...copied, done: true } : noticeToast} onGone={() => setCopied(undefined)} />
 
-        {noticeToast && (
-          <div
-            key={noticeToast.key}
-            role="alert"
-            className={`${noticeToast.className} fixed bottom-24 left-1/2 z-30 flex w-[min(92vw,30rem)] items-start justify-between gap-3 rounded-lg bg-panel py-3 pl-5 pr-2 text-[14px] text-foreground md:bottom-6`}
-          >
-            <span className="pt-0.5">{noticeToast.content.text}</span>
-            {noticeToast.content.at && (
-              <button
-                className="shrink-0 rounded-full px-3 py-0.5 text-[14px] font-medium text-accent hover:bg-hover"
-                onClick={() => {
-                  openChat(noticeToast.content.at!.chatId, noticeToast.content.at!.messageId);
-                  dispatch({ type: "notice" });
-                }}
-              >
-                Show
-              </button>
-            )}
-            <button
-              className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover"
-              onClick={() => dispatch({ type: "notice" })}
-              aria-label="Dismiss"
-            >
-              <CloseIcon size={18} />
-            </button>
-          </div>
-        )}
 
         {folderMessage && (
           <FolderBrowser
@@ -1891,7 +1887,7 @@ export default function LanDrop() {
             zipUrl={(ids, name) => `${serverBase()}${routes.zip}?ids=${ids.join(",")}${name ? `&name=${encodeURIComponent(name)}` : ""}&token=${state.token}`}
             onDone={(notice) => {
               setSaving(undefined);
-              dispatch({ type: "notice", notice });
+              dispatch({ type: "notice", notice, done: true });
             }}
             onClose={() => setSaving(undefined)}
           />
