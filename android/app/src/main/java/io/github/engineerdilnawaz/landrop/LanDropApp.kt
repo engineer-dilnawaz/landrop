@@ -43,14 +43,16 @@ class LanDropApp : Application(), Notifier {
     }
 
     override fun message(message: Message, from: PairedDevice) {
-        if (openChat == message.chatId) return
+        // Settings → Notifications: none at all, or only who wrote.
+        if (openChat == message.chatId || !node.store.switch("notify", true)) return
+        val text = if (node.store.switch("notify_text", true)) message.text else "New message"
         post(
             message.chatId.hashCode(),
             NotificationCompat.Builder(this, MESSAGES)
                 .setSmallIcon(R.drawable.ic_notify)
                 .setContentTitle(from.name)
-                .setContentText(message.text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(message.text))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setContentIntent(open("chat/${message.chatId}"))
                 .setAutoCancel(true)
