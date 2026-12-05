@@ -11,6 +11,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.MarqueeSpacing
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -326,7 +328,11 @@ private fun ChatBar(name: String, seed: String, status: String, typing: Boolean,
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(status, fontSize = 13.sp, color = if (typing) colors.accent else colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Too long to fit: it scrolls by slowly, round and round, instead of being cut short.
+                Text(
+                    status, Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1500, spacing = MarqueeSpacing(32.dp), velocity = 28.dp),
+                    fontSize = 13.sp, color = if (typing) colors.accent else colors.muted, maxLines = 1,
+                )
             }
         }
         IconButton(onClick = onSearch) { Icon(Ico.Search, "Search this chat", tint = colors.foreground) }
