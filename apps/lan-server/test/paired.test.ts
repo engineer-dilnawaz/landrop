@@ -367,6 +367,23 @@ describe("talking to a paired laptop", () => {
     guest.close();
   });
 
+  // A phone copying what I shared leaves a note in Notifications; the paired laptop copying it must too, by its name,
+  // or I only learn it if I happen to look at the clip.
+  it("tells me in Notifications, by the laptop's name, when the paired laptop copies what I shared", async () => {
+    const bus = fakeDiscovery.bus();
+    const alerts: { text: string; link: string }[] = [];
+    const me = await laptop(bus, "Sayyam's Mac", undefined, "home", { onNotification: (n) => alerts.push(n) });
+    const john = await laptop(bus, "John's MacBook");
+    open.push(me, john);
+    pairDirectly(me, john);
+    me.window.send({ type: "clip:share", text: "wifi password 1234" });
+    const shared = await john.window.waitFor("clip:shared", (e) => e.clip.text === "wifi password 1234");
+    john.window.send({ type: "clip:copied", id: shared.clip.id });
+    const { notification } = await me.window.waitFor("notification:created", (e) => e.notification.kind === "clip-copied");
+    expect(notification).toMatchObject({ deviceId: john.id, excerpt: "wifi password 1234", link: "#/clipboard" });
+    expect(alerts).toContainEqual({ text: "John's MacBook copied “wifi password 1234”", link: "#/clipboard" });
+  });
+
   // Bonjour can be blocked on some Wi-Fis: then a scan of the network finds John by the id his LANDrop reports.
   it("finds John by scanning the network when he isn't announced and his old address is gone", async () => {
     const john = await laptop(fakeDiscovery.bus(), "John's MacBook");

@@ -47,6 +47,8 @@ export interface PairedContext {
   onUnpaired(id: string): void;
   /** A step of a history request, for the window's Alerts; the alert opens the request's record. */
   onHistoryNews(kind: "history-request" | "history-allowed" | "history-declined" | "history-restored" | "history-sent", device: PairedDevice, requestId: string): void;
+  /** A paired device copied a clip, for the window's Notifications when it's one this laptop's user shared. */
+  onClipCopied(id: string, device: PairedDevice): void;
 }
 
 /**
@@ -392,8 +394,9 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         break;
       }
       case "clip:copied": {
-        // Not kept: who copied it shows while the window is open, as a passing note.
+        // Not kept with the clip: who copied it shows while the window is open, and Notifications keeps a note.
         ctx.tellWindow(() => ({ type: "clip:copied", id: event.id, copy: { deviceId: device.id, at: event.at } }));
+        ctx.onClipCopied(event.id, device);
         break;
       }
       case "unpair": {

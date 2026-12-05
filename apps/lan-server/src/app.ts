@@ -195,7 +195,7 @@ export async function buildApp({
     const notification = store.notify(deviceId, n);
     sendToDevice(deviceId, { type: "notification:created", notification });
     if (hostDeviceIds.has(deviceId)) {
-      onNotification?.({ text: describeNotification(n, (id) => store.deviceName(id) ?? "A device"), link: n.link });
+      onNotification?.({ text: describeNotification(n, (id) => store.deviceName(id) ?? paired?.contacts.byId(id)?.name ?? "A device"), link: n.link });
     }
   };
   /** Sends to every connected device, or only to the members of a private chat or group (plus any devices in `alsoTo`). */
@@ -431,6 +431,10 @@ export async function buildApp({
       onMessage: (message) => onMessage?.({ message }),
       onHistoryNews: (kind, device, requestId) => {
         for (const id of hostDeviceIds) notifyDevice(id, { kind, deviceId: device.id, excerpt: device.name, link: `#/history/${encodeURIComponent(requestId)}` });
+      },
+      onClipCopied: (id, device) => {
+        const clip = store.sharedClip(id);
+        if (clip && hostDeviceIds.has(clip.deviceId)) notifyDevice(clip.deviceId, { kind: "clip-copied", deviceId: device.id, excerpt: excerptOf(clip.text), link: "#/clipboard" });
       },
       onUnpaired: (id) => {
         const device = paired!.contacts.byId(id);
