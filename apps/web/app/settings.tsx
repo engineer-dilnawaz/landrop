@@ -874,49 +874,126 @@ type PairedHistory = PairedSettings["pairedHistory"];
 /** How Pair confirms with another laptop: typing the code it shows, or comparing codes on both screens. */
 function PairModeSetting({ value, onChange }: { value: PairedSettings["pairMode"]; onChange: (value: PairedSettings["pairMode"]) => void }) {
   return (
-    <div className="mt-5">
-      <h3 id="pair-mode-title" className="text-[14px] text-muted">
-        Pairing with a laptop
-      </h3>
-      <Segmented
-        label="pair-mode-title"
-        options={[
-          ["type", "Type the code"],
-          ["compare", "Compare codes"],
-        ]}
-        value={value}
-        onChange={onChange}
-      />
-      <p className="mt-2 text-[13px] text-muted">
-        {value === "type"
-          ? "This laptop shows 6 digits; type them on the other one."
-          : "Both laptops show 6 digits; check they match on both."}
-      </p>
-    </div>
+    <RadioSetting
+      id="pair-mode"
+      title="Pairing with a laptop"
+      options={[
+        ["type", "Type the code", "This laptop shows 6 digits; type them on the other one."],
+        ["compare", "Compare codes", "Both laptops show 6 digits; check they match on both."],
+      ]}
+      value={value}
+      onChange={onChange}
+      info={
+        <>
+          <p>Pairing checks that the two laptops are really talking to each other, and not to a device in between on the Wi-Fi.</p>
+          <p>
+            <strong className="font-medium text-foreground">Type the code:</strong> this laptop shows 6 digits that are never sent over the Wi-Fi.
+            The other person types them, and their laptop proves it has them before anything is kept.
+          </p>
+          <p>
+            <strong className="font-medium text-foreground">Compare codes:</strong> both laptops show 6 digits, and both people check they’re the
+            same before tapping They match.
+          </p>
+          <p>Either way, a device in between gets through about once in a million tries.</p>
+        </>
+      }
+    />
+  );
+}
+function PairedHistorySetting({ value, onChange }: { value: PairedHistory; onChange: (value: PairedHistory) => void }) {
+  return (
+    <RadioSetting
+      id="paired-history"
+      title="Paired chats history"
+      options={[
+        ["everywhere", "One conversation everywhere", "Every message shows, whichever Wi-Fi it was sent on."],
+        ["perWifi", "Separate per Wi-Fi", "Only this Wi-Fi’s messages show; the rest are hidden, not deleted."],
+      ]}
+      value={value}
+      onChange={onChange}
+      info={
+        <>
+          <p>A paired laptop’s chat follows you from one Wi-Fi to another: home, office, a café.</p>
+          <p>
+            <strong className="font-medium text-foreground">One conversation everywhere:</strong> you see the whole chat, wherever each message was
+            sent.
+          </p>
+          <p>
+            <strong className="font-medium text-foreground">Separate per Wi-Fi:</strong> you see only the messages sent on the Wi-Fi you’re on now.
+            The others are hidden, never deleted, and come back when you switch back.
+          </p>
+        </>
+      }
+    />
   );
 }
 
-/** This laptop's own window only: whether paired chats show every message, or only those sent on this Wi-Fi. */
-function PairedHistorySetting({ value, onChange }: { value: PairedHistory; onChange: (value: PairedHistory) => void }) {
+/** A setting with a few choices, one at a time: a title with an info button, then a radio list, each with a line under it. */
+function RadioSetting<T extends string>({
+  id,
+  title,
+  options,
+  value,
+  onChange,
+  info,
+}: {
+  id: string;
+  title: string;
+  options: readonly (readonly [T, string, string])[];
+  value: T;
+  onChange: (value: T) => void;
+  /** What the setting does, in a sheet from the info button. */
+  info: ReactNode;
+}) {
+  const [explaining, setExplaining] = useState(false);
   return (
     <div className="mt-5">
-      <h3 id="paired-history-title" className="text-[14px] text-muted">
-        Paired chats history
-      </h3>
-      <Segmented
-        label="paired-history-title"
-        options={[
-          ["everywhere", "One conversation everywhere"],
-          ["perWifi", "Separate per Wi-Fi"],
-        ]}
-        value={value}
-        onChange={onChange}
-      />
-      <p className="mt-2 text-[13px] text-muted">
-        {value === "perWifi"
-          ? "Messages from other Wi-Fi networks are hidden, not deleted. Switch back any time to see them."
-          : "Every message with a paired laptop shows, whichever Wi-Fi it was sent on."}
-      </p>
+      <div className="flex items-center justify-between gap-2">
+        <h3 id={`${id}-title`} className="text-[14px] text-muted">
+          {title}
+        </h3>
+        <button onClick={() => setExplaining(true)} aria-label={`What ${title.toLowerCase()} does`} title="What this does" className={`${ICON_BUTTON} !size-8 text-muted`}>
+          <InfoIcon size={18} />
+        </button>
+      </div>
+      <div role="radiogroup" aria-labelledby={`${id}-title`} className="mt-1 flex flex-col gap-0.5">
+        {options.map(([option, label, hint]) => {
+          const on = value === option;
+          return (
+            <button
+              key={option}
+              role="radio"
+              aria-checked={on}
+              onClick={() => onChange(option)}
+              className="-mx-3 flex items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-hover/50"
+            >
+              {/* A filled disc rather than a ring: no borders anywhere in LANDrop. */}
+              <span aria-hidden className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full transition-colors ${on ? "bg-accent-fill" : "bg-field"}`}>
+                <span className={`size-2 rounded-full bg-white transition-transform ${on ? "scale-100" : "scale-0"}`} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[15px]">{label}</span>
+                <span className="block text-[13px] text-muted">{hint}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {explaining && (
+        <Sheet labelledBy={`${id}-info-title`} onClose={() => setExplaining(false)}>
+          <div className="px-6 pb-2 pt-3">
+            <h2 id={`${id}-info-title`} className="text-[20px] font-medium tracking-tight">
+              {title}
+            </h2>
+            <div className="mt-2 flex flex-col gap-2.5 text-[14.5px] leading-relaxed text-muted">{info}</div>
+            <div className="mt-4 flex justify-end">
+              <button type="button" onClick={() => setExplaining(false)} className={TEXT_BUTTON}>
+                Got it
+              </button>
+            </div>
+          </div>
+        </Sheet>
+      )}
     </div>
   );
 }

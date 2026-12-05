@@ -136,9 +136,7 @@ export function DevicePicker({
                 </button>
               </div>
             )}
-            <LanDropSection devices={otherLanDrops} onPair={onPair} paired={paired} onUnpair={onUnpair} />
-            {/* Placeholders only while there's nothing to show yet; otherwise one row below says more may come. */}
-            {(network === undefined || scanning) && (onLanDrop.length === 0 && otherLanDrops.length === 0 ? <LoadingRows /> : <LoadingRows count={1} />)}
+            <LanDropSection devices={otherLanDrops} loading={network === undefined || !!scanning} onPair={onPair} paired={paired} onUnpair={onUnpair} />
             {onLanDrop.length === 0 && otherLanDrops.length === 0 && network !== undefined && !scanning && (
               <EmptyState kind="devices" title="No other devices yet">
                 Show the QR code to let a phone or computer on this Wi-Fi join: it’s on the left, or at the top of Chats on a phone.
@@ -153,32 +151,18 @@ export function DevicePicker({
   );
 }
 
-/** Placeholder rows, shaped like device rows, while the Wi-Fi is still being searched. */
-function LoadingRows({ count = 3 }: { count?: number }) {
-  return (
-    <ul aria-label="Looking for devices" aria-busy className={`px-2 ${count > 1 ? "pt-5" : ""}`}>
-      {Array.from({ length: count }, (_, i) => (
-        <li key={i} className="flex h-[68px] items-center gap-3.5 px-3">
-          <span className="shimmer size-[49px] shrink-0 rounded-full bg-field" />
-          <div className="flex flex-1 flex-col gap-2">
-            <span className="shimmer h-3.5 w-2/5 rounded-md bg-field" />
-            <span className="shimmer h-3 w-1/4 rounded-md bg-field" />
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function SectionTitle({
   children,
   count,
+  loading,
   action,
   open,
   onToggle,
 }: {
   children: ReactNode;
   count?: number;
+  /** Still looking: the count shimmers in its place and the section can't be folded yet. */
+  loading?: boolean;
   action?: ReactNode;
   /** With `onToggle`, the title folds its section away and back. */
   open?: boolean;
@@ -187,14 +171,23 @@ function SectionTitle({
   const label = (
     <>
       {children}
-      {count !== undefined && <span className="rounded-md bg-field px-1.5 tabular-nums">{count}</span>}
+      {loading ? (
+        <span aria-hidden className="shimmer inline-block h-[1.5em] w-[1.6em] rounded-md bg-field" />
+      ) : (
+        count !== undefined && <span className="rounded-md bg-field px-1.5 tabular-nums">{count}</span>
+      )}
     </>
   );
   return (
     <div className="flex items-center gap-2 px-5 pb-1.5 pt-5">
       <h2 className="flex flex-1 items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
         {onToggle ? (
-          <button onClick={onToggle} aria-expanded={open} className="-mx-1 flex items-center gap-2 rounded-md px-1 uppercase hover:text-foreground">
+          <button
+            onClick={onToggle}
+            aria-expanded={open}
+            disabled={loading}
+            className="-mx-1 flex items-center gap-2 rounded-md px-1 uppercase hover:text-foreground disabled:hover:text-muted"
+          >
             {label}
             <span aria-hidden className={`transition-transform ${open ? "" : "-rotate-90"}`}>
               <ChevronIcon size={14} />
@@ -268,23 +261,26 @@ function DeviceSection({
  */
 function LanDropSection({
   devices,
+  loading,
   onPair,
   paired,
   onUnpair,
 }: {
   devices: NetworkDevice[];
+  /** The Wi-Fi is still being searched: placeholders shaped like the rows, so nothing moves when they come. */
+  loading: boolean;
   onPair?: (device: { id: string; name: string }) => void;
   paired?: ReadonlyMap<string, KnownDevice>;
   onUnpair?: (device: KnownDevice) => void;
 }) {
   const [open, setOpen] = useState(true);
-  if (!devices.length) return null;
+  if (!devices.length && !loading) return null;
   return (
-    <section aria-label="Other LANDrop computers">
-      <SectionTitle count={devices.length} open={open} onToggle={() => setOpen(!open)}>
+    <section aria-label="Other LANDrop computers" aria-busy={loading}>
+      <SectionTitle count={devices.length} loading={loading && !devices.length} open={open || loading} onToggle={() => setOpen(!open)}>
         Other LANDrop computers
       </SectionTitle>
-      <ul className="px-2" hidden={!open}>
+      <ul className="px-2" hidden={!open && !loading}>
         {devices.map((d) => {
           const { name, url, id } = d.landrop!;
           const pairedDevice = id ? paired?.get(id) : undefined;
@@ -324,8 +320,28 @@ function LanDropSection({
             </li>
           );
         })}
+        {/* Two while there's nothing yet; one below what's listed while new ones may still turn up. */}
+        {loading && Array.from({ length: devices.length ? 1 : 2 }, (_, i) => <DeviceRowPlaceholder key={i} />)}
       </ul>
     </section>
+  );
+}
+
+/** A device row's exact shape, shimmering: the same sizes and line heights, so the real row takes its place unmoved. */
+function DeviceRowPlaceholder() {
+  return (
+    <li aria-hidden className="flex h-[68px] items-center gap-3.5 rounded-2xl px-3">
+      <span className="shimmer size-[49px] shrink-0 rounded-full bg-field" />
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+        <p className="text-[15.5px] font-medium">
+          <span className="shimmer inline-block h-[0.85em] w-[45%] rounded-md bg-field align-middle" />
+        </p>
+        <p className="text-[13.5px]">
+          <span className="shimmer inline-block h-[0.85em] w-[30%] rounded-md bg-field align-middle" />
+        </p>
+      </div>
+      <span className="shimmer shrink-0 rounded-lg bg-field px-3.5 py-1.5 text-[13.5px] font-medium text-transparent">Pair</span>
+    </li>
   );
 }
 
