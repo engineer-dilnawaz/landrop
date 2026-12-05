@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.pairChatId
 import androidx.compose.animation.animateContentSize
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.rememberUpdatedState
@@ -313,7 +314,13 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             onRemove = { ask = Ask.Remove },
         )
     }
-    if (forward) ForwardSheet(picked.size, others, onDismiss = { forward = false }) { soon("Forwarding"); picked = emptySet() }
+    if (forward) ForwardSheet(picked.size, others, onDismiss = { forward = false }) { to ->
+        // Their words go, oldest first, as new messages from this phone.
+        val texts = messages.filter { it.id in picked && !it.text.isNullOrEmpty() }.map { it.text!! }
+        for (t in texts) node.paired.sendText(pairChatId(to.id), t)
+        toaster.show(if (texts.size == 1) "Forwarded to ${to.name}" else "Forwarded ${texts.size} messages to ${to.name}", action = "Open") { go.chat(pairChatId(to.id)) }
+        picked = emptySet()
+    }
     if (attach) AttachSheet(onDismiss = { attach = false }) { soon(if (it == "Folder") "Sending folders" else "Sending files") }
     info?.let { m -> MessageInfoSheet(m, device, theyRead) { info = null } }
     when (ask) {
