@@ -144,7 +144,7 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
         Sheet(onDismiss = { actionsFor = null }, title = row.device.name) {
             SheetItem(if (isPinned) "Unpin from top" else "Pin to top", Ico.Pin) { actionsFor = null; togglePin(chatId) }
             SheetItem("Delete chat", Ico.Trash, danger = true) { actionsFor = null; deleting = row }
-            SheetItem("Cancel") { actionsFor = null }
+            SheetItem("Cancel", Ico.Close) { actionsFor = null }
         }
     }
     deleting?.let { row ->

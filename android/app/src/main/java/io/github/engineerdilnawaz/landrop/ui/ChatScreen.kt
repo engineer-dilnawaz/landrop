@@ -218,6 +218,8 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                 Modifier.weight(1f).fillMaxWidth(),
                 state = list,
                 reverseLayout = true,
+                // A short chat starts at the top, the card just under the header; a long one fills up from the bottom.
+                verticalArrangement = Arrangement.Top,
                 contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp),
             ) {
                 items(rows.size, key = { rows[it].key }, contentType = { rows[it]::class }) { i ->

@@ -1,5 +1,9 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
@@ -256,7 +260,8 @@ fun ChatBubble(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BoxWithConstraints(Modifier.weight(1f)) {
-                val widest = maxWidth * 0.85f
+                // Room beside the bubble for its copy button.
+                val widest = minOf(maxWidth * 0.85f, maxWidth - 44.dp)
                 // The reply arrow fades in behind the bubble as it's pulled.
                 Icon(
                     Ico.Reply, null,
@@ -266,7 +271,11 @@ fun ChatBubble(
                 Row(
                     Modifier.fillMaxWidth().offset { IntOffset(swipe.value.roundToInt(), 0) },
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // Copy always sits beside the bubble, on the outer side, like the laptop's.
+                    val copy = @Composable { if (text.isNotEmpty() && !picking) CopyButton(text) }
+                    if (mine) copy()
                     Column(
                         Modifier.widthIn(min = 76.dp, max = widest)
                             .clip(shape)
@@ -313,12 +322,30 @@ fun ChatBubble(
                             }
                         }
                     }
+                    if (!mine) copy()
                 }
             }
             if (picking) {
                 Spacer(Modifier.width(10.dp))
                 PickMark(picked)
             }
+        }
+    }
+}
+
+/** Copies a message's words; the tick shows it worked, then it's back to the copy icon. */
+@Composable
+private fun CopyButton(text: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+    Box(
+        Modifier.padding(horizontal = 6.dp).size(32.dp).clip(CircleShape).background(colors.panel.copy(alpha = 0.9f))
+            .clickable(onClickLabel = "Copy message") { clipboard.setText(AnnotatedString(text)); copied = true },
+        contentAlignment = Alignment.Center,
+    ) {
+        Crossfade(copied, label = "copied") { done ->
+            Icon(if (done) Ico.Tick else Ico.Copy, if (done) "Copied" else "Copy", Modifier.size(if (done) 14.dp else 17.dp), tint = if (done) colors.accent else colors.muted)
         }
     }
 }
@@ -356,18 +383,25 @@ fun DayChip(at: Long) {
 @Composable
 fun ScopeCard(name: String, onAskHistory: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 16.dp).clip(Squircle(20.dp)).background(colors.panel.copy(alpha = 0.92f)).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
+            .clip(Squircle(22.dp)).background(colors.panel.copy(alpha = 0.94f)).padding(14.dp),
     ) {
-        IconTile(Ico.Lock, background = colors.chipOn, tint = colors.chipOnInk, size = 40)
-        Spacer(Modifier.height(10.dp))
-        Text("Just the two of you", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Messages here are sealed so only this phone and $name can read them, and stay on this Wi-Fi.",
-            fontSize = 13.sp, color = colors.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        Spacer(Modifier.height(6.dp))
-        TextAction("Ask $name for your history", onClick = onAskHistory)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconTile(Ico.Lock, background = colors.chipOn, tint = colors.chipOnInk, size = 40)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Just the two of you", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                Text("Sealed for this phone and $name, and never off this Wi-Fi.", fontSize = 13.sp, lineHeight = 18.sp, color = colors.muted)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(Pill).background(colors.chipOn).clickable(onClick = onAskHistory).padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Ico.History, null, Modifier.size(16.dp), tint = colors.chipOnInk)
+            Spacer(Modifier.width(8.dp))
+            Text("Ask for your earlier messages", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.chipOnInk)
+        }
     }
 }
