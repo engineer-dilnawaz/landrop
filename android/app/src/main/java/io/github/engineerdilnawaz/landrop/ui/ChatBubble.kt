@@ -27,12 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Reply
-import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -187,7 +181,7 @@ private fun cutPoint(text: String): Int? {
 fun MessageTicks(m: Message, theyRead: Long, tint: Color, size: Int = 15) {
     val read = theyRead >= m.createdAt
     Icon(
-        when { read || m.delivered -> Icons.Outlined.DoneAll; else -> Icons.Outlined.Schedule },
+        when { read || m.delivered -> Ico.Ticks; else -> Ico.Clock },
         when { read -> "Read"; m.delivered -> "Delivered"; else -> "Waiting to send" },
         Modifier.size(size.dp),
         tint = if (read) colors.tick else tint,
@@ -265,7 +259,7 @@ fun ChatBubble(
                 val widest = maxWidth * 0.85f
                 // The reply arrow fades in behind the bubble as it's pulled.
                 Icon(
-                    Icons.AutoMirrored.Outlined.Reply, null,
+                    Ico.Reply, null,
                     Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(22.dp).alpha((swipe.value / trigger).coerceIn(0f, 1f)),
                     tint = colors.muted,
                 )
@@ -308,7 +302,7 @@ fun ChatBubble(
                             }
                             Row(Modifier.align(Alignment.BottomEnd).offset(y = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (pinned) {
-                                    Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = metaInk)
+                                    Icon(Ico.Pin, "Pinned", Modifier.size(12.dp), tint = metaInk)
                                     Spacer(Modifier.width(3.dp))
                                 }
                                 Text(chatTime(m.createdAt), fontSize = 11.sp, color = metaInk)
@@ -365,7 +359,7 @@ fun ScopeCard(name: String, onAskHistory: () -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 16.dp).clip(Squircle(20.dp)).background(colors.panel.copy(alpha = 0.92f)).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        IconTile(Icons.Outlined.Lock, background = colors.chipOn, tint = colors.chipOnInk, size = 40)
+        IconTile(Ico.Lock, background = colors.chipOn, tint = colors.chipOnInk, size = 40)
         Spacer(Modifier.height(10.dp))
         Text("Just the two of you", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
         Spacer(Modifier.height(4.dp))

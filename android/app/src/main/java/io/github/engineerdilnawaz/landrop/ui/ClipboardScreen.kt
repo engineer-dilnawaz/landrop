@@ -21,13 +21,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.SearchOff
-import androidx.compose.material.icons.outlined.ViewAgenda
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,7 +66,7 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
     }
 
     Column(modifier.fillMaxSize().background(colors.panel)) {
-        HomeHeader(node, go) {
+        Header("Clipboard") {
             ViewToggle(grid) { wantGrid -> node.scope.launch { node.store.setSetting("clipboard_view", if (wantGrid) "grid" else "list") } }
         }
         LazyVerticalGrid(
@@ -96,8 +89,8 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
             }
             if (clips != null && shown.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    if (q.isNotEmpty()) EmptyState(Icons.Outlined.SearchOff, "Nothing found", "No shared text matches “$search”.")
-                    else EmptyState(Icons.Outlined.ContentPaste, "Nothing shared yet", "When someone shares from a computer's clipboard, it shows up here.")
+                    if (q.isNotEmpty()) EmptyState(Ico.Search, "Nothing found", "No shared text matches “$search”.")
+                    else EmptyState(Ico.Clipboard, "Nothing shared yet", "When someone shares from a computer's clipboard, it shows up here.")
                 }
             }
             items(shown, key = { it.deviceId + it.id }) { c ->
@@ -125,8 +118,8 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
 @Composable
 private fun ViewToggle(grid: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.padding(end = 4.dp).clip(Pill).background(colors.field).padding(3.dp)) {
-        ToggleIcon(Icons.Outlined.ViewAgenda, "List", !grid) { onChange(false) }
-        ToggleIcon(Icons.Outlined.GridView, "Grid", grid) { onChange(true) }
+        ToggleIcon(Ico.List, "List", !grid) { onChange(false) }
+        ToggleIcon(Ico.Grid, "Grid", grid) { onChange(true) }
     }
 }
 
@@ -146,7 +139,7 @@ private fun ShareCard(onShare: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(44.dp).clip(Squircle(14.dp)).background(colors.accentFill), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.White)
+            Icon(Ico.Clipboard, null, Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.White)
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -170,14 +163,14 @@ private fun ClipEntry(c: Clip, grid: Boolean, who: String, mine: Boolean, onCopy
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("$who · ${ago(c.at)}", fontSize = 12.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onCopy), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.ContentCopy, "Copy", Modifier.size(17.dp), tint = colors.muted)
+                Icon(Ico.Copy, "Copy", Modifier.size(17.dp), tint = colors.muted)
             }
         }
         if (mine) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("No one has copied it yet", fontSize = 12.sp, color = colors.muted, modifier = Modifier.weight(1f))
                 Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onWho), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Visibility, "See who copied it", Modifier.size(17.dp), tint = colors.muted)
+                    Icon(Ico.Eye, "See who copied it", Modifier.size(17.dp), tint = colors.muted)
                 }
             }
             Spacer(Modifier.height(4.dp))

@@ -11,24 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Reply
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.LinkOff
-import androidx.compose.material.icons.outlined.PermMedia
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.automirrored.outlined.Shortcut
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,12 +40,12 @@ fun ChatMenuSheet(
     onClear: () -> Unit,
     onUnpair: () -> Unit,
 ) = Sheet(onDismiss, name) {
-    SheetItem("Media and files", Icons.Outlined.PermMedia) { onDismiss(); onFiles() }
-    if (!unpaired) SheetItem("Ask $name for history", Icons.Outlined.History) { onDismiss(); onAskHistory() }
-    SheetItem(if (pinned) "Unpin chat" else "Pin chat to top", Icons.Outlined.PushPin) { onDismiss(); onPin() }
-    SheetItem("Close chat", Icons.Outlined.Close) { onDismiss(); onClose() }
-    SheetItem("Clear chat", Icons.Outlined.DeleteSweep, danger = true) { onDismiss(); onClear() }
-    if (!unpaired) SheetItem("Unpair", Icons.Outlined.LinkOff, danger = true) { onDismiss(); onUnpair() }
+    SheetItem("Media and files", Ico.Gallery) { onDismiss(); onFiles() }
+    if (!unpaired) SheetItem("Ask $name for history", Ico.History) { onDismiss(); onAskHistory() }
+    SheetItem(if (pinned) "Unpin chat" else "Pin chat to top", Ico.Pin) { onDismiss(); onPin() }
+    SheetItem("Close chat", Ico.Close) { onDismiss(); onClose() }
+    SheetItem("Clear chat", Ico.Trash, danger = true) { onDismiss(); onClear() }
+    if (!unpaired) SheetItem("Unpair", Ico.LinkOff, danger = true) { onDismiss(); onUnpair() }
 }
 
 /** A question with Cancel and one danger answer. */
@@ -87,12 +69,12 @@ fun SelectionSheet(
     onRemove: () -> Unit,
 ) = Sheet(onDismiss, if (count == 1) "1 message" else "$count messages") {
     if (count == 1) {
-        SheetItem("Info", Icons.Outlined.Info) { onDismiss(); onInfo() }
-        SheetItem("Reply", Icons.AutoMirrored.Outlined.Reply) { onDismiss(); onReply() }
+        SheetItem("Info", Ico.Info) { onDismiss(); onInfo() }
+        SheetItem("Reply", Ico.Reply) { onDismiss(); onReply() }
     }
-    SheetItem("Forward", Icons.AutoMirrored.Outlined.Shortcut) { onDismiss(); onForward() }
-    if (hasText) SheetItem("Copy", Icons.Outlined.ContentCopy) { onDismiss(); onCopy() }
-    if (canRemove) SheetItem("Remove for everyone", Icons.Outlined.Delete, danger = true) { onDismiss(); onRemove() }
+    SheetItem("Forward", Ico.Forward) { onDismiss(); onForward() }
+    if (hasText) SheetItem("Copy", Ico.Copy) { onDismiss(); onCopy() }
+    if (canRemove) SheetItem("Remove for everyone", Ico.Trash, danger = true) { onDismiss(); onRemove() }
 }
 
 /** Where to forward: every other paired chat. */
@@ -116,10 +98,10 @@ fun ForwardSheet(count: Int, chats: List<PairedDevice>, onDismiss: () -> Unit, o
 @Composable
 fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) = Sheet(onDismiss) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-        AttachOption("Document", Icons.Outlined.Description, Color(0xFF7F66FF)) { onDismiss(); onPick("Document") }
-        AttachOption("Photos & videos", Icons.Outlined.Image, Color(0xFF007BFC)) { onDismiss(); onPick("Photos & videos") }
-        AttachOption("Camera", Icons.Outlined.CameraAlt, Color(0xFFFF2E74)) { onDismiss(); onPick("Camera") }
-        AttachOption("Folder", Icons.Outlined.Folder, Color(0xFFFFBC38)) { onDismiss(); onPick("Folder") }
+        AttachOption("Document", Ico.Document, Color(0xFF7F66FF)) { onDismiss(); onPick("Document") }
+        AttachOption("Photos & videos", Ico.Gallery, Color(0xFF007BFC)) { onDismiss(); onPick("Photos & videos") }
+        AttachOption("Camera", Ico.Camera, Color(0xFFFF2E74)) { onDismiss(); onPick("Camera") }
+        AttachOption("Folder", Ico.Folder, Color(0xFFFFBC38)) { onDismiss(); onPick("Folder") }
     }
 }
 
@@ -162,9 +144,9 @@ fun MessageInfoSheet(m: Message, device: PairedDevice?, theyRead: Long, onDismis
     }
     Spacer(Modifier.height(12.dp))
     val (label, hint, icon) = when (state) {
-        0 -> Triple("READ BY 1", null, Icons.Outlined.DoneAll)
-        1 -> Triple("DELIVERED TO", "Has it, hasn't opened the chat yet.", Icons.Outlined.DoneAll)
-        else -> Triple("NOT DELIVERED YET", "Offline since it was sent. They get it when they're back.", Icons.Outlined.Schedule)
+        0 -> Triple("READ BY 1", null, Ico.Ticks)
+        1 -> Triple("DELIVERED TO", "Has it, hasn't opened the chat yet.", Ico.Ticks)
+        else -> Triple("NOT DELIVERED YET", "Offline since it was sent. They get it when they're back.", Ico.Clock)
     }
     SectionLabel(label, Modifier.padding(start = 24.dp, top = 8.dp))
     if (hint != null) Text(hint, Modifier.padding(horizontal = 24.dp, vertical = 2.dp), fontSize = 12.sp, color = colors.muted)

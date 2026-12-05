@@ -20,16 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.outlined.AddComment
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.DoneOutline
-import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -102,7 +92,7 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
 
     Column(modifier.fillMaxSize().background(colors.panel)) {
         HomeHeader(node, go) {
-            IconButton(onClick = { go.tab(Tab.Devices) }) { Icon(Icons.Outlined.AddComment, "New chat", tint = colors.foreground) }
+            IconButton(onClick = { go.tab(Tab.Devices) }) { Icon(Ico.NewChat, "New chat", tint = colors.foreground) }
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BarSpace)) {
             item {
@@ -118,7 +108,7 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
             if (rows != null && rows.isEmpty() && filter == ChatFilter.All && q.isEmpty()) {
                 item {
                     EmptyState(
-                        Icons.AutoMirrored.Outlined.Chat, "No chats yet",
+                        Ico.Chats, "No chats yet",
                         "Pair with a laptop or phone running LANDrop on this Wi-Fi. Your chat with it stays here, even when it's away.",
                         "Find devices",
                     ) { go.tab(Tab.Devices) }
@@ -126,12 +116,12 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
             } else if (rows != null && shown.isEmpty()) {
                 item {
                     when {
-                        q.isNotEmpty() -> EmptyState(Icons.Outlined.SearchOff, "No chats found", "Nothing matches “$search”. Try a different name or word.")
-                        filter == ChatFilter.Unread -> EmptyState(Icons.Outlined.DoneOutline, "You’re all caught up", "There are no unread chats right now.")
-                        filter == ChatFilter.Groups -> EmptyState(Icons.Outlined.Groups, "No groups yet", "Put a few devices together and chat with just them.", "New group") {
+                        q.isNotEmpty() -> EmptyState(Ico.Search, "No chats found", "Nothing matches “$search”. Try a different name or word.")
+                        filter == ChatFilter.Unread -> EmptyState(Ico.Tick, "You’re all caught up", "There are no unread chats right now.")
+                        filter == ChatFilter.Groups -> EmptyState(Ico.People, "No groups yet", "Put a few devices together and chat with just them.", "New group") {
                             toaster.show("Groups are coming soon")
                         }
-                        else -> EmptyState(Icons.AutoMirrored.Outlined.Chat, "No private chats yet", "Pick a device to message it directly. Only the two of you see it.", "Start a chat") {
+                        else -> EmptyState(Ico.Chats, "No private chats yet", "Pick a device to message it directly. Only the two of you see it.", "Start a chat") {
                             go.tab(Tab.Devices)
                         }
                     }
@@ -152,8 +142,8 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
         val chatId = pairChatId(row.device.id)
         val isPinned = chatId in pins
         Sheet(onDismiss = { actionsFor = null }, title = row.device.name) {
-            SheetItem(if (isPinned) "Unpin from top" else "Pin to top", Icons.Outlined.PushPin) { actionsFor = null; togglePin(chatId) }
-            SheetItem("Delete chat", Icons.Outlined.Delete, danger = true) { actionsFor = null; deleting = row }
+            SheetItem(if (isPinned) "Unpin from top" else "Pin to top", Ico.Pin) { actionsFor = null; togglePin(chatId) }
+            SheetItem("Delete chat", Ico.Trash, danger = true) { actionsFor = null; deleting = row }
             SheetItem("Cancel") { actionsFor = null }
         }
     }
@@ -196,7 +186,7 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
                 if (!typing && last?.senderId == "self") {
                     val read = row.theyRead >= last.createdAt
                     Icon(
-                        when { read || last.delivered -> Icons.Outlined.DoneAll; else -> Icons.Outlined.Schedule },
+                        when { read || last.delivered -> Ico.Ticks; else -> Ico.Clock },
                         null, Modifier.size(16.dp), tint = if (read) colors.tick else colors.muted.copy(alpha = 0.8f),
                     )
                     Spacer(Modifier.width(4.dp))
@@ -214,7 +204,7 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
                 )
                 if (pinned) {
                     Spacer(Modifier.width(6.dp))
-                    Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(16.dp), tint = colors.muted)
+                    Icon(Ico.Pin, "Pinned", Modifier.size(16.dp), tint = colors.muted)
                 }
                 if (row.unread > 0) {
                     Spacer(Modifier.width(6.dp))

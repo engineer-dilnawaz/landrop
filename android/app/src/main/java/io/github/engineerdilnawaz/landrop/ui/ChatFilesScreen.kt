@@ -13,9 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,7 +50,7 @@ fun ChatFilesScreen(node: Node, chatId: String, go: Go) {
             Box(Modifier.align(Alignment.BottomStart).offset(x = at + half / 4).width(half / 2).height(3.dp).clip(Pill).background(colors.accent))
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.divider))
-        if (tab == 0) EmptyState(Icons.Outlined.PhotoLibrary, "No photos or videos yet", "Photos and videos sent in this chat show up here.")
-        else EmptyState(Icons.Outlined.Description, "No files yet", "Files sent in this chat show up here.")
+        if (tab == 0) EmptyState(Ico.Gallery, "No photos or videos yet", "Photos and videos sent in this chat show up here.")
+        else EmptyState(Ico.Document, "No files yet", "Files sent in this chat show up here.")
     }
 }

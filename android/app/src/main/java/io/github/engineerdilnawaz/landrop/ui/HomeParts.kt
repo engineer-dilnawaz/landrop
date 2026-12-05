@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -108,7 +106,7 @@ fun Section(text: String, count: Int? = null, open: Boolean? = null, onToggle: (
         }
         if (open != null) {
             Spacer(Modifier.width(4.dp))
-            Icon(Icons.Outlined.KeyboardArrowDown, if (open) "Fold" else "Unfold", Modifier.size(18.dp).rotate(if (open) 0f else -90f), tint = colors.muted)
+            Icon(Ico.ArrowDown, if (open) "Fold" else "Unfold", Modifier.size(18.dp).rotate(if (open) 0f else -90f), tint = colors.muted)
         }
     }
 }

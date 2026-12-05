@@ -17,9 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Done
-import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -207,7 +204,7 @@ private fun PreviewBubble(text: String, time: String, mine: Boolean, read: Boole
             if (mine) {
                 Spacer(Modifier.width(3.dp))
                 Icon(
-                    if (read) Icons.Outlined.DoneAll else Icons.Outlined.Done, null, Modifier.size(15.dp),
+                    if (read) Ico.Ticks else Ico.Tick, null, Modifier.size(15.dp),
                     tint = if (read) colors.tick else colors.bubbleOutInk.copy(alpha = 0.6f),
                 )
             }

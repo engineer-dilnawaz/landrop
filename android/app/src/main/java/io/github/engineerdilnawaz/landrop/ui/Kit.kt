@@ -25,12 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.PriorityHigh
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -99,7 +93,7 @@ fun ToastHost(toaster: Toaster, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(24.dp).clip(CircleShape).background(if (shown.alert) colors.danger else colors.accentFill), contentAlignment = Alignment.Center) {
-                    Icon(if (shown.alert) Icons.Outlined.PriorityHigh else Icons.Outlined.Check, null, Modifier.size(15.dp), tint = Color.White)
+                    Icon(if (shown.alert) Ico.Danger else Ico.Tick, null, Modifier.size(15.dp), tint = Color.White)
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(shown.text, color = colors.panel, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
@@ -112,7 +106,7 @@ fun ToastHost(toaster: Toaster, modifier: Modifier = Modifier) {
                 }
                 if (shown.alert) {
                     Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Outlined.Close, "Dismiss", Modifier.size(28.dp).clip(CircleShape).clickable { toaster.dismiss() }.padding(5.dp), tint = colors.panel)
+                    Icon(Ico.Close, "Dismiss", Modifier.size(28.dp).clip(CircleShape).clickable { toaster.dismiss() }.padding(5.dp), tint = colors.panel)
                 }
             }
         }
@@ -233,7 +227,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, 
         modifier.fillMaxWidth().height(40.dp).clip(Squircle(16.dp)).background(colors.field).padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = colors.muted)
+        Icon(Ico.Search, null, Modifier.size(18.dp), tint = colors.muted)
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) Text(placeholder, color = colors.muted, fontSize = 15.sp)
@@ -242,7 +236,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, 
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground, fontSize = 15.sp), modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (value.isNotEmpty()) IconButton(onClick = { onChange("") }, Modifier.size(32.dp)) { Icon(Icons.Outlined.Close, "Clear", Modifier.size(18.dp), tint = colors.muted) }
+        if (value.isNotEmpty()) IconButton(onClick = { onChange("") }, Modifier.size(32.dp)) { Icon(Ico.Close, "Clear", Modifier.size(18.dp), tint = colors.muted) }
     }
 }
 
@@ -253,7 +247,7 @@ fun Header(title: String, subtitle: String? = null, back: (() -> Unit)? = null, 
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(start = if (back == null) 16.dp else 4.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = colors.foreground) }
+        if (back != null) IconButton(onClick = back) { Icon(Ico.Back, "Back", tint = colors.foreground) }
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = titleColor, maxLines = 1)
             if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = colors.muted, maxLines = 1)
@@ -321,7 +315,7 @@ fun RadioRow(title: String, hint: String?, selected: Boolean, onClick: () -> Uni
 @Composable
 fun PickMark(picked: Boolean, modifier: Modifier = Modifier) {
     Box(modifier.size(24.dp).clip(CircleShape).background(if (picked) colors.accentFill else colors.muted.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
-        if (picked) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = Color.White)
+        if (picked) Icon(Ico.Tick, null, Modifier.size(16.dp), tint = Color.White)
     }
 }
 

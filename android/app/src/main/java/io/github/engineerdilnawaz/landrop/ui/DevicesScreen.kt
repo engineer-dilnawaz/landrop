@@ -27,9 +27,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -90,18 +89,10 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
     }
 
     Column(modifier.fillMaxSize().background(colors.panel)) {
-        HomeHeader(node, go)
+        Header("Devices") {
+            IconButton(onClick = { joining = true }) { Icon(Ico.Link, "Join with a link", tint = colors.foreground) }
+        }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BarSpace)) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(Squircle(20.dp)).clickable { joining = true }.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconTile(Icons.Outlined.Link, background = colors.chipOn, tint = colors.chipOnInk, size = 49)
-                    Spacer(Modifier.width(14.dp))
-                    TwoLines("Join with a link", "Another LANDrop, from its link or address", Modifier.weight(1f))
-                }
-            }
             items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
 
             if (onLanDrop.isNotEmpty()) {

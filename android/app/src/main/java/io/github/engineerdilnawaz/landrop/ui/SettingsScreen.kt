@@ -13,13 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Feedback
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.NotificationsNone
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,14 +43,14 @@ fun SettingsScreen(node: Node, go: Go, modifier: Modifier = Modifier) {
                     Spacer(Modifier.height(2.dp))
                     Text("Your profile", fontSize = 14.sp, color = colors.muted)
                 }
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.muted)
+                Icon(Ico.ArrowRight, null, tint = colors.muted)
             }
             Spacer(Modifier.height(12.dp))
-            SettingsRow(Icons.Outlined.Palette, "Appearance", "Light, dark or follow this device") { go.settings("appearance") }
-            SettingsRow(Icons.AutoMirrored.Outlined.Chat, "Chats", "Live typing, sending files, pairing and how chats look") { go.settings("chats") }
-            SettingsRow(Icons.Outlined.NotificationsNone, "Notifications", "Alerts for new messages") { go.settings("notifications") }
-            SettingsRow(Icons.Outlined.Feedback, "Send feedback", "Report a problem or suggest an idea") { go.settings("feedback") }
-            SettingsRow(Icons.Outlined.Info, "About LANDrop", "Version, what's new and updates") { go.settings("about") }
+            SettingsRow(Ico.Brush, "Appearance", "Light, dark or follow this device") { go.settings("appearance") }
+            SettingsRow(Ico.Chats, "Chats", "Live typing, sending files, pairing and how chats look") { go.settings("chats") }
+            SettingsRow(Ico.Bell, "Notifications", "Alerts for new messages") { go.settings("notifications") }
+            SettingsRow(Ico.Feedback, "Send feedback", "Report a problem or suggest an idea") { go.settings("feedback") }
+            SettingsRow(Ico.Info, "About LANDrop", "Version, what's new and updates") { go.settings("about") }
             Spacer(Modifier.height(32.dp))
         }
     }

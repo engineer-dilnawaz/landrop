@@ -29,14 +29,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -53,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,10 +58,14 @@ import io.github.engineerdilnawaz.landrop.LanDropApp
 import io.github.engineerdilnawaz.landrop.core.PairView
 import io.github.engineerdilnawaz.landrop.core.pairChatId
 
-enum class Tab(val label: String, val icon: ImageVector, val active: ImageVector) {
-    Chats("Chats", Icons.AutoMirrored.Outlined.Chat, Icons.AutoMirrored.Filled.Chat),
-    Devices("Devices", Icons.Outlined.Devices, Icons.Filled.Devices),
-    Clipboard("Clipboard", Icons.Outlined.ContentPaste, Icons.Filled.ContentPaste),
+enum class Tab(val label: String) { Chats("Chats"), Devices("Devices"), Clipboard("Clipboard") }
+
+/** A tab's icon: Iconsax Linear, or Bold when it's the open tab. */
+@Composable
+private fun Tab.icon(on: Boolean): ImageVector = when (this) {
+    Tab.Chats -> if (on) Ico.ChatsBold else Ico.Chats
+    Tab.Devices -> if (on) Ico.DevicesBold else Ico.Devices
+    Tab.Clipboard -> if (on) Ico.ClipboardBold else Ico.Clipboard
 }
 
 /** Where a screen can send the person: the tabs, a chat, its files, notifications, settings. */
@@ -153,39 +150,43 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
     }
 }
 
-/** The tabs: a floating pill in inverted colours; the open one widens into an accent pill with its name. */
+/**
+ * The tabs: a floating light pill; the open one widens into a soft accent pill with its icon and name in the
+ * accent's ink, darkened a touch in light mode so it reads at 4.5:1 or more on every accent.
+ */
 @Composable
 private fun TabBar(tab: Tab, unread: Int, modifier: Modifier, onTab: (Tab) -> Unit) {
+    val ink = if (colors.dark) colors.chipOnInk else lerp(colors.chipOnInk, Color.Black, 0.15f)
     Row(
-        modifier.navigationBarsPadding().padding(bottom = 16.dp).clip(Pill).background(colors.foreground).padding(6.dp),
+        modifier.navigationBarsPadding().padding(bottom = 16.dp).clip(Pill).background(colors.field).padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (t in Tab.entries) {
             val on = t == tab
-            val fill by animateColorAsState(if (on) colors.accentFill else Color.Transparent, label = "tab")
+            val fill by animateColorAsState(if (on) colors.accent.copy(alpha = 0.12f) else Color.Transparent, label = "tab")
             Row(
                 Modifier.height(48.dp).clip(Pill).background(fill).clickable { onTab(t) }.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
                     .padding(horizontal = if (on) 18.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box {
-                    Icon(if (on) t.active else t.icon, t.label, Modifier.size(22.dp), tint = if (on) Color.White else colors.panel.copy(alpha = 0.7f))
+                    Icon(t.icon(on), t.label, Modifier.size(22.dp), tint = if (on) ink else colors.muted)
                     // Unread chats: a dot on Chats when it isn't the open tab.
                     if (t == Tab.Chats && unread > 0 && !on) {
-                        Box(Modifier.align(Alignment.TopEnd).offset(4.dp, (-3).dp).size(10.dp).clip(CircleShape).background(colors.foreground).padding(1.5.dp).clip(CircleShape).background(colors.accent))
+                        Box(Modifier.align(Alignment.TopEnd).offset(4.dp, (-3).dp).size(10.dp).clip(CircleShape).background(colors.field).padding(1.5.dp).clip(CircleShape).background(colors.accent))
                     }
                 }
                 if (on) {
                     Spacer(Modifier.width(8.dp))
-                    Text(t.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(t.label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
     }
 }
 
-/** Every tab's header: this phone's avatar on the left opens Settings, the bell on the right opens notifications. */
+/** The Chats tab's header: this phone's avatar on the left opens Settings, the bell on the right opens notifications. */
 @Composable
 fun HomeHeader(node: io.github.engineerdilnawaz.landrop.core.Node, go: Go, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}) {
     Row(
@@ -199,7 +200,7 @@ fun HomeHeader(node: io.github.engineerdilnawaz.landrop.core.Node, go: Go, actio
         actions()
         IconButton(onClick = go::notifications) {
             BadgedBox(badge = { if (go.alerts > 0) Badge(containerColor = colors.accentFill, contentColor = Color.White) { Text("${go.alerts}") } }) {
-                Icon(Icons.Outlined.Notifications, "Notifications", tint = colors.foreground)
+                Icon(Ico.Bell, "Notifications", tint = colors.foreground)
             }
         }
     }

@@ -1,0 +1,68 @@
+package io.github.engineerdilnawaz.landrop.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import io.github.engineerdilnawaz.landrop.R
+
+/**
+ * The app's icons: the laptops' Iconsax set (drawn by apps/web/scripts/android-icons.mts), thin Linear
+ * strokes that turn solid Bold where something is active.
+ */
+object Ico {
+    val Add: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_add)
+    val ArrowDown: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_arrow_down)
+    val ArrowRight: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_arrow_right)
+    val ArrowUp: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_arrow_up)
+    val Back: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_back)
+    val Bell: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_bell)
+    val Brush: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_brush)
+    val Camera: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_camera)
+    val ChatsBold: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_chats_bold)
+    val Chats: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_chats)
+    val ClipboardBold: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_clipboard_bold)
+    val Clipboard: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_clipboard)
+    val Clock: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_clock)
+    val Close: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_close)
+    val Copy: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_copy)
+    val Danger: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_danger)
+    val DevicesBold: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_devices_bold)
+    val Devices: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_devices)
+    val Document: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_document)
+    val Edit: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_edit)
+    val Eye: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_eye)
+    val Feedback: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_feedback)
+    val Folder: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_folder)
+    val Forward: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_forward)
+    val Gallery: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_gallery)
+    val Grid: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_grid)
+    val History: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_history)
+    val Info: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_info)
+    val LinkOff: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_link_off)
+    val Link: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_link)
+    val List: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_list)
+    val Lock: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_lock)
+    val Magic: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_magic)
+    val Mobile: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_mobile)
+    val Monitor: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_monitor)
+    val More: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_more)
+    val NewChat: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_new_chat)
+    val People: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_people)
+    val PinBold: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_pin_bold)
+    val Pin: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_pin)
+    val Refresh: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_refresh)
+    val Reply: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_reply)
+    val Scan: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_scan)
+    val Search: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_search)
+    val SendBold: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_send_bold)
+    val Send: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_send)
+    val Settings: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_settings)
+    val Sliders: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_sliders)
+    val Sun: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_sun)
+    val TickSquare: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_tick_square)
+    val Tick: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_tick)
+    val Ticks: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_ticks)
+    val Trash: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_trash)
+    val User: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_user)
+    val Wifi: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_wifi)
+}

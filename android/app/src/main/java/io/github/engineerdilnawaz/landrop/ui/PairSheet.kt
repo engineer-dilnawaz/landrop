@@ -20,9 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,7 +83,7 @@ fun PairSheet(node: Node, views: List<PairView>, openChat: (String) -> Unit) {
                 }
                 is Stage.Code -> Code(node, view, stage, close)
                 is Stage.Failed -> {
-                    Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(56.dp), tint = colors.danger)
+                    Icon(Ico.Danger, null, Modifier.size(56.dp), tint = colors.danger)
                     Spacer(Modifier.height(12.dp))
                     Title("Not paired")
                     Body(failedReason(stage.reason, view.name))
@@ -95,7 +92,7 @@ fun PairSheet(node: Node, views: List<PairView>, openChat: (String) -> Unit) {
                 }
                 is Stage.Done -> {
                     Box(Modifier.size(72.dp).clip(CircleShape).background(colors.accentFill), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.Check, null, Modifier.size(40.dp), tint = Color.White)
+                        Icon(Ico.Tick, null, Modifier.size(40.dp), tint = Color.White)
                     }
                     Spacer(Modifier.height(16.dp))
                     Title("Paired with ${view.name}")

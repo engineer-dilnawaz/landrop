@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,7 +60,7 @@ fun NotificationsScreen(node: Node, incoming: List<PairView>, go: Go) {
         if (rows.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(
-                    Icons.Outlined.NotificationsNone, "You’re all caught up",
+                    Ico.Bell, "You’re all caught up",
                     "When a laptop asks to pair, a chat history comes back, or someone copies what you shared, it shows here.",
                 )
             }
@@ -115,7 +112,7 @@ private fun AlertRow(view: PairView, at: Long, onClick: () -> Unit) {
                 Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp).size(24.dp).clip(CircleShape).background(colors.panel).padding(2.dp)
                     .clip(CircleShape).background(colors.accentFill),
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Outlined.Link, null, Modifier.size(12.dp), tint = Color.White) }
+            ) { Icon(Ico.Link, null, Modifier.size(12.dp), tint = Color.White) }
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {

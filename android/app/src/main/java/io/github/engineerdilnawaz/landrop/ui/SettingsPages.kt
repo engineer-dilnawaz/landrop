@@ -24,15 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -110,7 +101,7 @@ private fun ColumnScope.ProfilePage(node: Node) {
             Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp).size(44.dp).clip(CircleShape).background(colors.panel).padding(3.dp)
                 .clip(CircleShape).background(colors.accentFill).clickable { toaster.show("Your own photo is coming soon") },
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Outlined.CameraAlt, "Change picture", Modifier.size(20.dp), tint = Color.White) }
+        ) { Icon(Ico.Camera, "Change picture", Modifier.size(20.dp), tint = Color.White) }
     }
     Text(
         "Everyone on this Wi-Fi sees this next to your name.",
@@ -132,14 +123,14 @@ private fun ColumnScope.ProfilePage(node: Node) {
     Card(Modifier.padding(top = 12.dp)) {
         Row(Modifier.fillMaxWidth().clickable { toaster.show("Your own photo is coming soon") }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(squircle(12.dp)).background(colors.panel), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Image, null, Modifier.size(22.dp), tint = colors.foreground)
+                Icon(Ico.Gallery, null, Modifier.size(22.dp), tint = colors.foreground)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text("Use your own photo", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
                 Text("JPEG or PNG. It's cropped to a square.", fontSize = 13.sp, color = colors.muted)
             }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.muted)
+            Icon(Ico.ArrowRight, null, tint = colors.muted)
         }
     }
 
@@ -152,11 +143,11 @@ private fun ColumnScope.ProfilePage(node: Node) {
                 Text("Display name", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
                 Text("Shown next to your messages and in the device list.", fontSize = 13.sp, color = colors.muted)
                 Spacer(Modifier.height(12.dp))
-                SettingsField(draft, { draft = it }, "Your name", icon = Icons.Outlined.Person, max = 64)
+                SettingsField(draft, { draft = it }, "Your name", icon = Ico.User, max = 64)
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                     if (saved) {
-                        Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = colors.accent)
+                        Icon(Ico.Tick, null, Modifier.size(18.dp), tint = colors.accent)
                         Spacer(Modifier.width(4.dp))
                         Text("Saved", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.accent)
                         Spacer(Modifier.width(12.dp))
@@ -214,7 +205,7 @@ private fun NotificationsPage(node: Node) {
         SwitchRow("Show message text", "Off hides the message, so a banner only says who wrote.", text && notify, enabled = notify) { on -> node.save { setSwitch("notify_text", on) } }
     }
     Card(Modifier.padding(top = 6.dp)) {
-        SettingsRow(Icons.Outlined.Tune, "System notification settings", "Sounds, vibration and what shows on the lock screen") {
+        SettingsRow(Ico.Sliders, "System notification settings", "Sounds, vibration and what shows on the lock screen") {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         }
     }
@@ -236,14 +227,14 @@ private fun AboutPage(node: Node) {
                 Text("Version ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}", fontSize = 13.sp, color = colors.muted)
             }
         }
-        SettingsRow(Icons.Outlined.AutoAwesome, "What's new in this version", "See what changed in ${BuildConfig.VERSION_NAME}") {
+        SettingsRow(Ico.Magic, "What's new in this version", "See what changed in ${BuildConfig.VERSION_NAME}") {
             toaster.show("What's new is coming soon")
         }
     }
     GroupLabel("Updates")
     Card {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.SystemUpdate, null, Modifier.size(22.dp), tint = colors.muted)
+            Icon(Ico.Refresh, null, Modifier.size(22.dp), tint = colors.muted)
             Spacer(Modifier.width(14.dp))
             Text("Updates come from the Play Store.", fontSize = 14.sp, color = colors.foreground)
         }

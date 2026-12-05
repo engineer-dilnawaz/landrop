@@ -35,16 +35,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -330,7 +320,7 @@ private fun ChatBar(name: String, seed: String, status: String, typing: Boolean,
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = colors.foreground) }
+        IconButton(onClick = onBack) { Icon(Ico.Back, "Back", tint = colors.foreground) }
         Row(Modifier.weight(1f).clip(Squircle(14.dp)).clickable(onClick = onTitle).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(name, seed, 40.dp)
             Spacer(Modifier.width(12.dp))
@@ -339,8 +329,8 @@ private fun ChatBar(name: String, seed: String, status: String, typing: Boolean,
                 Text(status, fontSize = 13.sp, color = if (typing) colors.accent else colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search this chat", tint = colors.foreground) }
-        IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "Chat menu", tint = colors.foreground) }
+        IconButton(onClick = onSearch) { Icon(Ico.Search, "Search this chat", tint = colors.foreground) }
+        IconButton(onClick = onMore) { Icon(Ico.More, "Chat menu", tint = colors.foreground) }
     }
 }
 
@@ -351,12 +341,12 @@ private fun PickingBar(count: Int, pinned: Boolean, onCancel: () -> Unit, onPin:
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onCancel) { Icon(Icons.Outlined.Close, "Cancel selection", tint = colors.foreground) }
+        IconButton(onClick = onCancel) { Icon(Ico.Close, "Cancel selection", tint = colors.foreground) }
         Text("$count", Modifier.weight(1f).padding(start = 8.dp), fontSize = 17.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
         if (onPin != null) IconButton(onClick = onPin) {
-            Icon(Icons.Outlined.PushPin, if (pinned) "Unpin" else "Pin", tint = if (pinned) colors.accent else colors.foreground)
+            Icon(Ico.Pin, if (pinned) "Unpin" else "Pin", tint = if (pinned) colors.accent else colors.foreground)
         }
-        IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More actions", tint = colors.foreground) }
+        IconButton(onClick = onMore) { Icon(Ico.More, "More actions", tint = colors.foreground) }
     }
 }
 
@@ -378,7 +368,7 @@ private fun SearchBar(
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Close search", tint = colors.foreground) }
+        IconButton(onClick = onClose) { Icon(Ico.Back, "Close search", tint = colors.foreground) }
         Box(Modifier.weight(1f).height(40.dp).clip(Squircle(16.dp)).background(colors.field).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
             if (value.isEmpty()) Text("Search this chat", color = colors.muted, fontSize = 15.sp)
             BasicTextField(
@@ -389,8 +379,8 @@ private fun SearchBar(
             )
         }
         if (status != null) Text(status, Modifier.padding(start = 10.dp), fontSize = 13.sp, color = colors.muted)
-        IconButton(onClick = onOlder, enabled = canOlder) { Icon(Icons.Outlined.KeyboardArrowUp, "Older match", tint = if (canOlder) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
-        IconButton(onClick = onNewer, enabled = canNewer) { Icon(Icons.Outlined.KeyboardArrowDown, "Newer match", tint = if (canNewer) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
+        IconButton(onClick = onOlder, enabled = canOlder) { Icon(Ico.ArrowUp, "Older match", tint = if (canOlder) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
+        IconButton(onClick = onNewer, enabled = canNewer) { Icon(Ico.ArrowDown, "Newer match", tint = if (canNewer) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
     }
 }
 
@@ -401,13 +391,13 @@ private fun PinnedBanner(m: Message, onOpen: () -> Unit, onUnpin: () -> Unit) {
         Modifier.fillMaxWidth().background(colors.panel).clickable(onClick = onOpen).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(Icons.Outlined.PushPin, background = colors.chipOn, tint = colors.chipOnInk, size = 34)
+        IconTile(Ico.Pin, background = colors.chipOn, tint = colors.chipOnInk, size = 34)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text("Pinned · ${whoSent(m.senderId, m.senderName)}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.accent)
             Text(m.text.orEmpty(), fontSize = 14.sp, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = onUnpin) { Icon(Icons.Outlined.Close, "Unpin message", tint = colors.muted) }
+        IconButton(onClick = onUnpin) { Icon(Ico.Close, "Unpin message", tint = colors.muted) }
     }
 }
 
@@ -433,7 +423,7 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, replyTo: Message?
         verticalAlignment = Alignment.Bottom,
     ) {
         Box(Modifier.size(44.dp).clip(CircleShape).background(colors.panel).clickable(onClick = onAttach), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Add, "Attach", tint = colors.foreground)
+            Icon(Ico.Add, "Attach", tint = colors.foreground)
         }
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f).clip(Squircle(22.dp)).background(if (colors.dark) colors.field else colors.panel)) {
@@ -443,7 +433,7 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, replyTo: Message?
                     Box(Modifier.clip(Squircle(16.dp)).background(tint.copy(alpha = 0.1f))) {
                         ChatQuote(r.senderId, r.senderName, r.text.orEmpty(), onOwnBubble = false, Modifier.padding(end = 36.dp))
                     }
-                    IconButton(onClick = onCancelReply, Modifier.align(Alignment.TopEnd).size(36.dp)) { Icon(Icons.Outlined.Close, "Cancel reply", Modifier.size(18.dp), tint = colors.muted) }
+                    IconButton(onClick = onCancelReply, Modifier.align(Alignment.TopEnd).size(36.dp)) { Icon(Ico.Close, "Cancel reply", Modifier.size(18.dp), tint = colors.muted) }
                 }
             }
             Box(Modifier.heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
@@ -459,7 +449,7 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, replyTo: Message?
         Box(
             Modifier.size(44.dp).alpha(if (canSend) 1f else 0.4f).clip(CircleShape).background(colors.accentFill).clickable(enabled = canSend, onClick = onSend),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.AutoMirrored.Filled.Send, "Send", Modifier.size(20.dp).offset(x = 1.dp), tint = Color.White) }
+        ) { Icon(Ico.SendBold, "Send", Modifier.size(20.dp).offset(x = 1.dp), tint = Color.White) }
     }
 }
 

@@ -18,11 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,7 +57,7 @@ fun FeedbackPage() {
     if (sent) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(88.dp).clip(CircleShape).background(colors.chipOn), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Check, null, Modifier.size(42.dp), tint = colors.chipOnInk)
+                Icon(Ico.Tick, null, Modifier.size(42.dp), tint = colors.chipOnInk)
             }
             Spacer(Modifier.height(20.dp))
             Text("Thank you", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
@@ -88,7 +83,7 @@ fun FeedbackPage() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(part ?: "Choose one", Modifier.weight(1f), fontSize = 15.sp, color = if (part == null) colors.muted else colors.foreground)
-        Icon(Icons.Outlined.ExpandMore, null, tint = colors.muted)
+        Icon(Ico.ArrowDown, null, tint = colors.muted)
     }
 
     if (kind == "problem") {
@@ -113,13 +108,13 @@ fun FeedbackPage() {
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).clip(squircle(16.dp)).background(colors.bar)) {
         Row(Modifier.fillMaxWidth().clickable { details = !details }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.PhoneAndroid, null, Modifier.size(20.dp), tint = colors.muted)
+            Icon(Ico.Mobile, null, Modifier.size(20.dp), tint = colors.muted)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text("Your device details will be sent too", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
                 Text("So the problem can be reproduced. No name, no network and no address.", fontSize = 12.sp, color = colors.muted)
             }
-            Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = colors.muted)
+            Icon(if (details) Ico.ArrowUp else Ico.ArrowDown, null, tint = colors.muted)
         }
         AnimatedVisibility(details) {
             Text(
@@ -142,7 +137,7 @@ fun FeedbackPage() {
             for (p in parts) {
                 Row(Modifier.fillMaxWidth().clickable { part = p; picking = false }.padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(p, Modifier.weight(1f), fontSize = 15.sp, color = colors.foreground)
-                    if (p == part) Icon(Icons.Outlined.Check, null, tint = colors.accent)
+                    if (p == part) Icon(Ico.Tick, null, tint = colors.accent)
                 }
             }
         }
