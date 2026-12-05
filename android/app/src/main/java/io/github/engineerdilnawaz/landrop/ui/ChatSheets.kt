@@ -97,7 +97,7 @@ fun ForwardSheet(count: Int, chats: List<PairedDevice>, onDismiss: () -> Unit, o
 /** The + menu: what can be attached. */
 @Composable
 fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) = Sheet(onDismiss) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         AttachOption("Document", Ico.Document, Color(0xFF7F66FF)) { onDismiss(); onPick("Document") }
         AttachOption("Photos & videos", Ico.Gallery, Color(0xFF007BFC)) { onDismiss(); onPick("Photos & videos") }
         AttachOption("Camera", Ico.Camera, Color(0xFFFF2E74)) { onDismiss(); onPick("Camera") }
@@ -107,13 +107,13 @@ fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) = Sheet(onDismi
 
 @Composable
 private fun AttachOption(label: String, icon: ImageVector, tint: Color, onClick: () -> Unit) {
-    Column(
-        Modifier.width(80.dp).clip(Squircle(16.dp)).clickable(onClick = onClick).padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Row(
+        Modifier.fillMaxWidth().clip(Squircle(16.dp)).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(icon, background = tint, tint = Color.White, size = 56)
-        Spacer(Modifier.height(8.dp))
-        Text(label, fontSize = 12.sp, color = colors.foreground, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        IconTile(icon, background = tint, tint = Color.White, size = 44)
+        Spacer(Modifier.width(16.dp))
+        Text(label, fontSize = 16.sp, color = colors.foreground, maxLines = 1)
     }
 }
 
