@@ -44,8 +44,13 @@ data class LanDropColors(
     val accentFill: Color,
     val link: Color,
     val readMore: Color,
-    /** Read ticks: darker than the laptop's #53bdeb, which is too faint on a light green bubble. */
+    /** Read ticks: the laptop's #53bdeb, in both themes. */
     val tick: Color,
+    /**
+     * Read ticks and Read more inside your own solid bubble, where #53bdeb would vanish: a pale sky, 3.5:1 or more on
+     * every accent (nothing set apart from white reaches 4.5:1 on them; white itself only just does).
+     */
+    val tickOnBubble: Color = Color(0xFFB5EAFF),
 )
 
 /** An accent from Settings → Chats → Appearance: accent, accent fill, bubble out, chip on, chip-on ink; light then dark. */
@@ -67,15 +72,15 @@ private fun colorsFor(dark: Boolean, accent: Accent): LanDropColors {
     return if (dark) LanDropColors(
         dark = true, app = Color(0xFF0D1215), panel = Color(0xFF141B20), bar = Color(0xFF1D262C), field = Color(0xFF27323A),
         foreground = Color(0xFFE7ECEF), muted = Color(0xFF93A1AA), divider = Color(0xFF26313A), wall = Color(0xFF0E1418),
-        doodle = Color(0xFF172026), bubbleIn = Color(0xFF202B31), bubbleOut = a[2], bubbleOutInk = Color(0xFFECFDF5),
+        doodle = Color(0xFF172026), bubbleIn = Color(0xFF202B31), bubbleOut = a[1], bubbleOutInk = Color.White,
         chipOn = a[3], chipOnInk = a[4], danger = Color(0xFFF87171), banner = Color(0xFF422006), bannerInk = Color(0xFFFDE68A),
-        accent = a[0], accentFill = a[1], link = Color(0xFF53BDEB), readMore = Color(0xFF9DDCF8), tick = Color(0xFF38BDF8),
+        accent = a[0], accentFill = a[1], link = Color(0xFF53BDEB), readMore = Color(0xFF9DDCF8), tick = Color(0xFF53BDEB),
     ) else LanDropColors(
         dark = false, app = Color(0xFFE4E8EC), panel = Color(0xFFFBFCFC), bar = Color(0xFFF0F2F5), field = Color(0xFFECEFF2),
         foreground = Color(0xFF18222A), muted = Color(0xFF566570), divider = Color(0xFFE1E6EA), wall = Color(0xFFEFEAE2),
-        doodle = Color(0xFFE3DCCF), bubbleIn = Color(0xFFFFFFFF), bubbleOut = a[2], bubbleOutInk = Color(0xFF18222A),
+        doodle = Color(0xFFE3DCCF), bubbleIn = Color(0xFFFFFFFF), bubbleOut = a[1], bubbleOutInk = Color.White,
         chipOn = a[3], chipOnInk = a[4], danger = Color(0xFFC81E1E), banner = Color(0xFFFBF3C6), bannerInk = Color(0xFF713F12),
-        accent = a[0], accentFill = a[1], link = Color(0xFF027EB5), readMore = Color(0xFF02679F), tick = Color(0xFF0284C7),
+        accent = a[0], accentFill = a[1], link = Color(0xFF027EB5), readMore = Color(0xFF02679F), tick = Color(0xFF53BDEB),
     )
 }
 

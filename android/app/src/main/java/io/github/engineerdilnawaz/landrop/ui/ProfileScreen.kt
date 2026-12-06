@@ -1,0 +1,319 @@
+package io.github.engineerdilnawaz.landrop.ui
+
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.engineerdilnawaz.landrop.core.Node
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Your profile as others see it: face, name, whether you can be found, and this phone's details. Edit opens the edit flow. */
+@Composable
+fun ProfileScreen(node: Node, go: Go) {
+    val name = query(node, "") { node.selfName() }
+    val paired = query(node, 0) { node.store.paired().size }
+    val address = query(node, null as String?) { node.address() }
+    val toaster = LocalToaster.current
+    val clipboard = LocalClipboardManager.current
+    var copied by rememberCopied()
+
+    Column(Modifier.fillMaxSize().background(colors.panel)) {
+        Header("Profile", back = { go.back() })
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+            Column(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                SelfAvatar(node, 128.dp)
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    name, Modifier.padding(horizontal = 24.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = colors.foreground,
+                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (address != null) {
+                        Pulse(10.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Visible on this Wi-Fi", fontSize = 14.sp, color = colors.accent)
+                    } else {
+                        Text("Not on Wi-Fi", fontSize = 14.sp, color = colors.muted)
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickAction(Ico.Edit, "Edit profile", Modifier.weight(1f)) { go.editProfile() }
+                    QuickAction(Ico.Scan, "My code", Modifier.weight(1f)) { go.connect() }
+                }
+            }
+
+            GroupLabel("This phone")
+            Card {
+                InfoRow("Device", "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}")
+                InfoDivider()
+                InfoRow("Android", Build.VERSION.RELEASE)
+                InfoDivider()
+                InfoRow("Paired with", if (paired == 1) "1 device" else "$paired devices")
+                if (address != null) {
+                    InfoDivider()
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            clipboard.setText(AnnotatedString(address))
+                            copied = true
+                            toaster.show("Address copied")
+                        }.padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Address", Modifier.weight(1f), fontSize = 15.sp, color = colors.muted)
+                        Text(address, fontSize = 15.sp, color = colors.foreground, maxLines = 1)
+                        Spacer(Modifier.width(10.dp))
+                        CopyTick(copied, 17.dp, colors.muted)
+                    }
+                }
+            }
+            Text(
+                "Your name and face show next to everything you send, on every device you're paired with and in the device list on this Wi-Fi.",
+                Modifier.padding(horizontal = 24.dp, vertical = 10.dp), fontSize = 13.sp, color = colors.muted,
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** One of the two buttons under your name: a soft field-coloured tile with an icon over its label. */
+@Composable
+private fun QuickAction(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.clip(Squircle(20.dp)).background(colors.field).clickable(onClick = onClick).padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, Modifier.size(22.dp), tint = colors.chipOnInk)
+        Spacer(Modifier.height(6.dp))
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+    }
+}
+
+@Composable
+internal fun InfoRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), fontSize = 15.sp, color = colors.muted)
+        Text(value, fontSize = 15.sp, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun InfoDivider() = HorizontalDivider(Modifier.padding(start = 18.dp), thickness = 0.5.dp, color = colors.muted.copy(alpha = 0.18f))
+
+/** The face being edited: unchanged, an animal, a new photo (with its picture for the preview), or back to the one the id picks. */
+private sealed interface Face {
+    data object Keep : Face
+    data class Animal(val id: String) : Face
+    data class Photo(val uri: Uri, val picture: ImageBitmap) : Face
+    data object Default : Face
+}
+
+/**
+ * Editing your profile: nothing changes until Save, so a name half-typed or an animal tried on never reaches the other
+ * devices. Leaving with changes asks first.
+ */
+@Composable
+fun EditProfileScreen(node: Node, go: Go) {
+    val name = query(node, null as String?) { node.selfName() }
+    val chosen = query(node, null as String?) { node.store.setting("avatar") }
+    val own by node.avatars.self.collectAsStateWithLifecycle()
+    val toaster = LocalToaster.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var draft by rememberSaveable(name) { mutableStateOf(name ?: "") }
+    var face by remember { mutableStateOf<Face>(Face.Keep) }
+    var leaving by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+
+    // What the face would be after Save, to ring the picked animal and offer the right photo actions.
+    val animal = when (val f = face) { is Face.Animal -> f.id; Face.Keep -> if (own == null) chosen else null; else -> null }
+    val hasPhoto = face is Face.Photo || (face == Face.Keep && own != null)
+    val changed = face != Face.Keep || (name != null && draft.trim() != name)
+    val valid = draft.isNotBlank()
+
+    // The system's photo picker hands over just the one picture, so no storage permission is asked for.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val picture = withContext(Dispatchers.IO) {
+                runCatching {
+                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
+                        d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val short = minOf(info.size.width, info.size.height)
+                        if (short > 512) d.setTargetSize(info.size.width * 512 / short, info.size.height * 512 / short)
+                    }
+                }.getOrNull()
+            }
+            if (picture == null) toaster.show("That picture couldn't be opened") else face = Face.Photo(uri, picture.asImageBitmap())
+        }
+    }
+    val pickPhoto = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+
+    fun save() {
+        if (saving || !valid) return
+        saving = true
+        scope.launch {
+            val ok = when (val f = face) {
+                is Face.Photo -> node.usePhoto(f.uri)
+                is Face.Animal -> { node.pickAvatar(f.id); true }
+                Face.Default -> { node.removePhoto(); true }
+                Face.Keep -> true
+            }
+            if (name != null && draft.trim() != name) node.rename(draft)
+            saving = false
+            if (!ok) return@launch toaster.show("That picture couldn't be used")
+            toaster.show("Profile saved")
+            go.back()
+        }
+    }
+    val tryLeave: () -> Unit = { if (changed) leaving = true else go.back() }
+    BackHandler(changed) { leaving = true }
+
+    Column(Modifier.fillMaxSize().background(colors.panel)) {
+        Header("Edit profile", back = tryLeave)
+        Box(Modifier.weight(1f)) {
+        // The keyboard covers the Save button rather than lifting it; the form alone makes room, so the name field can
+        // still scroll clear of the keyboard.
+        Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
+            Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)) {
+                Box(Modifier.clip(CircleShape).clickable { pickPhoto() }) { FacePreview(node, face, draft, 128) }
+                Box(
+                    Modifier.align(Alignment.BottomEnd).offset(2.dp, 2.dp).size(44.dp).clip(CircleShape).background(colors.panel).padding(3.dp)
+                        .clip(CircleShape).background(colors.accentFill).clickable { pickPhoto() },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Ico.Camera, "Choose a photo", Modifier.size(20.dp), tint = Color.White) }
+            }
+            Row(Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextAction(if (hasPhoto) "Change photo" else "Use a photo") { pickPhoto() }
+                if (hasPhoto || animal != null) TextAction("Reset", color = colors.danger) { face = Face.Default }
+            }
+
+            GroupLabel("Name")
+            SettingsField(draft, { draft = it }, "Your name", Modifier.padding(horizontal = 16.dp), icon = Ico.User, max = 64)
+            Text(
+                if (valid) "Shown next to your messages and in the device list." else "Your name can't be empty.",
+                Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 13.sp, color = if (valid) colors.muted else colors.danger,
+            )
+
+            GroupLabel("Or pick an animal")
+            Column(Modifier.padding(horizontal = 12.dp)) {
+                for (row in avatarChoices.chunked(4)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        for ((id, res) in row) {
+                            Column(
+                                Modifier.weight(1f).clip(Squircle(16.dp)).clickable { face = Face.Animal(id) }.padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                AnimalChoice(res, id, id == animal)
+                                Spacer(Modifier.height(4.dp))
+                                Text(id.replaceFirstChar { it.uppercase() }, fontSize = 12.sp, color = if (id == animal) colors.accent else colors.muted)
+                            }
+                        }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            // Room under the last row so it scrolls clear of the Save button floating over the form.
+            Spacer(Modifier.navigationBarsPadding().height(96.dp))
+        }
+        // The form fades out under the button, and the button stays solid when it can't be pressed yet, so the
+        // animals never show through it.
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Brush.verticalGradient(0f to colors.panel.copy(alpha = 0f), 0.35f to colors.panel))
+                .padding(horizontal = 16.dp).padding(top = 24.dp).navigationBarsPadding().padding(bottom = 12.dp)
+        ) {
+        Box(
+            Modifier.fillMaxWidth().height(54.dp).clip(Pill)
+                .background(if (changed && valid) colors.accentFill else lerp(colors.panel, colors.accentFill, 0.4f))
+                .clickable(enabled = changed && valid && !saving) { save() },
+            contentAlignment = Alignment.Center,
+        ) { Text(if (saving) "Saving…" else "Save", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White) }
+        }
+        }
+    }
+
+    if (leaving) {
+        Sheet(onDismiss = { leaving = false }, title = "Discard your changes?", subtitle = "What you changed here hasn't been saved.") {
+            SheetButtons("Discard", danger = true, cancel = "Keep editing", onCancel = { leaving = false }) { leaving = false; go.back() }
+        }
+    }
+}
+
+/** The face as it would be after Save. */
+@Composable
+private fun FacePreview(node: Node, face: Face, name: String, size: Int) {
+    val m = Modifier.size(size.dp).clip(CircleShape)
+    when (face) {
+        Face.Keep -> SelfAvatar(node, size.dp)
+        is Face.Photo -> Image(face.picture, null, m, contentScale = ContentScale.Crop)
+        is Face.Animal -> avatarChoices.firstOrNull { it.first == face.id }?.let { Image(painterResource(it.second), null, m) }
+        Face.Default -> Avatar(name.ifBlank { " " }, node.store.identity.id, size.dp)
+    }
+}
+
+/** An animal to pick: ringed in the accent, with a gap of panel colour, when it's the one. */
+@Composable
+private fun AnimalChoice(res: Int, label: String, picked: Boolean) {
+    Box(
+        Modifier.size(68.dp).clip(CircleShape).background(if (picked) colors.accent else Color.Transparent)
+            .padding(2.5.dp).clip(CircleShape).background(colors.panel).padding(1.5.dp),
+        contentAlignment = Alignment.Center,
+    ) { Image(painterResource(res), label, Modifier.fillMaxSize().clip(CircleShape)) }
+}

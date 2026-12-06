@@ -1,7 +1,9 @@
 package io.github.engineerdilnawaz.landrop
 
 import android.Manifest
+import android.app.UiModeManager
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,7 +28,12 @@ class MainActivity : ComponentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        // On the way out the mark grows a touch and fades with the splash, over the app already drawn behind it.
+        installSplashScreen().setOnExitAnimationListener { splash ->
+            val icon = splash.iconView
+            icon.animate().scaleX(1.15f).scaleY(1.15f).alpha(0f).setDuration(260).start()
+            splash.view.animate().alpha(0f).setDuration(260).withEndAction { splash.remove() }.start()
+        }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         route.value = intent.getStringExtra(ROUTE)
@@ -36,9 +43,24 @@ class MainActivity : ComponentActivity() {
         setContent {
             // The look is read off the main thread, again whenever a setting changes.
             val version by app.node.store.changes.collectAsState()
-            val look by produceState(Look(), version) { value = withContext(Dispatchers.IO) { app.node.store.look() } }
+            val look by produceState(Look(), version) {
+                value = withContext(Dispatchers.IO) { app.node.store.look() }
+                splashFollows(value.theme)
+            }
             LanDropTheme(look) { App(app, route) }
         }
+    }
+
+    /** Tells Android the app's own light or dark, so the next splash opens in it (Android 12 and later). */
+    private fun splashFollows(theme: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val mode = when (theme) {
+            "light" -> UiModeManager.MODE_NIGHT_NO
+            "dark" -> UiModeManager.MODE_NIGHT_YES
+            else -> UiModeManager.MODE_NIGHT_AUTO
+        }
+        val ui = getSystemService(UiModeManager::class.java)
+        if (ui.nightMode != mode) ui.setApplicationNightMode(mode)
     }
 
     override fun onNewIntent(intent: Intent) {

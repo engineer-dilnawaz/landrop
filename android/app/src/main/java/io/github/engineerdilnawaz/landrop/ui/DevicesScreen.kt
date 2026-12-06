@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,6 +41,44 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.engineerdilnawaz.landrop.core.decodeQr
+import io.github.engineerdilnawaz.landrop.core.landropAddress
+import java.util.concurrent.Executors
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.Size
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.lazy.itemsIndexed
+import io.github.engineerdilnawaz.landrop.core.Seen
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -64,18 +103,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Devices: paired ones to chat with, and LANDrops nearby to pair with; another by its link when they can't see each other. */
+/**
+ * Devices, in two tabs: On LANDrop (paired, here now first, then away) to chat with, and Nearby (LANDrops on this Wi-Fi
+ * to pair with), with how this phone shows to them and a way in by link when they can't see each other.
+ */
 @Composable
 fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier) {
+    val toaster = LocalToaster.current
     val heard by node.discovery.heard.collectAsStateWithLifecycle()
     val paired = query(node, emptyList()) { node.store.paired() }
     val pairedIds = paired.map { it.id }.toSet()
     val nearby = heard.values.filter { it.id !in pairedIds }.sortedBy { it.name.lowercase() }
-    // Here first, then the most recently seen.
-    val onLanDrop = paired.sortedWith(compareByDescending<io.github.engineerdilnawaz.landrop.core.PairedDevice> { heard.containsKey(it.id) }.thenByDescending { it.lastSeen ?: 0 })
+    val here = paired.filter { heard.containsKey(it.id) }.sortedBy { it.name.lowercase() }
+    val away = paired.filter { !heard.containsKey(it.id) }.sortedByDescending { it.lastSeen ?: 0 }
     var error by remember { mutableStateOf<String?>(null) }
     var joining by remember { mutableStateOf(false) }
-    var open by rememberSaveable { mutableStateOf(true) }
+    var tab by rememberSaveable { mutableStateOf("paired") }
 
     fun pair(deviceId: String) {
         error = null
@@ -91,28 +134,55 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
     Column(modifier.fillMaxSize().background(colors.panel)) {
         Header("Devices") {
             IconButton(onClick = { joining = true }) { Icon(Ico.Link, "Join with a link", tint = colors.foreground) }
+            IconButton(onClick = go::connect) { Icon(Ico.Scan, "Connect by QR code", tint = colors.foreground) }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BarSpace)) {
-            items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
-
-            if (onLanDrop.isNotEmpty()) {
-                item { Section("On LANDrop", onLanDrop.size, open) { open = !open } }
-                if (open) items(onLanDrop, key = { "p" + it.id }) { d ->
-                    val here = heard.containsKey(d.id)
-                    DeviceRow(
-                        d.name, d.face ?: d.id, d.id, here,
-                        if (d.unpaired) "Unpaired" else lastSeen(here, d.lastSeen),
-                        onClick = { go.chat(pairChatId(d.id)) },
-                        action = if (d.unpaired && here) ({ ChipAction("Pair again") { pair(d.id) } }) else null,
-                    )
+        HidingBarList(Modifier.weight(1f), bar = {
+            Tabs(
+                listOf(TabItem("paired", "On LANDrop", paired.size, Ico.Devices), TabItem("nearby", "Nearby", nearby.size.takeIf { it > 0 }, Ico.Wifi)),
+                tab, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+            ) { tab = it }
+        }) {
+            val list = androidx.compose.foundation.lazy.rememberLazyListState()
+            ToTopOnRetap(go, Tab.Devices) { list.animateScrollToItem(0) }
+            LazyColumn(Modifier.fillMaxSize().swipeTabs(listOf("paired", "nearby"), tab) { tab = it }, state = list, contentPadding = PaddingValues(bottom = BarSpace)) {
+                items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
+                if (tab == "paired") {
+                    if (paired.isEmpty()) item {
+                        EmptyState(EmptyKind.Devices, "No paired devices yet", "Pair with a laptop or phone nearby. It stays here, ready to chat, even when it’s away.", "Find nearby") { tab = "nearby" }
+                    }
+                    for ((title, group) in listOf("Here now" to here, "Away" to away)) {
+                        if (group.isEmpty()) continue
+                        item(key = title) { GroupLabel(title, group.size) }
+                        itemsIndexed(group, key = { _, d -> "p" + d.id }) { i, d ->
+                            val online = heard.containsKey(d.id)
+                            DeviceRow(
+                                d.name, d.face ?: d.id, d.id, online,
+                                if (d.unpaired) "Unpaired" else if (online) "On this Wi-Fi now" else lastSeen(false, d.lastSeen).replaceFirstChar { it.uppercase() },
+                                divider = i < group.lastIndex,
+                                onClick = { go.chat(pairChatId(d.id)) },
+                            ) {
+                                if (d.unpaired && online) ChipAction("Pair again") { pair(d.id) }
+                                else RoundIcon(Ico.Chats, "Message ${d.name}") { go.chat(pairChatId(d.id)) }
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "me") { ThisPhone(node) { go.editProfile() } }
+                    error?.let { item { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = colors.danger, fontSize = 13.5.sp) } }
+                    if (nearby.isEmpty()) item(key = "looking") { Looking() }
+                    else {
+                        item(key = "wifi") { GroupLabel("On this Wi-Fi", nearby.size) }
+                        itemsIndexed(nearby, key = { _, n -> "n" + n.id }) { i, seen ->
+                            DeviceRow(seen.name, seen.face ?: seen.id, seen.id, true, "Ready to pair", divider = i < nearby.lastIndex) {
+                                Box(Modifier.height(36.dp).clip(Pill).background(colors.accentFill).clickable { pair(seen.id) }.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                                    Text("Pair", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        item(key = "more") { LookingForMore() }
+                    }
+                    item(key = "link") { JoinRow { joining = true } }
                 }
-            }
-
-            item { Section("Nearby", nearby.size.takeIf { it > 0 }) }
-            error?.let { item { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = colors.danger, fontSize = 13.5.sp) } }
-            if (nearby.isEmpty()) item { Looking() }
-            items(nearby, key = { "n" + it.id }) { seen ->
-                DeviceRow(seen.name, seen.face ?: seen.id, seen.id, true, "On this Wi-Fi", action = { ChipAction("Pair") { pair(seen.id) } })
             }
         }
     }
@@ -120,23 +190,108 @@ fun DevicesScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifi
     if (joining) JoinSheet(node) { joining = false }
 }
 
+
 @Composable
-private fun DeviceRow(name: String, seed: String, deviceId: String, online: Boolean, status: String, onClick: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(Squircle(20.dp)).let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OnlineAvatar(name, seed, deviceId, online)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(status, fontSize = 13.5.sp, color = if (online && status == "online") colors.accent else colors.muted, maxLines = 1)
-        }
-        if (action != null) {
-            Spacer(Modifier.width(8.dp))
+private fun GroupLabel(text: String, count: Int) = Text(
+    "$text · $count", Modifier.fillMaxWidth().padding(start = 20.dp, top = 18.dp, bottom = 6.dp),
+    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.muted,
+)
+
+/** A round field-coloured button with one icon, for a row's quick action. */
+@Composable
+private fun RoundIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(Modifier.size(40.dp).clip(CircleShape).background(colors.field).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, Modifier.size(20.dp), tint = colors.foreground)
+    }
+}
+
+/** One device: its face with a green dot when it's here, its name, where it is, and one action on the right. */
+@Composable
+private fun DeviceRow(name: String, seed: String, deviceId: String, online: Boolean, status: String, divider: Boolean, onClick: (() -> Unit)? = null, action: @Composable () -> Unit) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().let { if (onClick != null) it.clickable(onClick = onClick) else it }.padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OnlineAvatar(name, seed, deviceId, online, 52.dp)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(status, fontSize = 13.5.sp, color = if (online) colors.accent else colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(12.dp))
             action()
         }
+        // A hairline from where the words start, between rows but not after a group's last.
+        if (divider) Box(Modifier.fillMaxWidth().padding(start = 88.dp, end = 16.dp).height(1.dp).background(colors.divider))
+    }
+}
+
+/** How this phone shows to others on the Wi-Fi, with a way to change its name. */
+@Composable
+private fun ThisPhone(node: Node, onEdit: () -> Unit) {
+    val name = query(node, "") { node.selfName() }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(Squircle(24.dp)).background(colors.field).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SelfAvatar(node, 52.dp)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Others see this phone as", fontSize = 12.5.sp, color = colors.muted)
+            Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Pulse(10.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Visible on this Wi-Fi", fontSize = 13.sp, color = colors.accent)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.height(36.dp).clip(Pill).background(colors.panel).clickable(onClick = onEdit).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+            Text("Edit", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+        }
+    }
+}
+
+/** A dot with a ring that keeps spreading out of it, softly: something is live. */
+@Composable
+internal fun Pulse(size: androidx.compose.ui.unit.Dp) {
+    val transition = rememberInfiniteTransition(label = "pulse")
+    val p by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "ring")
+    val accent = colors.accent
+    Canvas(Modifier.size(size)) {
+        val r = this.size.minDimension / 2
+        drawCircle(accent.copy(alpha = 0.35f * (1f - p)), radius = r * (0.45f + 0.55f * p))
+        drawCircle(accent, radius = r * 0.45f)
+    }
+}
+
+/** Under the nearby list: it keeps looking, so a device that opens LANDrop later still shows up. */
+@Composable
+private fun LookingForMore() {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Pulse(12.dp)
+        Spacer(Modifier.width(10.dp))
+        Text("Looking for more on this Wi-Fi", fontSize = 13.5.sp, color = colors.muted)
+    }
+}
+
+/** For when devices can't see each other: join one by its link. */
+@Composable
+private fun JoinRow(onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(Squircle(20.dp)).background(colors.field).clickable(onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconTile(Ico.Link, background = colors.panel)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Can’t see a device?", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+            Text("Join it with the link under its QR code", fontSize = 13.sp, color = colors.muted)
+        }
+        Icon(Ico.ArrowRight, null, Modifier.size(18.dp), tint = colors.muted)
     }
 }
 
@@ -160,7 +315,7 @@ private fun JoinSheet(node: Node, close: () -> Unit) {
         busy = true
         error = null
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { node.addByAddress(typed) }
+            val ok = withContext(Dispatchers.IO) { node.addByAddress(typed) } != null
             busy = false
             if (ok) close()
             else error = "No LANDrop answered there. Check the address, that LANDrop is open on that device, and that both are on the same Wi-Fi."

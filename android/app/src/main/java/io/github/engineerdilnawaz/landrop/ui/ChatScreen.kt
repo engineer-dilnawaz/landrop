@@ -1,5 +1,29 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.content.consume
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.graphicsLayer
+import java.util.Date
+import java.util.Locale
+import java.text.SimpleDateFormat
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.animation.core.FastOutSlowInEasing
 import io.github.engineerdilnawaz.landrop.core.pairChatId
 import androidx.compose.animation.animateContentSize
 import kotlinx.coroutines.delay
@@ -14,6 +38,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.basicMarquee
@@ -50,6 +76,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,6 +102,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.engineerdilnawaz.landrop.LanDropApp
+import io.github.engineerdilnawaz.landrop.BuildConfig
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import io.github.engineerdilnawaz.landrop.core.Message
 import kotlinx.coroutines.launch
 
@@ -86,14 +121,19 @@ private sealed interface Line {
 private fun sameRun(a: Message, b: Message) =
     a.senderId == b.senderId && chatSameDay(a.createdAt, b.createdAt) && kotlin.math.abs(a.createdAt - b.createdAt) <= 15 * 60_000L
 
-private fun lines(newestFirst: List<Message>): List<Line> = buildList {
+/** Stands for "not read yet" where null already means "none". */
+
+/** How many messages a chat reads at a time. */
+private const val PAGE = 200
+
+private fun lines(newestFirst: List<Message>, allLoaded: Boolean): List<Line> = buildList {
     for ((i, m) in newestFirst.withIndex()) {
         val newer = newestFirst.getOrNull(i - 1)
         val older = newestFirst.getOrNull(i + 1)
         add(Line.Msg(m, first = older == null || !sameRun(older, m), last = newer == null || !sameRun(m, newer)))
         if (older == null || !chatSameDay(older.createdAt, m.createdAt)) add(Line.Day(m.createdAt, m.id))
     }
-    add(Line.Scope)
+    if (allLoaded) add(Line.Scope)
 }
 
 /** What a confirm sheet is asking. */
@@ -106,20 +146,73 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val toaster = LocalToaster.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val deviceId = chatId.removePrefix("pair:")
     val device = query(node, null, chatId) { node.store.byId(deviceId) }
-    val messages = query(node, emptyList(), chatId) { node.store.messages(chatId) }
+    // A page of the newest messages, growing as you scroll back; null until the first page is read, so the chat
+    // appears already at its newest message instead of scrolling there. A bigger page keeps the one before on screen.
+    var limit by rememberSaveable(chatId) { mutableIntStateOf(PAGE) }
+    var page by remember(chatId) { mutableStateOf<List<Message>?>(null) }
+    val version by node.store.changes.collectAsStateWithLifecycle()
+    LaunchedEffect(chatId, version, limit) { page = withContext(Dispatchers.IO) { node.store.newestMessages(chatId, limit) } }
+    val stored = page.orEmpty()
+    val allLoaded = page != null && stored.size < limit
     val theyRead = query(node, 0L, chatId) { node.store.readUpTo(chatId, deviceId) }
     val pinnedChats = query(node, emptyList()) { node.store.list("pinned_chats") }
     val pinnedIds = query(node, emptyList(), chatId) { node.store.list("pinned_messages:$chatId") }
     val others = query(node, emptyList(), chatId) { node.store.paired().filter { it.id != deviceId && !it.unpaired } }
+    val lastByChat = query(node, emptyMap(), chatId) { node.store.lastMessages() }
     val asked = query(node, null, chatId) { node.paired.asked(deviceId) }
     val heard by node.discovery.heard.collectAsStateWithLifecycle()
     val typing by node.paired.typing.collectAsStateWithLifecycle()
     val name = device?.name.orEmpty()
     val unpaired = device?.unpaired == true
-    val list = rememberLazyListState()
+    // Not restored from the last visit: a chat always opens at its newest message.
+    val list = remember(chatId) { androidx.compose.foundation.lazy.LazyListState() }
+    // How tall the floating composer is, so the messages leave room for it.
+    var footer by remember { mutableStateOf(0) }
     val opened = remember { System.currentTimeMillis() }
+    // Nothing shows until the page and the device are both in, so the chat opens once, already at its newest message,
+    // instead of growing and sliding down as each arrives.
+    val ready = page != null && device != null
+    // What you sent from what you picked: shown here until sending files is built, never sent anywhere.
+    var sent by remember(chatId) { mutableStateOf(listOf<Pair<Message, Attach>>()) }
+    val messages = remember(ready, page, sent) {
+        if (!ready) emptyList()
+        else if (sent.isEmpty()) stored
+        else (stored + sent.map { it.first }).sortedBy { it.createdAt }
+    }
+    val attachments = remember(sent) { sent.associate { it.first.id to it.second } }
+    // What you sent waits while they're away, as a real send would; once they're here, files fill up to done and
+    // everything gets its ticks.
+    val here = node.discovery.heard.collectAsStateWithLifecycle().value.containsKey(deviceId)
+    // Trying a failed message again: a spinner where its red "!" was, then it goes if they're here, else the "!" comes back.
+    var retrying by remember(chatId) { mutableStateOf(setOf<String>()) }
+    var resent by remember(chatId) { mutableStateOf(setOf<String>()) }
+    fun retry(id: String) {
+        retrying = retrying + id
+        scope.launch {
+            delay(1400)
+            retrying = retrying - id
+            if (here) resent = resent + id else toaster.show("Couldn't reach $name. Try again when they're here", alert = true)
+        }
+    }
+    LaunchedEffect(sent.any { !it.first.delivered }, here) {
+        if (!here) return@LaunchedEffect
+        while (sent.any { !it.first.delivered }) {
+            delay(100)
+            sent = sent.map { (m, a) ->
+                if (a is Attach.File && a.state == FileState.Sending) {
+                    val next = (a.progress + 0.04f).coerceAtMost(1f)
+                    if (next >= 1f) m.copy(delivered = true) to a.copy(state = FileState.Ready, progress = 1f) else m to a.copy(progress = next)
+                } else if (!m.delivered) m.copy(delivered = true) to a else m to a
+            }
+        }
+    }
+    // The keyboard goes away before anything else takes the screen, and comes up when a reply is started.
+    val focus = LocalFocusManager.current
+    val composerFocus = remember { FocusRequester() }
+    fun calm() = focus.clearFocus()
 
     var draft by remember { mutableStateOf("") }
     // Tells the other side while this phone types, with the draft too when Live typing is on. "typing…" alone goes
@@ -142,48 +235,153 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     var replyTo by remember { mutableStateOf<Message?>(null) }
     var picked by remember { mutableStateOf(emptySet<String>()) }
     var searching by remember { mutableStateOf(false) }
+    // What's typed in the search box, and what was last searched for: results come only when you search.
+    var typed by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var match by remember { mutableIntStateOf(0) }
     var flash by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var actions by remember { mutableStateOf(false) }
+    // The message swiped left: its actions open straight away, without picking (marking) it.
+    var swiped by remember { mutableStateOf<String?>(null) }
     var attach by remember { mutableStateOf(false) }
-    var forward by remember { mutableStateOf(false) }
+    var camera by remember { mutableStateOf(false) }
+    // A copy made moments ago is offered for pasting while you type. Only what kind it is gets looked at (which
+    // shows no "pasted" notice); the copy itself is read when you tap to paste it.
+    val system = remember { context.getSystemService(android.content.ClipboardManager::class.java) }
+    var composerFocused by remember { mutableStateOf(false) }
+    var offer by remember { mutableStateOf<String?>(null) }
+    var pastedAt by remember { mutableStateOf(0L) }
+    fun checkClip() {
+        val d = system?.primaryClipDescription
+        val at = d?.timestamp ?: 0L
+        offer = when {
+            d == null || at == pastedAt || System.currentTimeMillis() - at > 3 * 60_000 -> null
+            d.hasMimeType("image/gif") -> "gif"
+            d.hasMimeType("image/*") -> "image"
+            d.hasMimeType("text/*") -> "text"
+            else -> null
+        }
+    }
+    DisposableEffect(system) {
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener { checkClip() }
+        system?.addPrimaryClipChangedListener(listener)
+        onDispose { system?.removePrimaryClipChangedListener(listener) }
+    }
+    LaunchedEffect(composerFocused) { if (composerFocused) checkClip() }
+    // Back from copying in another app, still typing here: look again, since focus never changed.
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { if (composerFocused) checkClip() }
+    // A copied picture is shown in the suggestion, so you see what would go. Reading it is what Android announces
+    // as a paste, so it's read only while you're typing here, once per copy.
+    var offerUri by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(offer, composerFocused) {
+        if (!composerFocused || (offer != "image" && offer != "gif")) { offerUri = null; return@LaunchedEffect }
+        val uri = runCatching { system?.primaryClip?.getItemAt(0)?.uri }.getOrNull()
+        // Some apps (Chrome) don't let others open what they copy; then there's nothing to offer here, and the
+        // keyboard's own clipboard, which can, is the way to paste it.
+        val readable = uri != null && withContext(Dispatchers.IO) { runCatching { context.contentResolver.openInputStream(uri)?.close() }.isSuccess }
+        if (readable) offerUri = uri.toString() else { offerUri = null; pastedAt = system?.primaryClipDescription?.timestamp ?: 0L; offer = null }
+    }
+    // Picked to send, shown over the composer until sent or removed.
+    var tray by remember(chatId) { mutableStateOf(listOf<Picked>()) }
+    val pickers = rememberPickers(onPicked = { tray = tray + it }, onFail = { toaster.show(it, alert = true) })
+    fun pasteOffer() {
+        val clip = system?.primaryClip ?: return
+        pastedAt = system.primaryClipDescription?.timestamp ?: 0L
+        val item = clip.getItemAt(0)
+        if (offer == "image" || offer == "gif") item.uri?.let(pickers.adopt)
+        else item.coerceToText(context)?.toString()?.takeIf { it.isNotBlank() }?.let { draft = if (draft.isBlank()) it else "$draft $it" }
+        offer = null
+    }
     var info by remember { mutableStateOf<Message?>(null) }
     var ask by remember { mutableStateOf<Ask?>(null) }
+    var snippet by remember { mutableStateOf<Snippet?>(null) }
+    // What's open full screen over the chat: photos and videos, an album's grid, or a PDF.
+    var media by remember { mutableStateOf<Pair<List<MediaItem>, Int>?>(null) }
+    // An album open as a page: who sent it, its photos and videos, and the files sent with them.
+    var album by remember { mutableStateOf<Triple<String, List<MediaItem>, List<String>>?>(null) }
+    var pdf by remember { mutableStateOf<String?>(null) }
+    var pdfUri by remember { mutableStateOf<String?>(null) }
+    // A text, code, table or zip file open over the chat: its name, where it is, and how it's shown.
+    var preview by remember { mutableStateOf<Triple<String, String, Preview>?>(null) }
+    var folder by remember { mutableStateOf<Attach.Folder?>(null) }
+    var audio by remember { mutableStateOf<Pair<Message, Attach.Audio>?>(null) }
+    // The keyboard comes up only when you tap the message box or the search field, never by itself.
+    fun startReply(m: Message?) { calm(); replyTo = m }
 
     // Open on screen: its messages are read, and need no notification.
     DisposableEffect(chatId) {
         app.openChat = chatId
         onDispose { if (app.openChat == chatId) app.openChat = null }
     }
-    LaunchedEffect(messages.size) {
-        val newest = messages.lastOrNull()
-        if (newest != null && (list.firstVisibleItemIndex <= 2 || newest.senderId == "self")) list.animateScrollToItem(0)
+    // A new message at the bottom: follow it if you're already there or sent it. Older pages coming in don't move
+    // anything, and the first page needs no scroll: the list starts at its newest.
+    val newestId = messages.lastOrNull()?.id
+    var seenNewest by remember(chatId) { mutableStateOf<String?>(null) }
+    // Whether the newest message was on screen before anything newer arrived: the list keeps its place on what it
+    // showed, so after newer ones land it no longer looks like the bottom, and this remembers that it was.
+    var wasAtEnd by remember(chatId) { mutableStateOf(true) }
+    LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex <= 1 }.collect { wasAtEnd = it } }
+    LaunchedEffect(newestId) {
+        if (newestId == null) return@LaunchedEffect
+        val first = seenNewest == null
+        seenNewest = newestId
+        if (!first && (wasAtEnd || messages.last().senderId == "self")) {
+            // Just opened (the rest of the chat landing a moment late): snap, so it opens at the newest. Later: glide.
+            if (System.currentTimeMillis() - opened < 2000) list.scrollToItem(0) else list.animateScrollToItem(0)
+        }
         node.paired.read(chatId)
     }
 
     val newestFirst = remember(messages) { messages.asReversed() }
-    val rows = remember(newestFirst) { lines(newestFirst) }
+    val rows = remember(newestFirst, allLoaded) { lines(newestFirst, allLoaded) }
     val byId = remember(messages) { messages.associateBy { it.id } }
-    val matches = remember(newestFirst, search) {
-        if (search.isBlank()) emptyList() else newestFirst.filter { it.text?.contains(search, ignoreCase = true) == true }.map { it.id }
+    // Near the oldest loaded message, the next page is read before you reach it, so scrolling back never hits an end.
+    LaunchedEffect(list, page, ready) {
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { last -> if (ready && !allLoaded && last >= rows.size - PAGE / 4) limit = stored.size + PAGE }
     }
+    // Search reads the whole chat in the database, not just what's loaded.
+    val found = query(node, emptyList<Pair<String, Long>>(), chatId, search) {
+        if (search.isBlank()) emptyList() else node.store.chatMatches(chatId, search)
+    }
+    val matches = remember(found) { found.sortedByDescending { it.second }.map { it.first } }
     val pinnedMessage = pinnedIds.lastOrNull { it in byId }?.let(byId::get)
 
-    /** Brings a message into the middle of the list and flashes it. */
+    /** Brings a message into the middle of the list and flashes it, first loading back far enough if it's older. */
+    var pendingJump by remember { mutableStateOf<String?>(null) }
     fun jumpTo(id: String) {
         val i = rows.indexOfFirst { it.key == id }
-        if (i < 0) return
+        if (i < 0) {
+            pendingJump = id
+            scope.launch {
+                val need = withContext(Dispatchers.IO) { node.store.message(id)?.let { node.store.countSince(chatId, it.createdAt) } }
+                if (need == null) { pendingJump = null; toaster.show("That message isn't on this phone", alert = true) }
+                else if (need > limit) limit = need + PAGE / 2
+            }
+            return
+        }
+        pendingJump = null
         scope.launch {
-            list.animateScrollToItem(i, -list.layoutInfo.viewportSize.height / 3)
+            // It glides into place a third of the way down. From off screen it first lands most of a screen short of
+            // there, on the side you're coming from, so the glide is always short, eased, and in the right direction.
+            val height = list.layoutInfo.viewportSize.height
+            val spot = height / 3
+            if (list.layoutInfo.visibleItemsInfo.none { it.index == i }) {
+                val older = i > list.firstVisibleItemIndex
+                list.scrollToItem(i, -spot + if (older) -height * 6 / 10 else height * 6 / 10)
+            }
+            val seen = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i }
+            if (seen != null) list.animateScrollBy((seen.offset - spot).toFloat(), tween(560, easing = FastOutSlowInEasing))
+            else list.animateScrollToItem(i, -spot)
             flash = null
             flash = id
         }
     }
+    LaunchedEffect(rows) { pendingJump?.takeIf { id -> rows.any { it.key == id } }?.let(::jumpTo) }
     LaunchedEffect(matches, match) { matches.getOrNull(match)?.let(::jumpTo) }
 
-    fun togglePick(id: String) { picked = if (id in picked) picked - id else picked + id }
+    fun togglePick(id: String) { calm(); picked = if (id in picked) picked - id else picked + id }
     fun togglePinChat() {
         val on = chatId in pinnedChats
         if (!on && pinnedChats.size >= 2) { toaster.show("You can pin up to 2 chats. Unpin one first.", alert = true); return }
@@ -193,6 +391,37 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
         node.scope.launch { node.store.setList("pinned_messages:$chatId", if (id in pinnedIds) pinnedIds - id else pinnedIds + id) }
     }
     val soon = { what: String -> toaster.show("$what is coming soon") }
+    fun chatMedia() = mediaOf(messages, attachments)
+    // Saving to Downloads: what's on this phone is copied there; what's still only on the other device comes later.
+    fun save(a: Attach) {
+        val (uri, fileName) = when (a) {
+            is Attach.File -> a.uri to a.name
+            is Attach.Audio -> a.asset to a.name
+            is Attach.Photo -> a.uri to "Photo.jpg"
+            is Attach.Video -> a.uri to "Video.mp4"
+            else -> null to ""
+        }
+        if (uri == null) { soon("Saving to this phone"); return }
+        scope.launch {
+            if (saveToDownloads(context, uri, fileName)) toaster.show("Saved $fileName to Downloads")
+            else toaster.show("Couldn't save $fileName", alert = true)
+        }
+    }
+    fun openAttachment(m: Message, a: Attach) {
+        when (a) {
+            is Attach.Photo, is Attach.Video -> chatMedia().let { all -> media = all to all.indexOfFirst { it.key == m.id }.coerceAtLeast(0) }
+            is Attach.Album -> whoSent(m.senderId, m.senderName).let { from -> album = Triple(from, albumItems(m, a, from), a.tiles.mapNotNull { it.file }) }
+            is Attach.Audio -> audio = m to a
+            is Attach.Folder -> if (a.uri != null) folder = a
+            // What LANDrop can show opens here; anything else goes to Downloads.
+            is Attach.File -> when (val kind = previewOf(a.name)) {
+                Preview.Pdf -> if (a.uri != null) { pdf = a.name; pdfUri = a.uri } else soon("Opening files")
+                null -> save(a)
+                else -> if (a.uri != null) preview = Triple(a.name, a.uri, kind) else soon("Opening files")
+            }
+            else -> Unit
+        }
+    }
     val askHistory = {
         if (unpaired) toaster.show("You're no longer paired with $name. Pair again to ask.", alert = true)
         else {
@@ -201,10 +430,43 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
         }
     }
 
-    BackHandler(picked.isNotEmpty() || searching) {
-        if (picked.isNotEmpty()) picked = emptySet() else { searching = false; search = "" }
+    var forward by remember { mutableStateOf(false) }
+    LaunchedEffect(actions, forward, ask, info) {
+        if (swiped != null && !actions && !forward && ask == null && info == null) swiped = null
     }
 
+    BackHandler(picked.isNotEmpty() || searching) {
+        if (picked.isNotEmpty()) picked = emptySet() else { searching = false; search = ""; typed = "" }
+    }
+
+    // One audio at a time in this chat; leaving the chat stops it.
+    val player = remember(chatId) { Player(context.applicationContext) }
+    LaunchedEffect(player.current, player.playing) { player.run() }
+    DisposableEffect(player) { onDispose { player.release() } }
+    // The playing one scrolled out of sight: a small player floats over the messages to pause it or go back to it.
+    val playingRow by remember(player, rows) { derivedStateOf { player.current?.let { id -> rows.indexOfFirst { it.key == id } } } }
+    val offScreen by remember(player, rows) {
+        derivedStateOf { playingRow?.let { i -> list.layoutInfo.visibleItemsInfo.none { it.index == i } } == true }
+    }
+
+    // Scrolled up from the newest: a button back down, counting what arrived from them since.
+    val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex <= 1 } }
+    var seenUpTo by remember(chatId) { mutableStateOf(Long.MAX_VALUE) }
+    LaunchedEffect(atBottom, newestId) { if (atBottom && newestId != null) seenUpTo = messages.last().createdAt }
+    val newBelow = if (atBottom) 0 else messages.count { it.createdAt > seenUpTo && it.senderId != "self" }
+    // The day of the topmost message on screen, unless that's already a day label.
+    val floatingDay by remember(rows) {
+        derivedStateOf {
+            when (val top = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let(rows::getOrNull)) {
+                is Line.Msg -> top.m.createdAt
+                else -> null
+            }
+        }
+    }
+    var showDay by remember { mutableStateOf(false) }
+    LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) showDay = true else { delay(1200); showDay = false } }
+
+    CompositionLocalProvider(LocalPlayer provides player) {
     Box(Modifier.fillMaxSize()) {
         ChatWallpaper(LocalLook.current.wallpaper, Modifier.fillMaxSize())
         Column(Modifier.fillMaxSize()) {
@@ -214,14 +476,18 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                     pinned = picked.size == 1 && picked.first() in pinnedIds,
                     onCancel = { picked = emptySet() },
                     onPin = if (picked.size == 1) ({ togglePinMessage(picked.first()); picked = emptySet() }) else null,
-                    onMore = { actions = true },
+                    onInfo = if (picked.size == 1) ({ calm(); info = messages.firstOrNull { it.id == picked.first() }; picked = emptySet() }) else null,
+                    onForward = { calm(); forward = true },
+                    onMore = { calm(); actions = true },
                 )
                 searching -> SearchBar(
-                    search, { search = it; match = 0 },
+                    typed, { typed = it; if (it.trim() != search) { search = ""; match = 0 } },
+                    searched = search.isNotBlank(),
+                    onSearch = { calm(); match = 0; search = typed.trim() },
                     status = if (search.isBlank()) null else if (matches.isEmpty()) "No results" else "${match + 1} of ${matches.size}",
                     canOlder = match < matches.size - 1, canNewer = match > 0,
-                    onOlder = { match++ }, onNewer = { match-- },
-                    onClose = { searching = false; search = "" },
+                    onOlder = { calm(); match++ }, onNewer = { calm(); match-- },
+                    onClose = { calm(); searching = false; search = ""; typed = "" },
                 )
                 else -> ChatBar(
                     name = name, seed = device?.face ?: deviceId, deviceId = deviceId,
@@ -229,27 +495,52 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                         chatId in typing -> "typing…"
                         unpaired -> "Unpaired"
                         heard.containsKey(deviceId) -> "Here, on this Wi-Fi"
-                        else -> "Away · messages wait until $name is back"
+                        device?.lastSeen != null -> "Away · last here ${lastHere(device.lastSeen)}"
+                        else -> "Away"
                     },
                     typing = chatId in typing,
-                    onBack = { go.back() },
-                    onTitle = { go.files(chatId) },
+                    onBack = { calm(); go.back() },
+                    onTitle = { calm(); go.files(chatId) },
                     onSearch = { searching = true },
-                    onMore = { menu = true },
+                    onMore = { calm(); menu = true },
                 )
             }
 
-            pinnedMessage?.let { p ->
-                PinnedBanner(p, onOpen = { jumpTo(p.id) }, onUnpin = { togglePinMessage(p.id) })
+            // Under the header, one at a time: the history on its way, the pinned message.
+            val notices = buildList {
+                asked?.let { a ->
+                    val waiting = a.total == null
+                    add(Notice(
+                        key = "history", icon = Ico.History,
+                        title = if (waiting) "Asked $name for your history" else "Getting history from $name",
+                        body = if (waiting) "Nothing comes until they allow it" else "${a.got} of ${a.total} messages so far",
+                        progress = a.total?.let { t -> if (t == 0) 1f else a.got.toFloat() / t },
+                        // Its ✕ stops waiting, like the pinned one's unpins.
+                        onClose = { node.paired.stopWaiting(chatId); toaster.show("Stopped waiting for $name") },
+                    ) {})
+                }
+                pinnedMessage?.let { p ->
+                    add(Notice(
+                        key = "pin", icon = Ico.Pin,
+                        title = "Pinned · ${whoSent(p.senderId, p.senderName)}", body = previewOf(p, attachments.get(p.id)),
+                        onClose = { togglePinMessage(p.id) },
+                    ) { calm(); jumpTo(p.id) })
+                }
             }
+            NoticeBanner(notices)
 
+            Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
+                // A tap on the wallpaper between messages puts the keyboard away; taps on messages are theirs.
+                // Any touch on the messages (a tap, a hold, a swipe, a scroll) puts the keyboard away first.
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    awaitEachGesture { awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); calm() }
+                },
                 state = list,
                 reverseLayout = true,
                 // A short chat starts at the top, the card just under the header; a long one fills up from the bottom.
                 verticalArrangement = Arrangement.Top,
-                contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp + with(LocalDensity.current) { footer.toDp() }),
             ) {
                 items(rows.size, key = { rows[it].key }, contentType = { rows[it]::class }) { i ->
                     when (val row = rows[i]) {
@@ -264,43 +555,117 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                             highlighted = flash == row.m.id,
                             query = if (searching) search else "",
                             animate = row.m.createdAt > opened,
-                            onReply = { replyTo = row.m },
+                            // Unpaired, there's nowhere to reply, so a swipe right does nothing.
+                            onReply = { if (!unpaired) startReply(row.m) },
                             onPick = { togglePick(row.m.id) },
-                            onQuote = ::jumpTo,
+                            onActions = { calm(); swiped = row.m.id; actions = true },
+                            failed = false,
+                            retrying = row.m.id in retrying,
+                            onRetry = { calm(); retry(row.m.id) },
+                            onQuote = { calm(); jumpTo(it) },
+                            attach = attachments.get(row.m.id)?.let { a -> if (row.m.id in resent && a is Attach.File) a.copy(state = FileState.Ready) else a },
+                            onSoon = { calm(); soon(it) },
+                            onSnippet = { calm(); snippet = it },
+                            onOpen = { calm(); attachments[row.m.id]?.let { a -> openAttachment(row.m, a) } },
+                            onSave = { calm(); attachments[row.m.id]?.let(::save) },
                         )
                         is Line.Day -> DayChip(row.at)
-                        Line.Scope -> ScopeCard(name, askHistory)
+                        Line.Scope -> ScopeCard(
+                            name, waiting = asked != null, canAsk = messages.isNotEmpty() && !unpaired, onAsk = askHistory,
+                            onStop = { node.paired.stopWaiting(chatId); toaster.show("Stopped waiting for $name") },
+                        )
                     }
                 }
             }
 
-            // A history this phone asked for: waiting to be allowed, then coming in, as on the laptops.
-            asked?.let { a ->
-                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (a.total == null) "Waiting for $name to allow it" else "Getting history… ${a.got} of ${a.total}",
-                        Modifier.clip(Pill).background(colors.panel.copy(alpha = 0.94f)).padding(horizontal = 12.dp, vertical = 5.dp),
-                        fontSize = 13.sp, color = colors.muted,
-                    )
+            // Nothing said yet: a quiet nudge in the middle, with a wave to start it.
+            if (ready && messages.isEmpty() && !unpaired) Column(
+                Modifier.align(Alignment.Center).padding(horizontal = 40.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("👋", fontSize = 48.sp)
+                Spacer(Modifier.height(12.dp))
+                Text("No messages yet", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                Spacer(Modifier.height(4.dp))
+                Text("Say hi to $name", fontSize = 14.sp, color = colors.muted, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Say hi 👋",
+                    Modifier.clip(Pill).background(colors.chipOn).clickable { calm(); node.paired.sendText(chatId, "👋") }.padding(horizontal = 20.dp, vertical = 10.dp),
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.chipOnInk,
+                )
+            }
+
+            // While scrolling, the day of the topmost message floats at the top, then fades once you stop.
+            androidx.compose.animation.AnimatedVisibility(
+                showDay && floatingDay != null, Modifier.align(Alignment.TopCenter),
+                enter = fadeIn(tween(150)), exit = fadeOut(tween(300)),
+            ) { floatingDay?.let { DayChip(it, top = 8.dp) } }
+
+            // Bottom right, over the messages: the playing audio once it's out of sight, then the way back to the newest.
+            Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 4.dp + with(LocalDensity.current) { footer.toDp() }), horizontalAlignment = Alignment.End) {
+                androidx.compose.animation.AnimatedVisibility(
+                    offScreen,
+                    enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.9f), exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.9f),
+                ) { MiniPlayer(player, Modifier.padding(bottom = 10.dp)) }
+                androidx.compose.animation.AnimatedVisibility(
+                    !atBottom,
+                    enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.8f), exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.8f),
+                ) {
+                    ToNewest(newBelow) {
+                        calm()
+                        scope.launch {
+                            // From far up, land near the bottom first, then glide the rest.
+                            if (list.firstVisibleItemIndex > 30) list.scrollToItem(12)
+                            list.animateScrollToItem(0)
+                        }
+                    }
                 }
             }
 
-            AnimatedVisibility(chatId in typing, enter = fadeIn(), exit = fadeOut()) { TypingBubble(typing[chatId]?.draft) }
+            // Floating over the messages like the tab bar: they scroll on behind it, and it measures itself so the
+            // newest one still clears it.
+            // A soft dark fade under it, so the messages passing behind read as behind.
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { footer = it.height }
+                    .background(if (colors.dark) Brush.verticalGradient(0f to Color.Transparent, 0.35f to colors.app.copy(alpha = 0.8f), 1f to colors.app.copy(alpha = 0.95f))
+                        else Brush.verticalGradient(0f to Color.Transparent, 0.35f to Color.Black.copy(alpha = 0.18f), 1f to Color.Black.copy(alpha = 0.3f))),
+            ) {
+                AnimatedVisibility(chatId in typing, enter = fadeIn(), exit = fadeOut()) { TypingBubble(typing[chatId]?.draft) }
 
-            if (unpaired) UnpairedFooter(name) { go.back(); go.tab(Tab.Devices) }
-            else Composer(
-                draft = draft,
-                onDraft = { draft = it },
-                replyTo = replyTo,
-                onCancelReply = { replyTo = null },
-                onAttach = { attach = true },
-                onSend = {
-                    node.paired.sendText(chatId, draft.trim(), replyTo?.id)
-                    draft = ""
-                    replyTo = null
-                },
-            )
+                if (unpaired) UnpairedFooter(name) { go.back(); go.tab(Tab.Devices) }
+                else {
+                Composer(
+                    draft = draft,
+                    picked = tray,
+                    onRemovePicked = { i -> tray = tray.filterIndexed { j, _ -> j != i } },
+                    onClearPicked = { tray = emptyList() },
+                    paste = offer.takeIf { composerFocused },
+                    pasteUri = offerUri,
+                    onPaste = ::pasteOffer,
+                    onImages = { uris -> uris.forEach(pickers.adopt) },
+                    onSkipPaste = { pastedAt = system?.primaryClipDescription?.timestamp ?: 0L; offer = null },
+                    onFocus = { composerFocused = it },
+                    onDraft = { draft = it },
+                    replyTo = replyTo,
+                    replyPreview = replyTo?.let { previewOf(it, attachments.get(it.id)) }.orEmpty(),
+                    onCancelReply = { replyTo = null },
+                    onAttach = { calm(); attach = true },
+                    focusRequester = composerFocus,
+                    onSend = {
+                        // Picked things go with the words as their caption; words alone go to the other device.
+                        if (tray.isNotEmpty()) { sent = sent + pickedMessages(tray, draft.trim(), chatId, System.currentTimeMillis()); tray = emptyList() }
+                        else node.paired.sendText(chatId, draft.trim(), replyTo?.id)
+                        draft = ""
+                        replyTo = null
+                    },
+                )
+                }
+            }
+            }
         }
+    }
+
     }
 
     if (menu) ChatMenuSheet(
@@ -313,35 +678,72 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
         onClear = { ask = Ask.Clear },
         onUnpair = { ask = Ask.Unpair },
     )
+    // What the actions sheet and what follows it act on: the swiped message, else those picked.
+    val target = swiped?.let { setOf(it) } ?: picked
+    fun done() { picked = emptySet(); swiped = null }
     if (actions) {
-        val chosen = messages.filter { it.id in picked }
+        val chosen = messages.filter { it.id in target }
         SelectionSheet(
             count = chosen.size,
+            // From the header, Info and Forward are already up there; a swipe's sheet has everything.
+            full = swiped != null,
             canRemove = chosen.isNotEmpty() && chosen.all { it.senderId == "self" },
             hasText = chosen.any { !it.text.isNullOrEmpty() },
             onDismiss = { actions = false },
-            onInfo = { info = chosen.firstOrNull(); picked = emptySet() },
-            onReply = { replyTo = chosen.firstOrNull(); picked = emptySet() },
+            onInfo = { info = chosen.firstOrNull(); done() },
+            onReply = { done(); startReply(chosen.firstOrNull()) },
             onForward = { forward = true },
             onCopy = {
                 val text = if (chosen.size == 1) chosen[0].text.orEmpty()
                 else chosen.filter { !it.text.isNullOrEmpty() }.joinToString("\n") { "${whoSent(it.senderId, it.senderName)}: ${it.text}" }
                 clipboard.setText(AnnotatedString(text))
                 toaster.show(if (chosen.size == 1) "Copied" else "Copied ${chosen.size} messages")
-                picked = emptySet()
+                done()
             },
             onRemove = { ask = Ask.Remove },
         )
     }
-    if (forward) ForwardSheet(picked.size, others, onDismiss = { forward = false }) { to ->
+    if (forward) ForwardScreen(target.size, others, lastByChat, onDismiss = { forward = false }) { to ->
+        forward = false
         // Their words go, oldest first, as new messages from this phone.
-        val texts = messages.filter { it.id in picked && !it.text.isNullOrEmpty() }.map { it.text!! }
+        val texts = messages.filter { it.id in target && !isLocal(it.id) && !it.text.isNullOrEmpty() }.map { it.text!! }
+        if (texts.isEmpty()) { toaster.show("Sample messages stay in this chat"); done(); return@ForwardScreen }
         for (t in texts) node.paired.sendText(pairChatId(to.id), t)
         toaster.show(if (texts.size == 1) "Forwarded to ${to.name}" else "Forwarded ${texts.size} messages to ${to.name}", action = "Open") { go.chat(pairChatId(to.id)) }
-        picked = emptySet()
+        done()
     }
-    if (attach) AttachSheet(onDismiss = { attach = false }) { soon(if (it == "Folder") "Sending folders" else "Sending files") }
-    info?.let { m -> MessageInfoSheet(m, device, theyRead) { info = null } }
+    if (attach) AttachSheet(name, onDismiss = { attach = false }) { what ->
+        when (what) {
+            "Photos & videos" -> pickers.gallery()
+            "Camera" -> camera = true
+            "Files" -> pickers.files()
+            else -> pickers.folder()
+        }
+    }
+    if (camera) Sheet({ camera = false }, "Camera") {
+        SheetItem("Take a photo", Ico.Camera) { camera = false; pickers.photo() }
+        SheetItem("Record a video", Ico.PlayBold) { camera = false; pickers.video() }
+    }
+    info?.let { m ->
+        CompositionLocalProvider(LocalPlayer provides player) {
+            MessageInfoSheet(
+                m, device, theyRead, attachments.get(m.id), failed = false,
+            ) { info = null }
+        }
+    }
+    snippet?.let { SnippetViewer(it) { snippet = null } }
+    preview?.let { (n, u, k) -> FilePreview(n, u, k, onSave = { scope.launch { if (saveToDownloads(context, u, n)) toaster.show("Saved $n to Downloads") else toaster.show("Couldn't save $n", alert = true) } }) { preview = null } }
+    album?.let { (from, items, files) ->
+        AlbumGrid(from, items, files, soon, onFile = { soon("Opening files") }, onOpen = { media = items to it }) { album = null }
+    }
+    pdf?.let { name ->
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val file by produceState<java.io.File?>(null, name, pdfUri) { value = pdfUri?.let { runCatching { cacheCopy(context, it, name) }.getOrNull() } }
+        PdfReader(name, file, soon) { pdf = null }
+    }
+    media?.let { (items, start) -> MediaViewer(items, start, soon) { media = null } }
+    folder?.let { f -> FolderBrowser(f.uri!!, f.name) { folder = null } }
+    audio?.let { (m, a) -> CompositionLocalProvider(LocalPlayer provides player) { AudioScreen(m, a) { audio = null } } }
     when (ask) {
         Ask.Clear -> ChatConfirmSheet(
             "Clear $name?", "All messages so far are removed from this device. $name keeps theirs.", "Clear chat",
@@ -352,12 +754,12 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             onDismiss = { ask = null },
         ) { node.paired.unpair(deviceId) }
         Ask.Remove -> ChatConfirmSheet(
-            if (picked.size == 1) "Remove this message for everyone?" else "Remove ${picked.size} messages for everyone?",
+            if (target.size == 1) "Remove this message for everyone?" else "Remove ${target.size} messages for everyone?",
             "They disappear from every device in this chat. This can't be undone.", "Remove",
             onDismiss = { ask = null },
         ) {
-            for (id in picked) node.paired.deleteForBoth(id)
-            picked = emptySet()
+            for (id in target) if (!isLocal(id)) node.paired.deleteForBoth(id)
+            done()
         }
         null -> {}
     }
@@ -390,16 +792,18 @@ private fun ChatBar(name: String, seed: String, deviceId: String, status: String
 
 /** While picking: how many, pin when it's one, and the rest under ⋮. */
 @Composable
-private fun PickingBar(count: Int, pinned: Boolean, onCancel: () -> Unit, onPin: (() -> Unit)?, onMore: () -> Unit) {
+private fun PickingBar(count: Int, pinned: Boolean, onCancel: () -> Unit, onPin: (() -> Unit)?, onInfo: (() -> Unit)?, onForward: () -> Unit, onMore: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onCancel) { Icon(Ico.Close, "Cancel selection", tint = colors.foreground) }
-        Text("$count", Modifier.weight(1f).padding(start = 8.dp), fontSize = 17.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
+        Text("$count selected", Modifier.weight(1f).padding(start = 8.dp), fontSize = 17.sp, fontWeight = FontWeight.Medium, color = colors.foreground)
         if (onPin != null) IconButton(onClick = onPin) {
             Icon(Ico.Pin, if (pinned) "Unpin" else "Pin", tint = if (pinned) colors.accent else colors.foreground)
         }
+        if (onInfo != null) IconButton(onClick = onInfo) { Icon(Ico.Info, "Info", tint = colors.foreground) }
+        IconButton(onClick = onForward) { Icon(Ico.Forward, "Forward", tint = colors.foreground) }
         IconButton(onClick = onMore) { Icon(Ico.More, "More actions", tint = colors.foreground) }
     }
 }
@@ -409,6 +813,8 @@ private fun PickingBar(count: Int, pinned: Boolean, onCancel: () -> Unit, onPin:
 private fun SearchBar(
     value: String,
     onChange: (String) -> Unit,
+    searched: Boolean,
+    onSearch: () -> Unit,
     status: String?,
     canOlder: Boolean,
     canNewer: Boolean,
@@ -419,7 +825,7 @@ private fun SearchBar(
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     Row(
-        Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(start = 4.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onClose) { Icon(Ico.Back, "Close search", tint = colors.foreground) }
@@ -429,29 +835,23 @@ private fun SearchBar(
                 value, onChange, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true, cursorBrush = SolidColor(colors.accent),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground, fontSize = 15.sp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { if (canOlder) onOlder() }),
+                keyboardActions = KeyboardActions(onSearch = { if (value.isNotBlank()) onSearch() }),
             )
         }
-        if (status != null) Text(status, Modifier.padding(start = 10.dp), fontSize = 13.sp, color = colors.muted)
-        IconButton(onClick = onOlder, enabled = canOlder) { Icon(Ico.ArrowUp, "Older match", tint = if (canOlder) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
-        IconButton(onClick = onNewer, enabled = canNewer) { Icon(Ico.ArrowDown, "Newer match", tint = if (canNewer) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
-    }
-}
-
-/** The pinned message under the header; tap to go to it. */
-@Composable
-private fun PinnedBanner(m: Message, onOpen: () -> Unit, onUnpin: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().background(colors.panel).clickable(onClick = onOpen).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconTile(Ico.Pin, background = colors.chipOn, tint = colors.chipOnInk, size = 34)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("Pinned · ${whoSent(m.senderId, m.senderName)}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.accent)
-            Text(m.text.orEmpty(), fontSize = 14.sp, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // Typing changes nothing on screen; Search finds the matches, then the arrows step through them.
+        if (!searched) {
+            Spacer(Modifier.width(8.dp))
+            val can = value.isNotBlank()
+            Box(
+                Modifier.height(40.dp).alpha(if (can) 1f else 0.4f).clip(Squircle(16.dp)).background(colors.accentFill)
+                    .clickable(enabled = can, onClick = onSearch).padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text("Search", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White) }
+        } else {
+            if (status != null) Text(status, Modifier.padding(start = 10.dp), fontSize = 13.sp, color = colors.muted)
+            IconButton(onClick = onOlder, enabled = canOlder) { Icon(Ico.ArrowUp, "Older match", tint = if (canOlder) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
+            IconButton(onClick = onNewer, enabled = canNewer) { Icon(Ico.ArrowDown, "Newer match", tint = if (canNewer) colors.foreground else colors.muted.copy(alpha = 0.4f)) }
         }
-        IconButton(onClick = onUnpin) { Icon(Ico.Close, "Unpin message", tint = colors.muted) }
     }
 }
 
@@ -481,41 +881,98 @@ private fun TypingBubble(draft: String?) {
 }
 
 /** Where messages are written: attach, the field (with the message being answered), send. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(draft: String, onDraft: (String) -> Unit, replyTo: Message?, onCancelReply: () -> Unit, onAttach: () -> Unit, onSend: () -> Unit) {
-    val canSend = draft.isNotBlank()
-    Row(
-        Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(colors.panel).clickable(onClick = onAttach), contentAlignment = Alignment.Center) {
-            Icon(Ico.Add, "Attach", tint = colors.foreground)
-        }
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f).clip(Squircle(22.dp)).background(if (colors.dark) colors.field else colors.panel)) {
-            replyTo?.let { r ->
-                Box(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp)) {
-                    val tint = nameColour(if (r.senderId == "self") "self" else r.senderId)
-                    Box(Modifier.clip(Squircle(16.dp)).background(tint.copy(alpha = 0.1f))) {
-                        ChatQuote(r.senderId, r.senderName, r.text.orEmpty(), onOwnBubble = false, Modifier.padding(end = 36.dp))
+private fun Composer(
+    draft: String, picked: List<Picked>, onRemovePicked: (Int) -> Unit, onClearPicked: () -> Unit,
+    paste: String?, pasteUri: String?, onPaste: () -> Unit, onImages: (List<android.net.Uri>) -> Unit, onSkipPaste: () -> Unit, onFocus: (Boolean) -> Unit,
+    onDraft: (String) -> Unit, replyTo: Message?, replyPreview: String, onCancelReply: () -> Unit, onAttach: () -> Unit, focusRequester: FocusRequester, onSend: () -> Unit) {
+    val canSend = draft.isNotBlank() || picked.isNotEmpty()
+    // The field keeps its own state (that's what lets the keyboard hand it pictures); the draft follows it, and a
+    // change from outside (sent, pasted) is put back into it.
+    val field = androidx.compose.foundation.text.input.rememberTextFieldState(draft)
+    LaunchedEffect(draft) { if (field.text.toString() != draft) field.edit { replace(0, length, draft) } }
+    val follow by androidx.compose.runtime.rememberUpdatedState(onDraft)
+    LaunchedEffect(field) { snapshotFlow { field.text.toString() }.collect { follow(it) } }
+    Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+    // Just copied something: one tap pastes it, like WhatsApp's suggestion over the keyboard.
+    AnimatedVisibility(paste != null, enter = fadeIn(tween(160)) + expandVertically(tween(200)), exit = fadeOut(tween(120)) + shrinkVertically(tween(160))) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 6.dp)) {
+            Row(
+                Modifier.clip(Squircle(18.dp)).background(if (colors.dark) colors.field else colors.panel).clickable(onClick = onPaste)
+                    .padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val picture = paste == "image" || paste == "gif"
+                // The copied picture itself (a GIF plays), else the clipboard's mark.
+                Box(Modifier.size(44.dp).clip(Squircle(12.dp)).background(colors.chipOn), contentAlignment = Alignment.Center) {
+                    val moving = if (paste == "gif" && pasteUri != null) rememberAnimated(pasteUri) else null
+                    val still = if (picture && pasteUri != null && moving == null) rememberThumbnail(pasteUri, 200) else null
+                    when {
+                        moving != null -> Animated(moving, Modifier.fillMaxSize())
+                        still != null -> androidx.compose.foundation.Image(still, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                        else -> Icon(if (picture) Ico.Gallery else Ico.Clipboard, null, Modifier.size(20.dp), tint = colors.chipOnInk)
                     }
-                    IconButton(onClick = onCancelReply, Modifier.align(Alignment.TopEnd).size(36.dp)) { Icon(Ico.Close, "Cancel reply", Modifier.size(18.dp), tint = colors.muted) }
                 }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        when (paste) { "gif" -> "Paste the GIF you copied"; "image" -> "Paste the image you copied"; else -> "Paste what you copied" },
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground,
+                    )
+                    Text("Tap to add it", fontSize = 12.5.sp, color = colors.muted)
+                }
+                Spacer(Modifier.width(4.dp))
+                IconButton(onClick = onSkipPaste, Modifier.size(36.dp)) { Icon(Ico.Close, "Not now", Modifier.size(16.dp), tint = colors.muted) }
             }
-            Box(Modifier.heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
-                if (draft.isEmpty()) Text("Type a message", color = colors.muted, style = chatText)
+        }
+    }
+    // One container holds it all: what you're replying to, what you picked, then +, the words and send. The whole of it
+    // grows and shrinks smoothly as picks come and go, not just the text field.
+    Column(
+        // Floats like the tab bar: the same fill, rounded the same way, off the edges.
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)
+            .clip(Squircle(28.dp)).background(if (colors.dark) colors.field else colors.panel).animateContentSize(tween(220)),
+    ) {
+        replyTo?.let { r ->
+            Box(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp)) {
+                val tint = nameColour(if (r.senderId == "self") "self" else r.senderId)
+                Box(Modifier.clip(Squircle(18.dp)).background(tint.copy(alpha = 0.1f))) {
+                    ChatQuote(r.senderId, r.senderName, replyPreview, onOwnBubble = false, Modifier.padding(end = 36.dp))
+                }
+                IconButton(onClick = onCancelReply, Modifier.align(Alignment.TopEnd).size(36.dp)) { Icon(Ico.Close, "Cancel reply", Modifier.size(18.dp), tint = colors.muted) }
+            }
+        }
+        if (picked.isNotEmpty()) PickedTray(picked, onRemove = onRemovePicked, onClear = onClearPicked)
+        Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.Bottom) {
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onAttach), contentAlignment = Alignment.Center) {
+                Icon(Ico.Add, "Attach", tint = colors.muted)
+            }
+            Box(Modifier.weight(1f).heightIn(min = 44.dp).padding(start = 4.dp, end = 8.dp, top = 11.dp, bottom = 11.dp), contentAlignment = Alignment.CenterStart) {
+                if (draft.isEmpty()) Text(if (picked.isEmpty()) "Type a message" else "Add a caption", color = colors.muted, style = chatText)
                 BasicTextField(
-                    draft, onDraft, Modifier.fillMaxWidth(),
-                    textStyle = chatText.copy(color = colors.foreground), cursorBrush = SolidColor(colors.accent), maxLines = 6,
+                    field,
+                    Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { onFocus(it.isFocused) }
+                        // Pictures and GIFs from the keyboard (its clipboard, GIFs, stickers) come with leave to read them.
+                        .contentReceiver { content ->
+                            if (!content.hasMediaType(androidx.compose.foundation.content.MediaType.Image)) return@contentReceiver content
+                            val uris = mutableListOf<android.net.Uri>()
+                            content.consume { item -> item.uri?.let { uris += it } != null }.also { if (uris.isNotEmpty()) onImages(uris) }
+                        },
+                    textStyle = chatText.copy(color = colors.foreground), cursorBrush = SolidColor(colors.accent),
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                     keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
                 )
             }
+            // It wakes as you type: brightening and growing a touch, instead of switching on.
+            val awake by androidx.compose.animation.core.animateFloatAsState(if (canSend) 1f else 0f, tween(180), label = "send")
+            Box(
+                Modifier.size(44.dp).graphicsLayer { alpha = 0.4f + 0.6f * awake; scaleX = 0.92f + 0.08f * awake; scaleY = scaleX }
+                    .clip(CircleShape).background(colors.accentFill).clickable(enabled = canSend, onClick = onSend),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Ico.SendBold, "Send", Modifier.size(20.dp).offset(x = 1.dp), tint = Color.White) }
         }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            Modifier.size(44.dp).alpha(if (canSend) 1f else 0.4f).clip(CircleShape).background(colors.accentFill).clickable(enabled = canSend, onClick = onSend),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Ico.SendBold, "Send", Modifier.size(20.dp).offset(x = 1.dp), tint = Color.White) }
+    }
     }
 }
 
@@ -523,11 +980,71 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, replyTo: Message?
 @Composable
 private fun UnpairedFooter(name: String, onPairAgain: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().background(colors.panel).navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp),
+        Modifier.fillMaxWidth().background(colors.panel).navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("You're no longer paired with $name.", fontSize = 14.sp, color = colors.muted)
-        FilledAction("Pair again", onClick = onPairAgain)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Ico.LinkOff, null, Modifier.size(16.dp), tint = colors.muted)
+            Spacer(Modifier.width(6.dp))
+            Text("No longer paired", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Your messages with $name stay here. Pair again to keep talking.",
+            fontSize = 13.sp, lineHeight = 18.sp, color = colors.muted, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(12.dp))
+        FilledAction("Pair again", Modifier.fillMaxWidth(), onClick = onPairAgain)
     }
 }
+
+/** The playing audio, floating small over the messages: pause or play (a ring shows how far it's got), and close to stop. */
+@Composable
+private fun MiniPlayer(player: Player, modifier: Modifier = Modifier) {
+    val id = player.current ?: return
+    val progress = player.at(id)
+    val ring = colors.accentFill
+    Row(modifier.clip(Pill).background(colors.panel).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).clickable(interactionSource = null, indication = null) { player.toggle(id, player.title, 0) },
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
+                val pen = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                drawArc(ring.copy(alpha = 0.2f), 0f, 360f, false, style = pen)
+                drawArc(ring, -90f, 360f * progress, false, style = pen)
+            }
+            PlayMark(player.playing, ring, 12.dp)
+        }
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).clickable(interactionSource = null, indication = null) { player.stop() },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Ico.Close, "Stop", Modifier.size(18.dp), tint = colors.muted) }
+    }
+}
+
+/** When a device was last here, short enough for the header: "5 min ago", "at 3:45 PM", "yesterday", "17 Nov". */
+internal fun lastHere(at: Long): String {
+    val minutes = (System.currentTimeMillis() - at) / 60_000
+    return when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        chatSameDay(at, System.currentTimeMillis()) -> "at ${chatTime(at)}"
+        chatSameDay(at, System.currentTimeMillis() - 86_400_000L) -> "yesterday"
+        else -> SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(at))
+    }
+}
+
+/** Back to the newest message, with how many came from them while you were scrolled up. */
+@Composable
+private fun ToNewest(count: Int, onClick: () -> Unit) {
+    Box {
+        Box(
+            Modifier.padding(top = 6.dp, end = 2.dp).size(42.dp).clip(CircleShape).background(colors.panel)
+                .clickable(interactionSource = null, indication = null, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Ico.ArrowDown, "Newest messages", Modifier.size(20.dp), tint = colors.foreground) }
+        if (count > 0) Box(Modifier.align(Alignment.TopEnd)) { CountBadge(count) }
+    }
+}
+

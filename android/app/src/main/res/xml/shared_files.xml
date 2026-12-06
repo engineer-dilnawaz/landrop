@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Where the camera saves a photo or video taken from a chat, before it's sent. -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+    <!-- Pictures from the Clipboard tab's Copied list, put back on the clipboard. -->
+    <files-path name="copied" path="copied/" />
+</paths>

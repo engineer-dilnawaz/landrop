@@ -8,6 +8,14 @@ import * as sax from "iconsax-react";
 // Android name → Iconsax icon (as ui.tsx picks them).
 const ICONS: Record<string, string> = {
   add: "Add",
+  ahead10: "Forward10Seconds",
+  back10: "Backward10Seconds",
+  full_screen: "Maximize4",
+  muted: "VolumeSlash",
+  pause: "Pause",
+  play: "Play",
+  save: "DocumentDownload",
+  sound: "VolumeHigh",
   arrow_down: "ArrowDown2",
   arrow_up: "ArrowUp2",
   arrow_right: "ArrowRight2",
@@ -47,6 +55,7 @@ const ICONS: Record<string, string> = {
   search: "SearchNormal1",
   send: "Send2",
   settings: "Setting2",
+  share: "Export",
   sliders: "Setting4",
   sun: "Sun1",
   tick_square: "TickSquare",
@@ -56,7 +65,7 @@ const ICONS: Record<string, string> = {
 };
 
 // Only these are ever shown active (solid).
-const BOLD = new Set(["chats", "devices", "clipboard", "send"]);
+const BOLD = new Set(["chats", "devices", "clipboard", "send", "settings", "play", "pause"]);
 
 // Iconsax has no pin, close or message ticks; these are ui.tsx's own, drawn in the same thin stroke.
 const stroke = (d: string, width = 1.5, box = "0 0 24 24") =>
@@ -68,6 +77,7 @@ const OWN: Record<string, { linear: string; bold?: string }> = {
     bold: `<svg viewBox="0 0 24 24"><path d="${PIN}" fill="#000" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   },
   close: { linear: stroke("m6 6 12 12M18 6 6 18", 1.8) },
+  shrink: { linear: stroke("M9 3v4a2 2 0 0 1-2 2H3M15 3v4a2 2 0 0 0 2 2h4M9 21v-4a2 2 0 0 0-2-2H3M15 21v-4a2 2 0 0 1 2-2h4", 1.6) },
   tick: { linear: stroke("m1.5 5.5 3.5 3.5 7-7.5", 1.6, "0 0 16 11") },
   ticks: { linear: stroke("m1.5 5.5 3.5 3.5 7-7.5M7.8 8.2l.8.8 7-7.5", 1.6, "0 0 18 11") },
 };

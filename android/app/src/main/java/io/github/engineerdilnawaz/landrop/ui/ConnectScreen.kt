@@ -1,0 +1,489 @@
+package io.github.engineerdilnawaz.landrop.ui
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.RectF
+import androidx.camera.core.ImageProxy
+import androidx.camera.view.CameraController
+import androidx.camera.view.LifecycleCameraController
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.withTransform
+import kotlin.math.hypot
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import io.github.engineerdilnawaz.landrop.core.Node
+import io.github.engineerdilnawaz.landrop.core.PeerError
+import io.github.engineerdilnawaz.landrop.core.decodeQr
+import io.github.engineerdilnawaz.landrop.core.landropAddress
+import io.github.engineerdilnawaz.landrop.core.pairChatId
+import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Connecting by QR code, both ways. My code shows this phone's code and address for another device to scan; Scan reads
+ * another's code with the camera and joins it, then pairs (or opens the chat when they're already paired).
+ */
+@Composable
+fun ConnectScreen(node: Node, go: Go) {
+    val toaster = LocalToaster.current
+    var part by rememberSaveable { mutableStateOf("code") }
+
+    fun found(id: String) {
+        go.back()
+        if (node.store.paired().any { it.id == id && !it.unpaired }) return go.chat(pairChatId(id))
+        // The pairing sheet takes it from here, over whichever screen is open.
+        node.scope.launch {
+            try {
+                node.pairing.start(id)
+            } catch (e: PeerError) {
+                toaster.show(e.message ?: "Pairing didn’t start", alert = true)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(colors.panel)) {
+        Header("Connect", back = { go.back() })
+        Tabs(listOf(TabItem("code", "My code", icon = Ico.Grid), TabItem("scan", "Scan", icon = Ico.Scan)), part, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) { part = it }
+        Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().swipeTabs(listOf("code", "scan"), part) { part = it }) {
+            if (part == "code") MyCode(node) else ScanCode(node, ::found)
+        }
+    }
+}
+
+/** This phone's code on a card with its face, name and address, and one wide button to share the address. */
+@Composable
+private fun MyCode(node: Node) {
+    val toaster = LocalToaster.current
+    val context = LocalContext.current
+    val url = remember { node.address() }
+    val name = query(node, "") { node.selfName() }
+    var copied by rememberCopied()
+    fun copy() {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LANDrop address", url))
+        copied = true
+        toaster.show("Address copied")
+    }
+    if (url == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            EmptyState(EmptyKind.Devices, "Not on a Wi-Fi", "Join a Wi-Fi and this phone’s code shows here, for another device to scan.")
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(4.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(Squircle(32.dp)).background(colors.field).padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Always dark on white, the way every camera reads a code best, in either theme.
+            Box(Modifier.size(260.dp).clip(Squircle(28.dp)).background(Color.White).padding(12.dp)) {
+                QrCode(url, Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Pulse(10.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Visible on this Wi-Fi", fontSize = 13.5.sp, color = colors.accent)
+            }
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.fillMaxWidth().height(48.dp).clip(Pill).background(colors.panel).clickable(onClick = ::copy).padding(start = 18.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(url, Modifier.weight(1f), fontSize = 15.sp, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = ::copy) { CopyTick(copied, 20.dp, colors.foreground) }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text("Another device scans this code, or types the address in LANDrop’s Join with a link.", Modifier.fillMaxWidth().padding(horizontal = 4.dp), fontSize = 13.5.sp, color = colors.muted)
+        Spacer(Modifier.weight(1f))
+        Row(
+            Modifier.padding(bottom = 12.dp).fillMaxWidth().height(54.dp).clip(Pill).background(colors.accentFill).clickable {
+                copy()
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), "Share this phone’s address"))
+            },
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Ico.Share, null, Modifier.size(20.dp), tint = Color.White)
+            Spacer(Modifier.width(10.dp))
+            Text("Share address", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+        }
+    }
+}
+
+/** Where the scanning square sits in a camera box of [w] by [h]: 70% of the shorter side, centred, [lift] above middle. */
+private fun finderRect(w: Float, h: Float, lift: Float): Rect {
+    val side = minOf(w, h) * 0.7f
+    val left = (w - side) / 2
+    val top = (h - side) / 2 - lift
+    return Rect(left, top, left + side, top + side)
+}
+
+/**
+ * The camera, filling the page, reading QR codes inside the square only. A LANDrop's code is captured first: the
+ * picture holds still with the square lit, then after a moment it connects. Anything else is said so and it goes on.
+ */
+@Composable
+private fun ScanCode(node: Node, onFound: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+    var asked by remember { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it; asked = true }
+    LaunchedEffect(Unit) { if (!granted) ask.launch(Manifest.permission.CAMERA) }
+
+    // The held picture while a captured code is being joined; null while the camera is live.
+    var still by remember { mutableStateOf<ImageBitmap?>(null) }
+    var captured by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    // The camera reads a code many times a second: the same one is tried again only after a pause.
+    var last by remember { mutableStateOf("" to 0L) }
+
+    fun read(text: String, picture: Bitmap?) {
+        val now = System.currentTimeMillis()
+        if (captured || (text == last.first && now - last.second < 3_000)) return
+        last = text to now
+        val address = landropAddress(text) ?: run { problem = "That code isn’t a LANDrop link"; return }
+        problem = null
+        captured = true
+        still = picture?.asImageBitmap()
+        scope.launch {
+            // A beat to see what was caught before it connects.
+            delay(700)
+            busy = address.substringAfter("://")
+            val id = withContext(Dispatchers.IO) { node.addByAddress(address) }
+            busy = null
+            when (id) {
+                null -> problem = "No LANDrop answered at ${address.substringAfter("://")}"
+                node.store.identity.id -> problem = "That’s this phone’s own code"
+                else -> return@launch onFound(id)
+            }
+            // Didn't work: back to the live picture to try again.
+            still = null
+            captured = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+        Box(Modifier.weight(1f).fillMaxWidth().clip(Squircle(32.dp)).background(if (granted) Color.Black else colors.field), contentAlignment = Alignment.Center) {
+            if (granted) {
+                val lift = with(LocalDensity.current) { 24.dp.toPx() }
+                CameraScanner(lift, paused = captured, onCode = ::read, modifier = Modifier.fillMaxSize())
+                still?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                Viewfinder(Modifier.fillMaxSize(), lift, captured)
+                // What's happening, on a dark pill over the picture so it reads on anything the camera sees.
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(20.dp).clip(Pill).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 18.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        busy != null -> {
+                            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Connecting to $busy…", fontSize = 14.sp, color = Color.White)
+                        }
+                        captured -> {
+                            Icon(Ico.Tick, null, Modifier.size(16.dp), tint = Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Code captured", fontSize = 14.sp, color = Color.White)
+                        }
+                        problem != null -> {
+                            Icon(Ico.Danger, null, Modifier.size(16.dp), tint = Color(0xFFFCA5A5))
+                            Spacer(Modifier.width(8.dp))
+                            Text(problem.orEmpty(), fontSize = 14.sp, color = Color.White)
+                        }
+                        else -> Text("Fit the QR code inside the square", fontSize = 14.sp, color = Color.White)
+                    }
+                }
+            } else {
+                Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(96.dp).clip(CircleShape).background(colors.chipOn), contentAlignment = Alignment.Center) {
+                        Icon(Ico.Camera, null, Modifier.size(42.dp), tint = colors.chipOnInk)
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    Text("Scan with the camera", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                    Spacer(Modifier.height(8.dp))
+                    Text("LANDrop uses it only while this page is open, to read the other device’s code.", fontSize = 14.sp, color = colors.muted, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(20.dp))
+                    // Asked once and turned down: Android won't ask again, so the way on is the app's settings.
+                    val blocked = asked && !ActivityCompat.shouldShowRequestPermissionRationale(context as android.app.Activity, Manifest.permission.CAMERA)
+                    FilledAction(if (blocked) "Open settings" else "Allow camera") {
+                        if (blocked) context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                        else ask.launch(Manifest.permission.CAMERA)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "Scan the code on a laptop or phone running LANDrop. Both need to be on the same Wi-Fi.",
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp), fontSize = 13.5.sp, color = colors.muted, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * The scanning frame: the picture dimmed outside a rounded square, white rounded corners on it, and a soft accent line
+ * sweeping through while it looks. On capture the corners turn accent and draw in, and the square flashes once.
+ */
+@Composable
+private fun Viewfinder(modifier: Modifier, lift: Float, captured: Boolean) {
+    val accent = colors.accent
+    val transition = rememberInfiniteTransition(label = "sweep")
+    val sweep by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Reverse), label = "line")
+    val snap by animateFloatAsState(if (captured) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow), label = "snap")
+    val flash = remember { Animatable(0f) }
+    LaunchedEffect(captured) {
+        if (captured) { flash.snapTo(0.55f); flash.animateTo(0f, tween(450)) }
+    }
+    val corner = lerp(Color.White, accent, snap.coerceIn(0f, 1f))
+    Canvas(modifier) {
+        val full = finderRect(size.width, size.height, lift)
+        // Captured: the square closes in a little on the code.
+        val inset = full.width * 0.04f * snap
+        val box = Rect(full.left + inset, full.top + inset, full.right - inset, full.bottom - inset)
+        val r = 28.dp.toPx()
+        drawPath(
+            Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(Offset.Zero, size))
+                addRoundRect(RoundRect(full, CornerRadius(r)))
+            },
+            Color.Black.copy(alpha = 0.45f + 0.15f * snap),
+        )
+        if (flash.value > 0f) drawRoundRect(Color.White.copy(alpha = flash.value), full.topLeft, full.size, CornerRadius(r))
+        val arm = 40.dp.toPx()
+        for ((cx, cy, dx, dy) in listOf(
+            listOf(box.left, box.top, 1f, 1f), listOf(box.right, box.top, -1f, 1f),
+            listOf(box.left, box.bottom, 1f, -1f), listOf(box.right, box.bottom, -1f, -1f),
+        )) {
+            drawPath(
+                Path().apply {
+                    moveTo(cx, cy + dy * arm)
+                    lineTo(cx, cy + dy * r)
+                    quadraticTo(cx, cy, cx + dx * r, cy)
+                    lineTo(cx + dx * arm, cy)
+                },
+                corner, style = Stroke(5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+        if (!captured) {
+            val pad = 18.dp.toPx()
+            val y = full.top + pad + (full.height - 2 * pad) * sweep
+            val glow = 40.dp.toPx()
+            drawRect(
+                Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.3f)), startY = y - glow, endY = y),
+                Offset(full.left + pad, y - glow), Size(full.width - 2 * pad, glow),
+            )
+            drawLine(accent, Offset(full.left + pad, y), Offset(full.right - pad, y), 2.5.dp.toPx(), StrokeCap.Round)
+        }
+    }
+}
+
+/**
+ * The back camera's picture. Each frame's brightness goes to the QR reader off the main thread, cropped to the
+ * scanning square: CameraX maps the frame onto this view, so the square on screen is exactly what's read. A code
+ * found comes with the picture as it was then; while [paused], frames are skipped.
+ */
+@Composable
+private fun CameraScanner(lift: Float, paused: Boolean, onCode: (String, Bitmap?) -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    val latest by rememberUpdatedState(onCode)
+    val hold by rememberUpdatedState(paused)
+    val view = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
+    DisposableEffect(owner) {
+        val reader = Executors.newSingleThreadExecutor()
+        val main = ContextCompat.getMainExecutor(context)
+        val controller = LifecycleCameraController(context)
+        controller.imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+        controller.setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
+        controller.setImageAnalysisAnalyzer(reader, object : ImageAnalysis.Analyzer {
+            // From the frame's own pixels to this view's, kept up to date by CameraX.
+            @Volatile var toView: Matrix? = null
+            override fun getTargetCoordinateSystem() = ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED
+            override fun updateTransform(matrix: Matrix?) { toView = matrix }
+            override fun analyze(image: ImageProxy) {
+                image.use {
+                    val toFrame = Matrix().takeIf { m -> !hold && toView?.invert(m) == true && view.width > 0 } ?: return
+                    val square = finderRect(view.width.toFloat(), view.height.toFloat(), lift)
+                    val area = RectF(square.left, square.top, square.right, square.bottom).also(toFrame::mapRect)
+                    val left = area.left.toInt().coerceIn(0, image.width - 1)
+                    val top = area.top.toInt().coerceIn(0, image.height - 1)
+                    val right = area.right.toInt().coerceIn(left + 1, image.width)
+                    val bottom = area.bottom.toInt().coerceIn(top + 1, image.height)
+                    val plane = image.planes[0]
+                    val bytes = ByteArray(plane.buffer.remaining()).also { b -> plane.buffer.get(b) }
+                    val text = decodeQr(bytes, plane.rowStride, right - left, image.height, left, top, bottom - top) ?: return
+                    main.execute { latest(text, view.bitmap) }
+                }
+            }
+        })
+        controller.bindToLifecycle(owner)
+        view.controller = controller
+        onDispose {
+            controller.unbind()
+            view.controller = null
+            reader.shutdown()
+        }
+    }
+    AndroidView({ view }, modifier)
+}
+
+/** The SVG paths of LANDrop's mark (two arcs and a drop), on a 24-unit square, the same as the laptops' code. */
+private val markArcs = listOf("M4.3 8.2a9.6 9.6 0 0 1 15.4 0" to 0.55f, "M6.4 10.6a6.8 6.8 0 0 1 11.2 0" to 0.8f)
+private const val MARK_DROP = "M12 8.6S8.9 13 8.9 14.9a3.1 3.1 0 0 0 6.2 0C15.1 13 12 8.6 12 8.6Z"
+
+/** How the laptops' code dots pop in: past full size a touch, then settling. */
+private val DotIn = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
+
+/**
+ * The join code the way the laptops draw it: round near-black dots that ripple in from the centre, rounded corner eyes
+ * and LANDrop's mark in the middle in the accent. Error correction H leaves room for the mark, which covers far less
+ * than the 30% it can recover. With animations off, it's simply there.
+ */
+@Composable
+private fun QrCode(text: String, modifier: Modifier) {
+    val accent = colors.accentFill
+    val matrix = remember(text) {
+        QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0, EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.H))
+    }
+    val n = matrix.width
+    val eyes = listOf(0 to 0, 0 to n - 7, n - 7 to 0)
+    fun inEye(r: Int, c: Int) = eyes.any { (er, ec) -> r in er until er + 7 && c in ec until ec + 7 }
+    // An odd-sized clear square in the centre for the mark.
+    val hole = (n * 0.11f).toInt() * 2 + 1
+    val start = (n - hole) / 2f
+    fun inHole(r: Int, c: Int) = r >= start - 0.5f && r < start + hole + 0.5f && c >= start - 0.5f && c < start + hole + 0.5f
+    // Each dot with when it starts popping in: further from the centre, later.
+    val dots = remember(text) {
+        buildList {
+            for (r in 0 until n) for (c in 0 until n) {
+                if (matrix[c, r] && !inEye(r, c) && !inHole(r, c)) add(Triple(r, c, (hypot(r - n / 2f, c - n / 2f) * 18).toInt()))
+            }
+        }
+    }
+    val total = (dots.maxOfOrNull { it.third } ?: 0) + 360
+    val clock = remember(text) { Animatable(0f) }
+    LaunchedEffect(text) { clock.animateTo(total.toFloat(), tween(total, easing = LinearEasing)) }
+    val arcs = remember { markArcs.map { (d, alpha) -> PathParser().parsePathString(d).toPath() to alpha } }
+    val drop = remember { PathParser().parsePathString(MARK_DROP).toPath() }
+
+    Canvas(modifier) {
+        // The code plus two modules of white all round, as the laptops' viewBox has.
+        val cell = size.minDimension / (n + 4)
+        fun at(r: Float, c: Float) = Offset((c + 2) * cell, (r + 2) * cell)
+        val t = clock.value
+        for ((r, c, delay) in dots) {
+            val p = ((t - delay) / 360f).coerceIn(0f, 1f)
+            if (p <= 0f) continue
+            val scale = 0.2f + 0.8f * DotIn.transform(p)
+            drawCircle(QrInk.copy(alpha = p), radius = 0.42f * cell * scale, center = at(r + 0.5f, c + 0.5f))
+        }
+        for ((er, ec) in eyes) {
+            drawRoundRect(accent, at(er + 0.5f, ec + 0.5f), Size(6 * cell, 6 * cell), CornerRadius(1.8f * cell), style = Stroke(cell))
+            drawRoundRect(accent, at(er + 2f, ec + 2f), Size(3 * cell, 3 * cell), CornerRadius(0.9f * cell))
+        }
+        val side = (hole - 1) * cell
+        val origin = at(start + 0.5f, start + 0.5f)
+        drawRoundRect(accent, origin, Size(side, side), CornerRadius(side / 4))
+        withTransform({ translate(origin.x, origin.y); scale(side / 24, side / 24, Offset.Zero) }) {
+            for ((path, alpha) in arcs) drawPath(path, Color.White.copy(alpha = alpha), style = Stroke(1.6f, cap = StrokeCap.Round))
+            drawPath(drop, Color.White)
+        }
+    }
+}
+
+/** The code's dots: near-black, which every camera reads; only the eyes and the mark carry the accent. */
+private val QrInk = Color(0xFF111317)

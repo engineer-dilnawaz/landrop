@@ -8,17 +8,88 @@ import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 
-/** Something this phone copied, kept only here: the Clipboard tab's Copied list. Never sent unless shared. */
-@Serializable data class Copied(val id: String, val text: String, val at: Long)
+/**
+ * Something this phone copied, kept only here: the Clipboard tab's Copied list. Never sent unless shared. A copied
+ * picture keeps its own copy in this app's files (`image`, a name under [copiedDir]); the app it came from only lends
+ * it for a moment.
+ */
+@Serializable data class Copied(val id: String, val text: String, val at: Long, val image: String? = null)
+
+/** Where copied pictures are kept. */
+fun copiedDir(context: Context) = java.io.File(context.filesDir, "copied").apply { mkdirs() }
+
+private const val MAX_IMAGE = 25L * 1024 * 1024
 
 private const val KEY = "copied_history"
-private const val MAX_COPIED = 200
+/** The most kept whatever the setting, as on the laptops. */
+private const val MAX_COPIED = 1000
+private const val DAY_MS = 24 * 60 * 60 * 1000L
 private val listOf = ListSerializer(Copied.serializer())
+
+/** What to share as soon as it's copied: whole links, emails, phone numbers, colour codes, or text with these words. */
+@Serializable
+data class AutoShare(
+    val links: Boolean = false, val emails: Boolean = false, val phones: Boolean = false, val colors: Boolean = false,
+    val words: List<String> = emptyList(),
+)
+
+/** The Clipboard tab's settings, the laptops' own (apps/desktop/src/clipboard-history.ts) with their defaults. */
+@Serializable
+data class ClipboardSettings(
+    val on: Boolean = true,
+    /** History is limited by age ("days") or by number of entries ("count"): whichever was picked. */
+    val keepBy: String = "days",
+    val keepDays: Int = 7,
+    val keepItems: Int = 200,
+    val autoShare: AutoShare = AutoShare(),
+)
+
+val KEEP_DAYS = listOf(7, 15, 30)
+val KEEP_ITEMS = listOf(200, 500, 1000)
+const val MAX_WORDS = 20
+const val MAX_WORD_LENGTH = 40
+
+fun Store.clipboardSettings(): ClipboardSettings =
+    setting("clipboard_settings")?.let { runCatching { wire.decodeFromString(ClipboardSettings.serializer(), it) }.getOrNull() } ?: ClipboardSettings()
+
+/** Saves the settings and drops what they no longer keep, pictures' files with them. */
+fun Store.setClipboardSettings(settings: ClipboardSettings, dir: java.io.File) {
+    setSetting("clipboard_settings", wire.encodeToString(ClipboardSettings.serializer(), settings))
+    setCopied(copied(), dir)
+}
+
+/**
+ * The laptops' patterns. Each matches the whole copied text, so copying a paragraph that mentions a link doesn't
+ * share the paragraph; only copying the link itself does.
+ */
+private val patterns = mapOf<(AutoShare) -> Boolean, Regex>(
+    { a: AutoShare -> a.links } to Regex("""^(?:https?://|www\.)\S+$""", RegexOption.IGNORE_CASE),
+    { a: AutoShare -> a.emails } to Regex("""^[^\s@]+@[^\s@]+\.[^\s@]{2,}$"""),
+    // With a country code (+), 7 to 15 digits; without, 10 to 15, so dates and short codes don't count.
+    { a: AutoShare -> a.phones } to Regex("""^(?:\+(?:[\s().-]*\d){7,15}|(?:[\s().-]*\d){10,15})[\s().-]*$"""),
+    { a: AutoShare -> a.colors } to Regex("""^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|hsl)a?\([^)]{3,40}\))$""", RegexOption.IGNORE_CASE),
+)
+
+/** Whether this text should be shared as soon as it's copied. Words match whole, any case: "invoice" matches "Invoice #42". */
+fun shouldAutoShare(text: String, rules: AutoShare): Boolean {
+    val t = text.trim()
+    if (patterns.any { (on, re) -> on(rules) && re.matches(t) }) return true
+    if (rules.words.isEmpty()) return false
+    val any = rules.words.joinToString("|") { Regex.escape(it) }
+    return Regex("""(?:^|[^\p{L}\p{N}])(?:$any)(?:$|[^\p{L}\p{N}])""", RegexOption.IGNORE_CASE).containsMatchIn(t)
+}
 
 /** What this phone copied, newest first. */
 fun Store.copied(): List<Copied> = setting(KEY)?.let { runCatching { wire.decodeFromString(listOf, it) }.getOrNull() }.orEmpty()
 
-private fun Store.setCopied(items: List<Copied>) = setSetting(KEY, wire.encodeToString(listOf, items.take(MAX_COPIED)))
+/** Keeps what the settings say (by age or by count); a dropped picture's file goes too when [dir] is given. */
+private fun Store.setCopied(items: List<Copied>, dir: java.io.File? = null) {
+    val s = clipboardSettings()
+    val now = System.currentTimeMillis()
+    val kept = (if (s.keepBy == "days") items.filter { now - it.at < s.keepDays * DAY_MS } else items.take(s.keepItems)).take(MAX_COPIED)
+    if (dir != null) (items - kept.toSet()).forEach { c -> c.image?.let { java.io.File(dir, it).delete() } }
+    setSetting(KEY, wire.encodeToString(listOf, kept))
+}
 
 /** Adds text to the top; copying the same words again just moves them up. */
 fun Store.addCopied(text: String) {
@@ -27,26 +98,60 @@ fun Store.addCopied(text: String) {
     setCopied(listOf(Copied(UUID.randomUUID().toString(), text, System.currentTimeMillis())) + now.filter { it.text != text })
 }
 
+/** Adds a picture (already saved under [copiedDir]) to the top. */
+fun Store.addCopiedImage(file: String) =
+    setCopied(listOf(Copied(UUID.randomUUID().toString(), "", System.currentTimeMillis(), file)) + copied())
+
 fun Store.removeCopied(id: String) = setCopied(copied().filter { it.id != id })
 
-fun Store.clearCopied() = setCopied(emptyList())
+/** Clears the whole Copied list, pictures' files with it. */
+fun Store.clearCopied(dir: java.io.File) {
+    copied().forEach { c -> c.image?.let { java.io.File(dir, it).delete() } }
+    setSetting(KEY, wire.encodeToString(listOf, emptyList()))
+}
 
 /**
  * Notes what's on the clipboard now, if it's new. Android lets only the app on screen read the clipboard, so this
  * runs when LANDrop gains focus and while it's open. Only the description is read until something new was copied, so
  * Android's "pasted from your clipboard" notice doesn't show every time. Passwords (marked sensitive) and what
- * LANDrop itself put there from a paired device are left out.
+ * LANDrop itself put there from a paired device are left out, and nothing at all while history is off. Returns the
+ * text it noted, for sharing it automatically.
  */
-fun captureClipboard(context: Context, store: Store) {
-    val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    val description = manager.primaryClipDescription ?: return
+fun captureClipboard(context: Context, store: Store): String? {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return null
+    val description = manager.primaryClipDescription ?: return null
     val stamp = description.timestamp.toString()
-    if (store.setting("copied_seen") == stamp) return
+    if (store.setting("copied_seen") == stamp) return null
     store.setSetting("copied_seen", stamp)
-    if (description.label == INCOMING_LABEL) return
-    if (Build.VERSION.SDK_INT >= 33 && description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) return
-    val text = manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
-    if (!text.isNullOrEmpty()) store.addCopied(text)
+    if (!store.clipboardSettings().on) return null
+    if (description.label == INCOMING_LABEL) return null
+    if (Build.VERSION.SDK_INT >= 33 && description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) return null
+    val item = manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return null
+    // A picture: a copy of it is kept here (up to 25 MB), since the app that copied it may not lend it again.
+    if (description.hasMimeType("image/*")) {
+        val uri = item.uri ?: return null
+        runCatching {
+            val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(context.contentResolver.getType(uri) ?: "image/png") ?: "png"
+            val file = java.io.File(copiedDir(context), "${UUID.randomUUID()}.$ext")
+            context.contentResolver.openInputStream(uri)!!.use { input ->
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer); if (n < 0) break
+                        total += n; if (total > MAX_IMAGE) { file.delete(); return null }
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            store.addCopiedImage(file.name)
+        }
+        return null
+    }
+    val text = item.coerceToText(context)?.toString()?.trim()
+    if (text.isNullOrEmpty()) return null
+    store.addCopied(text)
+    return text
 }
 
 /** The clipboard label LANDrop gives what a paired device shared. */

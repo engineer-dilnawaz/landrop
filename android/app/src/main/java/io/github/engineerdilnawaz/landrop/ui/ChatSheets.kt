@@ -1,5 +1,13 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.foundation.layout.Box
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +67,7 @@ fun ChatConfirmSheet(title: String, body: String, confirm: String, onDismiss: ()
 @Composable
 fun SelectionSheet(
     count: Int,
+    full: Boolean,
     canRemove: Boolean,
     hasText: Boolean,
     onDismiss: () -> Unit,
@@ -69,67 +78,75 @@ fun SelectionSheet(
     onRemove: () -> Unit,
 ) = Sheet(onDismiss, if (count == 1) "1 message" else "$count messages") {
     if (count == 1) {
-        SheetItem("Info", Ico.Info) { onDismiss(); onInfo() }
+        if (full) SheetItem("Info", Ico.Info) { onDismiss(); onInfo() }
         SheetItem("Reply", Ico.Reply) { onDismiss(); onReply() }
     }
-    SheetItem("Forward", Ico.Forward) { onDismiss(); onForward() }
+    if (full) SheetItem("Forward", Ico.Forward) { onDismiss(); onForward() }
     if (hasText) SheetItem("Copy", Ico.Copy) { onDismiss(); onCopy() }
     if (canRemove) SheetItem("Remove for everyone", Ico.Trash, danger = true) { onDismiss(); onRemove() }
 }
 
-/** Where to forward: every other paired chat. */
+/** The + menu: what can be attached. */
+/**
+ * What you can send, one per row: a round colour icon, its name, and a line on what it sends. The rows slide in one
+ * after another.
+ */
 @Composable
-fun ForwardSheet(count: Int, chats: List<PairedDevice>, onDismiss: () -> Unit, onPick: (PairedDevice) -> Unit) =
-    Sheet(onDismiss, if (count == 1) "Forward message to" else "Forward $count messages to") {
-        if (chats.isEmpty()) Text("There are no other chats yet.", Modifier.padding(horizontal = 24.dp, vertical = 16.dp), color = colors.muted, fontSize = 15.sp)
-        for (d in chats) {
-            Row(
-                Modifier.fillMaxWidth().clickable { onDismiss(); onPick(d) }.padding(horizontal = 24.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Avatar(d.name, d.face ?: d.id, 40.dp, deviceId = d.id)
-                Spacer(Modifier.width(14.dp))
-                Text(d.name, fontSize = 15.sp, color = colors.foreground)
-            }
+fun AttachSheet(name: String, onDismiss: () -> Unit, onPick: (String) -> Unit) =
+    Sheet(onDismiss) {
+        val options = listOf(
+            AttachChoice("Photos & videos", "From your gallery, at full quality", Ico.Gallery, Color(0xFF007BFC)),
+            AttachChoice("Camera", "Take a photo or record a video", Ico.Camera, Color(0xFFFF2E74)),
+            AttachChoice("Files", "Documents, audio, anything on this phone", Ico.Document, Color(0xFF7F66FF)),
+            AttachChoice("Folder", "A whole folder, as it is", Ico.Folder, Color(0xFFD97706)),
+        )
+        Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 12.dp)) {
+            options.forEachIndexed { i, o -> AttachOption(o, i) { onDismiss(); onPick(o.label) } }
         }
     }
 
-/** The + menu: what can be attached. */
-@Composable
-fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) = Sheet(onDismiss) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        AttachOption("Document", Ico.Document, Color(0xFF7F66FF)) { onDismiss(); onPick("Document") }
-        AttachOption("Photos & videos", Ico.Gallery, Color(0xFF007BFC)) { onDismiss(); onPick("Photos & videos") }
-        AttachOption("Camera", Ico.Camera, Color(0xFFFF2E74)) { onDismiss(); onPick("Camera") }
-        AttachOption("Folder", Ico.Folder, Color(0xFFFFBC38)) { onDismiss(); onPick("Folder") }
-    }
-}
+private class AttachChoice(val label: String, val hint: String, val icon: ImageVector, val tint: Color)
 
 @Composable
-private fun AttachOption(label: String, icon: ImageVector, tint: Color, onClick: () -> Unit) {
+private fun AttachOption(o: AttachChoice, order: Int, onClick: () -> Unit) {
+    val pop = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(35L * order)
+        pop.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 380f))
+    }
     Row(
-        Modifier.fillMaxWidth().clip(Squircle(16.dp)).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().graphicsLayer { alpha = pop.value.coerceIn(0f, 1f); translationY = (1f - pop.value) * 24.dp.toPx() }
+            .clip(Squircle(18.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(icon, background = tint, tint = Color.White, size = 44)
+        Box(Modifier.size(48.dp).clip(CircleShape).background(o.tint.copy(alpha = if (colors.dark) 0.18f else 0.12f)), contentAlignment = Alignment.Center) {
+            Icon(o.icon, null, Modifier.size(23.dp), tint = o.tint)
+        }
         Spacer(Modifier.width(16.dp))
-        Text(label, fontSize = 16.sp, color = colors.foreground, maxLines = 1)
+        Column(Modifier.weight(1f)) {
+            Text(o.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, maxLines = 1)
+            Text(o.hint, fontSize = 13.sp, color = colors.muted, maxLines = 1)
+        }
     }
 }
 
 /** Who has a message: read, delivered, or still waiting, for the one device on the other side. */
 @Composable
-fun MessageInfoSheet(m: Message, device: PairedDevice?, theyRead: Long, onDismiss: () -> Unit) = Sheet(onDismiss, "Message info") {
+fun MessageInfoSheet(m: Message, device: PairedDevice?, theyRead: Long, attach: Attach?, failed: Boolean, onDismiss: () -> Unit) = Sheet(onDismiss, "Message info") {
     val mine = m.senderId == "self"
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-        Text(
-            m.text.orEmpty(),
-            Modifier.fillMaxWidth().clip(Squircle(18.dp)).background(if (mine) colors.bubbleOut else colors.field).padding(horizontal = 14.dp, vertical = 10.dp),
-            color = if (mine) colors.bubbleOutInk else colors.foreground, style = chatText, maxLines = 4, overflow = TextOverflow.Ellipsis,
+    // The message itself, exactly as it sits in the chat (photos, files, audio, code, all of it), on a piece of the
+    // wallpaper. Only to look at: touches stop at the cover over it.
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(Squircle(20.dp)).background(colors.wall).padding(vertical = 10.dp)) {
+        ChatBubble(
+            m = m, theyRead = theyRead, first = true, last = true, pinned = false, picked = false, picking = false,
+            highlighted = false, query = "", animate = false, onReply = {}, onPick = {}, onQuote = {}, failed = failed, attach = attach, copyable = false,
         )
-        Spacer(Modifier.height(8.dp))
-        Text(if (mine) "Sent ${chatInfoTime(m.createdAt)}" else "Sent by ${m.senderName}, ${chatInfoTime(m.createdAt)}", fontSize = 13.sp, color = colors.muted)
+        Box(Modifier.matchParentSize().clickable(interactionSource = null, indication = null) {})
     }
+    Text(
+        if (mine) "Sent ${chatInfoTime(m.createdAt)}" else "Sent by ${m.senderName}, ${chatInfoTime(m.createdAt)}",
+        Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 13.sp, color = colors.muted,
+    )
     if (!mine || device == null) {
         Spacer(Modifier.height(12.dp))
         return@Sheet

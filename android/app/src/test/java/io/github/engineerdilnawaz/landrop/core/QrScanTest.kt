@@ -1,0 +1,60 @@
+package io.github.engineerdilnawaz.landrop.core
+
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * Scanning is how two devices that can't hear each other get connected, and the emulator's camera can't show a real
+ * code, so these check the two halves a scan relies on: reading a code out of a camera frame, and turning what it
+ * says into the address to join.
+ */
+class QrScanTest {
+    /** A camera frame's Y plane holding a QR code: dark modules near 0, the rest near 255, with padding past each row. */
+    private fun frame(text: String, scale: Int = 6, padding: Int = 16): Triple<ByteArray, Int, Int> {
+        val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0)
+        val size = matrix.width * scale
+        val stride = size + padding
+        val bytes = ByteArray(stride * size) { 0xF0.toByte() }
+        for (y in 0 until size) for (x in 0 until size) if (matrix[x / scale, y / scale]) bytes[y * stride + x] = 0x10
+        return Triple(bytes, stride, size)
+    }
+
+    @Test fun readsThisPhonesOwnCodeFromAFrameWhoseRowsArePadded() {
+        val (bytes, stride, size) = frame("http://192.168.0.42:4545")
+        assertEquals("http://192.168.0.42:4545", decodeQr(bytes, stride, size, size))
+    }
+
+    // A code only counts inside the scanning square: one elsewhere in the picture mustn't connect by accident.
+    @Test fun aCodeOutsideTheScanningSquareIsNotRead() {
+        val (code, codeStride, size) = frame("http://192.168.0.42:4545")
+        // The code sits in the left half of a frame twice as wide; the right half is plain.
+        val stride = size * 2
+        val bytes = ByteArray(stride * size) { 0xF0.toByte() }
+        for (y in 0 until size) System.arraycopy(code, y * codeStride, bytes, y * stride, size)
+        assertNull(decodeQr(bytes, stride, size, size, left = size, top = 0, cropHeight = size))
+        assertEquals("http://192.168.0.42:4545", decodeQr(bytes, stride, size, size, left = 0, top = 0, cropHeight = size))
+    }
+
+    @Test fun aFrameWithNoCodeReadsAsNothing() {
+        assertNull(decodeQr(ByteArray(200 * 200) { 0x80.toByte() }, 200, 200, 200))
+    }
+
+    // A laptop's code is its web app's link, with a path and ?via=qr, but joining needs only where it is.
+    @Test fun aLaptopsCodeComesDownToItsAddress() {
+        assertEquals("http://192.168.0.42:4600", landropAddress("http://192.168.0.42:4600/?via=qr"))
+    }
+
+    @Test fun aPhonesPlainAddressStaysAsItIs() {
+        assertEquals("http://10.0.0.7:4545", landropAddress(" http://10.0.0.7:4545 "))
+    }
+
+    // Any QR code can be in front of the camera: a Wi-Fi code or plain words must not be tried as a device.
+    @Test fun codesThatArentLinksAreNotAddresses() {
+        assertNull(landropAddress("WIFI:S:Pond;T:WPA;P:sunflower42;;"))
+        assertNull(landropAddress("hello there"))
+        assertNull(landropAddress("mailto:someone@example.com"))
+    }
+}

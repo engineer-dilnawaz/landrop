@@ -1,5 +1,20 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.runtime.key
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.Canvas
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -50,6 +65,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.Crossfade
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.unit.Dp
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -57,6 +90,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,37 +131,95 @@ fun ToastHost(toaster: Toaster, modifier: Modifier = Modifier) {
     if (toast != null) shown = toast
     // Like the laptop's: up from below the screen's edge with a small overshoot, then back down past it.
     val away = with(LocalDensity.current) { 96.dp.roundToPx() } + WindowInsets.navigationBars.getBottom(LocalDensity.current)
+    val lift = with(LocalDensity.current) { 6.dp.roundToPx() }
     Box(modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 96.dp), contentAlignment = Alignment.BottomCenter) {
         AnimatedVisibility(
             toast != null,
-            enter = slideInVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) { it + away },
+            // The laptop's toast-in: up from past the edge, 6dp beyond its place at 70%, then settling, in 420ms.
+            enter = slideInVertically(
+                keyframes {
+                    durationMillis = 420
+                    androidx.compose.ui.unit.IntOffset(0, -lift) at 294 using CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+                },
+            ) { it + away },
             exit = slideOutVertically(tween(320, easing = CubicBezierEasing(0.55f, 0f, 1f, 0.45f))) { it + away },
         ) {
             val shown = shown ?: return@AnimatedVisibility
+            val closable = shown.alert
+            // Dark mode keeps the laptop's light pill; light mode sits on the tab bar's soft fill, not a black slab.
+            val fill = if (colors.dark) colors.foreground else colors.field
+            val ink = if (colors.dark) colors.panel else colors.foreground
             Row(
-                Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).clip(Pill).background(colors.foreground)
-                    .padding(start = 10.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).clip(RoundedCornerShape(22.dp)).background(fill)
+                    .padding(start = 10.dp, end = if (shown.action != null || closable) 6.dp else 20.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top,
             ) {
-                Box(Modifier.size(24.dp).clip(CircleShape).background(if (shown.alert) colors.danger else colors.accentFill), contentAlignment = Alignment.Center) {
-                    Icon(if (shown.alert) Ico.Danger else Ico.Tick, null, Modifier.size(15.dp), tint = Color.White)
-                }
+                key(shown.at) { ToastMark(shown.alert) }
                 Spacer(Modifier.width(10.dp))
-                Text(shown.text, color = colors.panel, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
+                Text(
+                    shown.text, color = ink, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f, fill = false).padding(vertical = 2.dp),
+                )
                 if (shown.action != null) {
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
-                        shown.action, color = colors.panel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline,
-                        modifier = Modifier.clickable { shown.onAction?.invoke(); toaster.dismiss() },
+                        shown.action, color = if (colors.dark) colors.panel else colors.chipOnInk, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                        textDecoration = if (colors.dark) TextDecoration.Underline else null,
+                        modifier = Modifier.clip(Pill).clickable { shown.onAction?.invoke(); toaster.dismiss() }.padding(horizontal = 12.dp, vertical = 2.dp),
                     )
                 }
-                if (shown.alert) {
+                if (closable) {
                     Spacer(Modifier.width(4.dp))
-                    Icon(Ico.Close, "Dismiss", Modifier.size(28.dp).clip(CircleShape).clickable { toaster.dismiss() }.padding(5.dp), tint = colors.panel)
+                    Icon(Ico.Close, "Dismiss", Modifier.size(32.dp).offset(y = (-4).dp).clip(CircleShape).clickable { toaster.dismiss() }.padding(7.dp), tint = if (colors.dark) colors.panel else colors.muted)
                 }
             }
         }
     }
+}
+
+/**
+ * The toast's mark, drawn as the laptop's: the dot pops in, a ring ripples out from it, then the tick (or "!") draws
+ * itself in white.
+ */
+@Composable
+private fun ToastMark(alert: Boolean) {
+    val fill = if (alert) colors.danger else colors.accentFill
+    val dot = remember { Animatable(0f) }
+    val ring = remember { Animatable(0f) }
+    val stroke = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch { delay(220); dot.animateTo(1f, tween(360, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f))) }
+        launch { delay(380); ring.animateTo(1f, tween(650, easing = LinearOutSlowInEasing)) }
+        launch { delay(460); stroke.animateTo(1f, tween(380, easing = LinearOutSlowInEasing)) }
+    }
+    Canvas(Modifier.size(24.dp)) { drawMark(alert, fill, dot.value, ring.value, stroke.value) }
+}
+
+/** A filled disc with a white tick or "!" in a 20-unit box, as the laptop's SVG; `stroke` is how much of it is drawn. */
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMark(alert: Boolean, fill: Color, dot: Float = 1f, ring: Float = 0f, stroke: Float = 1f) {
+    val u = size.minDimension / 20f
+    val c = center
+    if (ring in 0.001f..0.999f) drawCircle(fill.copy(alpha = 0.6f * (1f - ring)), radius = 10f * u * (0.6f + 1.4f * ring), center = c)
+    drawCircle(fill, radius = 10f * u * dot, center = c)
+    if (stroke <= 0f) return
+    val path = androidx.compose.ui.graphics.Path().apply {
+        if (alert) { moveTo(10f * u, 5.5f * u); lineTo(10f * u, 11f * u); moveTo(10f * u, 14.4f * u); lineTo(10f * u, 14.5f * u) }
+        else { moveTo(6f * u, 10.5f * u); lineTo(8.6f * u, 13.1f * u); lineTo(14f * u, 7.6f * u) }
+    }
+    val pen = androidx.compose.ui.graphics.drawscope.Stroke(2.2f * u, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+    // The "!" is two pieces, so it fades in whole; the tick draws along its line.
+    if (alert) { drawPath(path, Color.White, alpha = stroke, style = pen); return }
+    val measure = androidx.compose.ui.graphics.PathMeasure().apply { setPath(path, false) }
+    val part = androidx.compose.ui.graphics.Path()
+    measure.getSegment(0f, measure.length * stroke, part, true)
+    drawPath(part, Color.White, style = pen)
+}
+
+/** WhatsApp's "not sent" mark: a red disc with a white "!", beside a message that didn't go. */
+@Composable
+fun AlertDot(size: Dp = 22.dp, modifier: Modifier = Modifier) {
+    val fill = colors.danger
+    Canvas(modifier.size(size)) { drawMark(alert = true, fill = fill) }
 }
 
 /** A sheet from the bottom with a grab handle, for every menu, choice and confirm. */
@@ -210,12 +304,15 @@ fun ChipAction(text: String, modifier: Modifier = Modifier, danger: Boolean = fa
     )
 }
 
-/** A filter chip: foreground fill when on, field when off. */
+/** A filter chip: foreground fill when on, field when off. Tapped, it scrolls fully into view in a scrolling row. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FilterChip(text: String, selected: Boolean, count: Int? = null, onClick: () -> Unit) {
+    val seen = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     Row(
-        Modifier.height(32.dp).clip(Squircle(16.dp)).background(if (selected) colors.foreground else colors.field)
-            .clickable(onClick = onClick).padding(horizontal = 12.dp),
+        Modifier.bringIntoViewRequester(seen).height(32.dp).clip(Squircle(16.dp)).background(if (selected) colors.foreground else colors.field)
+            .clickable { onClick(); scope.launch { seen.bringIntoView() } }.padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (selected) colors.panel else colors.muted)
@@ -226,13 +323,70 @@ fun FilterChip(text: String, selected: Boolean, count: Int? = null, onClick: () 
     }
 }
 
-/** An unread count: accent fill, white, capped at 99+. */
+/** The copy icon, crossfading to a tick in the accent once copied; one size for both, so the tick lands where it was. */
+@Composable
+fun CopyTick(copied: Boolean, size: Dp, tint: Color) {
+    Crossfade(copied, label = "copied") { done ->
+        Icon(if (done) Ico.Tick else Ico.Copy, if (done) "Copied" else "Copy", Modifier.size(size), tint = if (done) colors.accent else tint)
+    }
+}
+
+/** True for a moment after [copied] is set, then false again: how long a copy tick shows. */
+@Composable
+fun rememberCopied(): MutableState<Boolean> {
+    val copied = remember { mutableStateOf(false) }
+    LaunchedEffect(copied.value) { if (copied.value) { delay(1500); copied.value = false } }
+    return copied
+}
+
+/** An unread count: a perfect accent circle with the number centred in it, capped at 99+. */
 @Composable
 fun CountBadge(count: Int, modifier: Modifier = Modifier) {
-    Box(
-        modifier.height(20.dp).widthIn(min = 20.dp).clip(Squircle(12.dp)).background(colors.accentFill).padding(horizontal = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(if (count > 99) "99+" else "$count", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+    val label = if (count > 99) "99+" else "$count"
+    val size = if (label.length > 2) 9.5.sp else 12.sp
+    Box(modifier.size(20.dp).clip(CircleShape).background(colors.accentFill), contentAlignment = Alignment.Center) {
+        Text(
+            label, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+            style = TextStyle(
+                fontSize = size, lineHeight = size, textAlign = TextAlign.Center,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
+            ),
+        )
+    }
+}
+
+/**
+ * A [bar] above a list that slides away as the list scrolls down and comes straight back on any scroll up. The bar
+ * takes the scroll first, so it moves with the finger; it really gives up its room as it goes, so a list's pinned
+ * headers always sit just under it.
+ */
+@Composable
+fun HidingBarList(modifier: Modifier = Modifier, bar: @Composable ColumnScope.() -> Unit, list: @Composable () -> Unit) {
+    var height by remember { mutableIntStateOf(0) }
+    // 0 shows the bar, -height hides it.
+    var offset by remember { mutableFloatStateOf(0f) }
+    val scroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val before = offset
+                offset = (offset + available.y).coerceIn(-height.toFloat(), 0f)
+                return Offset(0f, offset - before)
+            }
+        }
+    }
+    Column(modifier.nestedScroll(scroll)) {
+        Column(
+            Modifier.fillMaxWidth().clipToBounds().background(colors.panel).layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                height = placeable.height
+                val shown = (placeable.height + offset).roundToInt().coerceIn(0, placeable.height)
+                layout(placeable.width, shown) { placeable.place(0, shown - placeable.height) }
+            },
+            content = bar,
+        )
+        Box(Modifier.weight(1f)) { list() }
+    }
 }
 
 /** A search field: 40dp, field fill, search icon and a clear ✕. */
@@ -272,23 +426,6 @@ fun Header(title: String, subtitle: String? = null, back: (() -> Unit)? = null, 
 }
 
 /** An empty list: a soft circle with an icon, a title, words and maybe a button. */
-@Composable
-fun EmptyState(icon: ImageVector, title: String, body: String, action: String? = null, onAction: () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(96.dp).clip(CircleShape).background(colors.chipOn), contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(42.dp), tint = colors.chipOnInk)
-        }
-        Spacer(Modifier.height(20.dp))
-        Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
-        Text(body, fontSize = 14.sp, color = colors.muted, textAlign = TextAlign.Center)
-        if (action != null) {
-            Spacer(Modifier.height(20.dp))
-            FilledAction(action, onClick = onAction)
-        }
-    }
-}
-
 /** On/off with a label and a hint underneath; the switch is flat, accent when on. */
 @Composable
 fun SwitchRow(title: String, hint: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
@@ -345,5 +482,72 @@ fun IconTile(icon: ImageVector, background: Color = colors.field, tint: Color = 
     Box(Modifier.size(size.dp).clip(CircleShape).background(background), contentAlignment = Alignment.Center) {
         Icon(icon, null, Modifier.size((size * 0.5f).dp), tint = tint)
         content()
+    }
+}
+
+/** One tab: what it's called and, optionally, how many things are in it. */
+class TabItem(val id: String, val label: String, val count: Int? = null, val icon: androidx.compose.ui.graphics.vector.ImageVector? = null)
+
+/** Swiping across what a set of tabs shows moves to the tab beside it, as on the laptop's trackpad. */
+fun Modifier.swipeTabs(ids: List<String>, selected: String, onSelect: (String) -> Unit): Modifier = pointerInput(ids, selected) {
+    var moved = 0f
+    detectHorizontalDragGestures(onDragStart = { moved = 0f }, onDragEnd = {
+        val i = ids.indexOf(selected)
+        val far = 72.dp.toPx()
+        if (moved < -far && i < ids.lastIndex) onSelect(ids[i + 1]) else if (moved > far && i > 0) onSelect(ids[i - 1])
+    }) { _, by -> moved += by }
+}
+
+/**
+ * Tabs between views (not a setting: that's [Segmented]): the names spread across, the open one in full ink with an
+ * accent bar under it that slides and stretches to the next one; counts sit in small pills beside the names.
+ */
+@Composable
+fun Tabs(items: List<TabItem>, selected: String, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
+    val density = LocalDensity.current
+    // Where each tab's name sits, measured, so the bar can travel to it.
+    val spots = remember(items.size) { mutableStateListOf(*Array(items.size) { 0f to 0f }) }
+    val index = items.indexOfFirst { it.id == selected }.coerceAtLeast(0)
+    val motion = spring<Dp>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+    val x by animateDpAsState(with(density) { spots.getOrNull(index)?.first?.toDp() ?: 0.dp }, motion, label = "tab x")
+    val w by animateDpAsState(with(density) { spots.getOrNull(index)?.second?.toDp() ?: 0.dp }, motion, label = "tab w")
+    Box(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth()) {
+            items.forEachIndexed { i, t ->
+                val on = i == index
+                val ink by animateColorAsState(if (on) colors.foreground else colors.muted, label = "tab ink")
+                Box(
+                    Modifier.weight(1f).height(52.dp).clickable(interactionSource = null, indication = null) { onSelect(t.id) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        Modifier.onGloballyPositioned { c ->
+                            val left = c.positionInParent().x + (c.parentLayoutCoordinates?.positionInParent()?.x ?: 0f)
+                            spots[i] = left to c.size.width.toFloat()
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        t.icon?.let {
+                            Icon(it, null, Modifier.size(20.dp), tint = if (on) colors.chipOnInk else ink)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(t.label, fontSize = 15.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = ink, maxLines = 1)
+                        t.count?.takeIf { it > 0 }?.let { n ->
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (n > 999) "999+" else "$n",
+                                Modifier.clip(Pill).background(if (on) colors.chipOn else colors.field).padding(horizontal = 7.dp, vertical = 1.dp),
+                                fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = if (on) colors.chipOnInk else colors.muted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        // The bar: a little wider than the name, rounded, in the accent.
+        Box(
+            Modifier.align(Alignment.BottomStart).offset(x = x - 6.dp).width(w + 12.dp).height(3.dp)
+                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)).background(colors.accent),
+        )
     }
 }

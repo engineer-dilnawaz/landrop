@@ -4,6 +4,8 @@ import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import io.github.engineerdilnawaz.landrop.core.captureClipboard
+import io.github.engineerdilnawaz.landrop.core.clipboardSettings
+import io.github.engineerdilnawaz.landrop.core.shouldAutoShare
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,7 +66,7 @@ import io.github.engineerdilnawaz.landrop.LanDropApp
 import io.github.engineerdilnawaz.landrop.core.PairView
 import io.github.engineerdilnawaz.landrop.core.pairChatId
 
-enum class Tab(val label: String) { Chats("Chats"), Devices("Devices"), Clipboard("Clipboard") }
+enum class Tab(val label: String) { Chats("Chats"), Devices("Devices"), Clipboard("Clipboard"), Settings("Settings") }
 
 /** A tab's icon: Iconsax Linear, or Bold when it's the open tab. */
 @Composable
@@ -70,26 +74,39 @@ private fun Tab.icon(on: Boolean): ImageVector = when (this) {
     Tab.Chats -> if (on) Ico.ChatsBold else Ico.Chats
     Tab.Devices -> if (on) Ico.DevicesBold else Ico.Devices
     Tab.Clipboard -> if (on) Ico.ClipboardBold else Ico.Clipboard
+    Tab.Settings -> if (on) Ico.SettingsBold else Ico.Settings
 }
 
-/** Where a screen can send the person: the tabs, a chat, its files, notifications, settings. */
+/** Where a screen can send the person: the tabs, a chat, its files, notifications, your profile, settings. */
 @Stable
 class Go(private val nav: NavHostController, private val setTab: (Tab) -> Unit) {
     /** Notifications waiting to be seen, for the bell's badge. */
     var alerts by mutableIntStateOf(0)
 
     fun tab(tab: Tab) = setTab(tab)
+    /** Tapping the tab that's already open: its list goes back to the top. */
+    val toTop = kotlinx.coroutines.flow.MutableSharedFlow<Tab>(extraBufferCapacity = 1)
     fun chat(chatId: String) = nav.navigate("chat/$chatId") { launchSingleTop = true }
     fun files(chatId: String) = nav.navigate("files/$chatId") { launchSingleTop = true }
     fun notifications() = nav.navigate("notifications") { launchSingleTop = true }
-    fun settings(page: String? = null) = nav.navigate(if (page == null) "settings" else "settings/$page") { launchSingleTop = true }
+    fun connect() = nav.navigate("connect") { launchSingleTop = true }
+    fun newGroup() = nav.navigate("group/new") { launchSingleTop = true }
+    fun profile() = nav.navigate("profile") { launchSingleTop = true }
+    fun editProfile() = nav.navigate("profile/edit") { launchSingleTop = true }
+    fun settings(page: String) = nav.navigate("settings/$page") { launchSingleTop = true }
     fun back() = nav.popBackStack()
+}
+
+/** Runs `scroll` (back to the top) when this tab is tapped while it's already open. */
+@Composable
+fun ToTopOnRetap(go: Go, tab: Tab, scroll: suspend () -> Unit) {
+    LaunchedEffect(go, tab) { go.toTop.collect { if (it == tab) scroll() } }
 }
 
 /** Room at the foot of a tab's list, so its last row scrolls clear of the floating tab bar. */
 val BarSpace = 112.dp
 
-/** Three tabs in a floating pill (Chats, Devices, Clipboard); notifications and settings open from the header, chats and pages over everything. */
+/** Four tabs in a floating pill (Chats, Devices, Clipboard, Settings); notifications and your profile open from the header, chats and pages over everything. */
 @Composable
 fun App(app: LanDropApp, route: MutableState<String?>) {
     val node = app.node
@@ -106,10 +123,14 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
     // What this phone copies is noted for the Clipboard tab: on coming to the front, and while open.
     val context = androidx.compose.ui.platform.LocalContext.current
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(focused) { if (focused) node.scope.launch(Dispatchers.IO) { captureClipboard(context, node.store) } }
+    // Text the Clipboard settings say to share automatically goes to every paired device as soon as it's noted.
+    fun capture() = node.scope.launch(Dispatchers.IO) {
+        captureClipboard(context, node.store)?.let { if (shouldAutoShare(it, node.store.clipboardSettings().autoShare)) node.paired.shareClip(it) }
+    }
+    LaunchedEffect(focused) { if (focused) capture() }
     DisposableEffect(Unit) {
         val manager = context.getSystemService(android.content.ClipboardManager::class.java)
-        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener { node.scope.launch(Dispatchers.IO) { captureClipboard(context, node.store) } }
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener { capture() }
         manager.addPrimaryClipChangedListener(listener)
         onDispose { manager.removePrimaryClipChangedListener(listener) }
     }
@@ -128,7 +149,12 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
         }
     }
 
-    CompositionLocalProvider(LocalToaster provides toaster) {
+    // Every link in the app opens in a browser tab over LANDrop, coloured like it, instead of leaving for the browser.
+    val linkContext = androidx.compose.ui.platform.LocalContext.current
+    val bar = colors.panel
+    val dark = colors.dark
+    val browser = remember(linkContext, bar, dark) { InAppBrowser(linkContext, bar, dark) }
+    CompositionLocalProvider(LocalToaster provides toaster, androidx.compose.ui.platform.LocalUriHandler provides browser) {
         Box(Modifier.fillMaxSize().background(colors.panel)) {
             NavHost(
                 nav, startDestination = "home",
@@ -138,17 +164,47 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
                 popExitTransition = { slideOutHorizontally { it / 4 } + fadeOut() },
             ) {
                 composable("home") {
+                    // Back on another tab comes home to Chats; on Chats, the first back only warns, so a stray one
+                    // doesn't drop you out of LANDrop. Screens' own backs (search, picking) come first.
+                    val activity = androidx.activity.compose.LocalActivity.current
+                    var warnedAt by remember { mutableLongStateOf(0L) }
+                    androidx.activity.compose.BackHandler {
+                        val now = System.currentTimeMillis()
+                        when {
+                            tab != Tab.Chats -> tab = Tab.Chats
+                            now - warnedAt < 2_000 -> activity?.finish()
+                            else -> { warnedAt = now; toaster.show("Press back again to leave LANDrop") }
+                        }
+                    }
                     Box(Modifier.fillMaxSize()) {
                         when (tab) {
                             Tab.Chats -> ChatsScreen(node, incoming, go, Modifier)
                             Tab.Devices -> DevicesScreen(node, incoming, go, Modifier)
                             Tab.Clipboard -> ClipboardScreen(node, go, Modifier)
+                            Tab.Settings -> SettingsScreen(node, go, Modifier)
                         }
-                        TabBar(tab, unread, Modifier.align(Alignment.BottomCenter)) { tab = it }
+                        // A see-through veil of the page's colour behind the tab bar: the list still shows, softened, so it
+                        // doesn't clash with the bar's pill.
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                .background(Brush.verticalGradient(0f to colors.panel.copy(alpha = 0f), 0.5f to colors.panel.copy(alpha = if (colors.dark) 0.85f else 0.6f), 1f to colors.panel.copy(alpha = if (colors.dark) 0.95f else 0.75f)))
+                                .navigationBarsPadding().height(112.dp)
+                        )
+                        TabBar(tab, unread, Modifier.align(Alignment.BottomCenter)) { if (it == tab) go.toTop.tryEmit(it) else tab = it }
+                    }
+                }
+                composable("connect") { ConnectScreen(node, go) }
+                composable("group/new") {
+                    val toaster = LocalToaster.current
+                    val devices = query(node, emptyList()) { node.store.paired().filter { !it.unpaired } }
+                    val heard by node.discovery.heard.collectAsStateWithLifecycle()
+                    NewGroupScreen(devices, heard.keys, onFindDevices = { go.back(); go.tab(Tab.Devices) }, onDismiss = { go.back() }) { _, _ ->
+                        toaster.show("Groups are coming soon")
                     }
                 }
                 composable("notifications") { NotificationsScreen(node, incoming, asks.values.toList(), go) }
-                composable("settings") { SettingsScreen(node, go) }
+                composable("profile") { ProfileScreen(node, go) }
+                composable("profile/edit") { EditProfileScreen(node, go) }
                 composable("chat/{chatId}") { entry ->
                     val chatId = entry.arguments?.getString("chatId") ?: return@composable
                     ChatScreen(app, chatId, go)
@@ -205,14 +261,14 @@ private fun TabBar(tab: Tab, unread: Int, modifier: Modifier, onTab: (Tab) -> Un
     }
 }
 
-/** The Chats tab's header: this phone's avatar on the left opens Settings, the bell on the right opens notifications. */
+/** The Chats tab's header: this phone's avatar on the left opens your profile, the bell on the right opens notifications. */
 @Composable
 fun HomeHeader(node: io.github.engineerdilnawaz.landrop.core.Node, go: Go, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}) {
     Row(
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).clickable { go.settings() }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(44.dp).clip(CircleShape).clickable { go.profile() }, contentAlignment = Alignment.Center) {
             SelfAvatar(node, 38.dp)
         }
         Spacer(Modifier.weight(1f))
@@ -224,3 +280,21 @@ fun HomeHeader(node: io.github.engineerdilnawaz.landrop.core.Node, go: Go, actio
         }
     }
 }
+
+/** Opens links in a Custom Tab: a browser inside LANDrop with its own colours, closed with back to return here. */
+private class InAppBrowser(private val context: android.content.Context, private val bar: androidx.compose.ui.graphics.Color, private val dark: Boolean) :
+    androidx.compose.ui.platform.UriHandler {
+    override fun openUri(uri: String) {
+        val colours = androidx.browser.customtabs.CustomTabColorSchemeParams.Builder().setToolbarColor(bar.toArgb()).setNavigationBarColor(bar.toArgb()).build()
+        val tab = androidx.browser.customtabs.CustomTabsIntent.Builder()
+            .setDefaultColorSchemeParams(colours)
+            .setColorScheme(if (dark) androidx.browser.customtabs.CustomTabsIntent.COLOR_SCHEME_DARK else androidx.browser.customtabs.CustomTabsIntent.COLOR_SCHEME_LIGHT)
+            .setShowTitle(true)
+            .setShareState(androidx.browser.customtabs.CustomTabsIntent.SHARE_STATE_ON)
+            .setUrlBarHidingEnabled(true)
+            .build()
+        runCatching { tab.launchUrl(context, android.net.Uri.parse(uri)) }
+    }
+}
+
+private fun androidx.compose.ui.graphics.Color.toArgb() = android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())

@@ -1,0 +1,463 @@
+package io.github.engineerdilnawaz.landrop.ui
+
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+/** One photo or video in a chat, as the viewers show it. `video` is its length in seconds, null for a photo. */
+data class MediaItem(val key: String, val seed: Int, val ratio: Float, val video: Int?, val gif: Boolean, val from: String, val at: Long, val name: String, val uri: String? = null)
+
+/** The laptop viewer's colours: a deep blue-black, soft white text, grey-green secondary text. */
+private val Stage = Color(0xFF0B141A)
+private val StageInk = Color(0xFFE9EDEF)
+private val StageMuted = Color(0xFF8696A0)
+
+/** The status bar's icons turn light over the dark viewer, and go back after. */
+@Composable
+private fun LightStatusIcons() {
+    val activity = LocalContext.current as? Activity ?: return
+    DisposableEffect(activity) {
+        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        val was = bars.isAppearanceLightStatusBars
+        bars.isAppearanceLightStatusBars = false
+        onDispose { bars.isAppearanceLightStatusBars = was }
+    }
+}
+
+/**
+ * Photos and videos full screen, as on the laptop: who sent it and "3 of 12 · name" with Save on top, the picture in
+ * the middle, every photo and video of the chat as thumbnails along the bottom. Swipe or tap a thumbnail to move,
+ * pinch or double-tap to zoom, drag down to close. A video's full screen hides the rest on black.
+ */
+@Composable
+fun MediaViewer(items: List<MediaItem>, start: Int, onSoon: (String) -> Unit, onDismiss: () -> Unit) {
+    BackHandler(onBack = onDismiss)
+    LightStatusIcons()
+    val pager = rememberPagerState(initialPage = start.coerceIn(0, (items.size - 1).coerceAtLeast(0))) { items.size }
+    val scope = rememberCoroutineScope()
+    var zoomed by remember { mutableStateOf(false) }
+    var fullScreen by remember { mutableStateOf(false) }
+    BackHandler(enabled = fullScreen) { fullScreen = false }
+    val drag = remember { Animatable(0f) }
+    val fade = (1f - abs(drag.value) / 900f).coerceIn(0f, 1f)
+    val current = items.getOrNull(pager.currentPage)
+
+    Column(Modifier.fillMaxSize().background((if (fullScreen) Color.Black else Stage).copy(alpha = fade))) {
+        AnimatedVisibility(!fullScreen && drag.value == 0f) {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onDismiss) { Icon(Ico.Back, "Back", tint = StageInk) }
+                Column(Modifier.weight(1f).padding(start = 2.dp)) {
+                    Text(current?.from.orEmpty(), fontSize = 16.sp, color = StageInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        (if (items.size > 1) "${pager.currentPage + 1} of ${items.size} · " else "") + current?.name.orEmpty(),
+                        fontSize = 13.sp, color = StageMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { onSoon("Saving photos and videos") }) { Icon(Ico.Save, "Save", Modifier.size(22.dp), tint = StageInk) }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            HorizontalPager(
+                pager, Modifier.fillMaxSize(), userScrollEnabled = !zoomed, beyondViewportPageCount = 1, pageSpacing = 16.dp, key = { items[it].key },
+            ) { page ->
+                val item = items[page]
+                Box(
+                    Modifier.fillMaxSize()
+                        .pointerInput(zoomed, fullScreen) {
+                            if (zoomed || fullScreen) return@pointerInput
+                            detectVerticalDragGestures(
+                                onDragEnd = { scope.launch { if (abs(drag.value) > 260f) onDismiss() else drag.animateTo(0f, spring(0.8f)) } },
+                                onDragCancel = { scope.launch { drag.animateTo(0f) } },
+                            ) { _, dy -> scope.launch { drag.snapTo(drag.value + dy) } }
+                        }
+                        .graphicsLayer { translationY = drag.value; val s = 1f - abs(drag.value) / 3000f; scaleX = s; scaleY = s }
+                        .padding(if (fullScreen) 0.dp else 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (item.video != null) VideoPlayer(item, page == pager.currentPage, fullScreen) { fullScreen = !fullScreen }
+                    else ZoomablePhoto(item, page == pager.currentPage, onZoom = { zoomed = it })
+                }
+            }
+        }
+        // Every photo and video, small, the current one lit; a tap goes to it.
+        if (items.size > 1) AnimatedVisibility(!fullScreen && drag.value == 0f) {
+            val strip = rememberLazyListState()
+            LaunchedEffect(pager.currentPage) { strip.animateScrollToItem((pager.currentPage - 3).coerceAtLeast(0)) }
+            LazyRow(
+                Modifier.fillMaxWidth().navigationBarsPadding(), state = strip,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(items.size, key = { items[it].key }) { i ->
+                    val on by animateFloatAsState(if (i == pager.currentPage) 1f else 0.45f, label = "thumb")
+                    Box(Modifier.size(48.dp).graphicsLayer { alpha = on }.clip(RoundedCornerShape(6.dp)).clickable { scope.launch { pager.animateScrollToPage(i) } }) {
+                        Picture(items[i].seed, 1f, shape = RectangleShape, uri = items[i].uri)
+                        if (items[i].video != null) {
+                            Box(Modifier.align(Alignment.Center).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                                Icon(Ico.PlayBold, null, Modifier.size(11.dp), tint = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A photo that pinches and double-taps to zoom (up to 5×) and pans while zoomed; leaving it resets it. */
+@Composable
+private fun ZoomablePhoto(item: MediaItem, current: Boolean, onZoom: (Boolean) -> Unit) {
+    val scale = remember { Animatable(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(current) { if (!current) { scale.snapTo(1f); pan = Offset.Zero } }
+    LaunchedEffect(scale.value > 1.01f) { onZoom(scale.value > 1.01f) }
+    val transform = rememberTransformableState { zoom, move, _ ->
+        scope.launch { scale.snapTo((scale.value * zoom).coerceIn(1f, 5f)) }
+        pan = if (scale.value <= 1f) Offset.Zero else pan + move
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { at ->
+                    scope.launch {
+                        if (scale.value > 1.01f) { pan = Offset.Zero; scale.animateTo(1f, spring(0.85f)) }
+                        else { pan = (Offset(size.width / 2f, size.height / 2f) - at) * 1.5f; scale.animateTo(2.5f, spring(0.85f)) }
+                    }
+                })
+            }
+            .transformable(transform, canPan = { scale.value > 1.01f }),
+        contentAlignment = Alignment.Center,
+    ) {
+        Picture(
+            item.seed, item.ratio, Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value; translationX = pan.x; translationY = pan.y },
+            shape = RoundedCornerShape(4.dp), tallest = 0.3f, uri = item.uri,
+        ) {
+            if (item.gif) Badge("GIF", Modifier.align(Alignment.TopStart).padding(12.dp))
+        }
+    }
+}
+
+/** How long the controls stay up once the video plays. */
+private const val HIDE_AFTER_MS = 2500L
+private const val SKIP_SECONDS = 10
+
+/**
+ * The laptop's video player: a big play button, then along the bottom a seek bar in the accent (what has loaded behind
+ * it, a handle to drag), play, back and ahead ten seconds, the time, sound and full screen. A tap anywhere plays or
+ * pauses; the controls step aside while it plays. A stand-in for now: it plays the time, not a real video.
+ */
+@Composable
+private fun VideoPlayer(item: MediaItem, current: Boolean, fullScreen: Boolean, onFullScreen: () -> Unit) {
+    val length = (item.video ?: 0).coerceAtLeast(1)
+    var playing by remember { mutableStateOf(false) }
+    var muted by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf(true) }
+    var wakeAt by remember { mutableLongStateOf(0L) }
+    // Bumped to restart playback from wherever `at` now is, after a skip or a seek.
+    var run by remember { mutableLongStateOf(0L) }
+    val at = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    fun wake() { shown = true; wakeAt = System.nanoTime() }
+    fun toggle() { playing = !playing; wake() }
+    fun seek(f: Float) { scope.launch { at.snapTo(f.coerceIn(0f, 1f)); run++ } }
+    LaunchedEffect(current) { if (!current) playing = false }
+    LaunchedEffect(playing, run) {
+        if (!playing) return@LaunchedEffect
+        if (at.value >= 1f) at.snapTo(0f)
+        at.animateTo(1f, tween(((1f - at.value) * length * 1000).toInt(), easing = LinearEasing))
+        playing = false
+        shown = true
+    }
+    LaunchedEffect(playing, wakeAt) { if (playing) { delay(HIDE_AFTER_MS); shown = false } }
+    val controls = shown || !playing
+    // A pretend buffer: what has "loaded" runs a little ahead of where it plays.
+    val loaded = (at.value + 0.25f).coerceAtMost(1f)
+
+    Box(
+        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { toggle() } },
+        contentAlignment = Alignment.Center,
+    ) {
+        Picture(item.seed, item.ratio, shape = if (fullScreen) RectangleShape else RoundedCornerShape(4.dp), uri = item.uri)
+        val big by animateFloatAsState(if (controls) 1f else 0f, tween(200), label = "play")
+        if (big > 0.01f) {
+            Box(
+                Modifier.graphicsLayer { alpha = big }.size(64.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).clickable { toggle() },
+                contentAlignment = Alignment.Center,
+            ) { Icon(if (playing) Ico.PauseBold else Ico.PlayBold, if (playing) "Pause" else "Play", Modifier.size(32.dp), tint = Color.White) }
+        }
+        AnimatedVisibility(controls, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+            Column(
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
+                    .then(if (fullScreen) Modifier.navigationBarsPadding() else Modifier).padding(start = 12.dp, end = 12.dp, top = 40.dp, bottom = 8.dp),
+            ) {
+                SeekBar(at.value, loaded, onScrub = { f -> wake(); scope.launch { at.snapTo(f) } }, onSeek = ::seek)
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PlayerButton(if (playing) Ico.PauseBold else Ico.PlayBold, if (playing) "Pause" else "Play") { toggle() }
+                    PlayerButton(Ico.Back10, "Back 10 seconds") { seek(at.value - SKIP_SECONDS.toFloat() / length); wake() }
+                    PlayerButton(Ico.Ahead10, "Ahead 10 seconds") { seek(at.value + SKIP_SECONDS.toFloat() / length); wake() }
+                    Text(
+                        "${clock((at.value * length).toInt())} / ${clock(length)}",
+                        Modifier.padding(horizontal = 8.dp), fontSize = 13.sp, color = Color.White.copy(alpha = 0.9f),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    PlayerButton(if (muted) Ico.Muted else Ico.Sound, if (muted) "Sound on" else "Mute") { muted = !muted; wake() }
+                    PlayerButton(if (fullScreen) Ico.Shrink else Ico.FullScreen, if (fullScreen) "Leave full screen" else "Full screen") { onFullScreen(); wake() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, Modifier.size(22.dp), tint = Color.White)
+    }
+}
+
+/** The played part in the accent, what has loaded behind it in soft white, and a handle that grows while held. */
+@Composable
+private fun SeekBar(value: Float, loaded: Float, onScrub: (Float) -> Unit, onSeek: (Float) -> Unit) {
+    var width by remember { mutableFloatStateOf(1f) }
+    var held by remember { mutableStateOf(false) }
+    val thumb by animateFloatAsState(if (held) 18f else 14f, label = "thumb")
+    val track by animateFloatAsState(if (held) 6f else 4f, label = "track")
+    val accent = colors.accentFill
+    val density = LocalDensity.current
+    Box(
+        Modifier.fillMaxWidth().height(28.dp)
+            .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    held = true; onScrub((it.x / width).coerceIn(0f, 1f))
+                    val up = tryAwaitRelease(); held = false
+                    if (up) onSeek((it.x / width).coerceIn(0f, 1f))
+                })
+            }
+            .pointerInput(Unit) {
+                var last = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { held = true; last = (it.x / width).coerceIn(0f, 1f) },
+                    onDragEnd = { held = false; onSeek(last) }, onDragCancel = { held = false },
+                ) { change: PointerInputChange, _: Float -> last = (change.position.x / width).coerceIn(0f, 1f); onScrub(last) }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxWidth().height(track.dp).clip(Pill).background(Color.White.copy(alpha = 0.25f))) {
+            Box(Modifier.fillMaxWidth(loaded.coerceIn(0f, 1f)).height(track.dp).background(Color.White.copy(alpha = 0.4f)))
+            Box(Modifier.fillMaxWidth(value.coerceIn(0f, 1f)).height(track.dp).background(accent))
+        }
+        Box(
+            Modifier.graphicsLayer { translationX = value * width - with(density) { thumb.dp.toPx() } / 2 }.size(thumb.dp).clip(CircleShape).background(accent),
+        )
+    }
+}
+
+/**
+ * An album's every photo and video, as on the laptop: a grid three across or one under another (the button
+ * switches), Select to pick some (or press and hold one), and Download all. A tap opens one full screen.
+ */
+@Composable
+fun AlbumGrid(from: String, items: List<MediaItem>, files: List<String>, onSoon: (String) -> Unit, onFile: (String) -> Unit, onOpen: (Int) -> Unit, onDismiss: () -> Unit) {
+    var grid by rememberSaveable { mutableStateOf(true) }
+    var picked by remember { mutableStateOf<Set<String>?>(null) }
+    BackHandler { if (picked != null) picked = null else onDismiss() }
+    fun toggle(key: String) { picked = picked.orEmpty().let { if (key in it) it - key else it + key } }
+    Column(Modifier.fillMaxSize().background(colors.panel).clickable(enabled = false) {}) {
+        val videos = items.count { it.video != null }
+        val photos = items.size - videos
+        val parts = listOfNotNull(
+            photos.takeIf { it > 0 }?.let { if (it == 1) "1 photo" else "$it photos" },
+            videos.takeIf { it > 0 }?.let { if (it == 1) "1 video" else "$it videos" },
+            files.size.takeIf { it > 0 }?.let { if (it == 1) "1 file" else "$it files" },
+        )
+        val p = picked
+        if (p != null) {
+            Header(if (p.isEmpty()) "Select items" else "${p.size} selected", back = { picked = null }) {
+                Text(
+                    if (p.size == items.size) "None" else "All",
+                    Modifier.clip(Pill).clickable { picked = if (p.size == items.size) emptySet() else items.map { it.key }.toSet() }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.link,
+                )
+                IconButton(onClick = { onSoon("Saving photos and videos") }, enabled = p.isNotEmpty()) {
+                    Icon(Ico.Save, "Save selected", Modifier.size(22.dp), tint = if (p.isNotEmpty()) colors.foreground else colors.muted.copy(alpha = 0.4f))
+                }
+            }
+        } else {
+            Header("Album", subtitle = (listOf(from) + parts).joinToString(" · "), back = onDismiss) {
+                IconButton(onClick = { grid = !grid }) { Icon(if (grid) Ico.List else Ico.Grid, if (grid) "One below the other" else "Grid", Modifier.size(22.dp), tint = colors.muted) }
+                Text(
+                    "Select", Modifier.clip(Pill).clickable { picked = emptySet() }.padding(horizontal = 10.dp, vertical = 8.dp),
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground,
+                )
+                Text(
+                    "Download all",
+                    Modifier.padding(start = 4.dp).clip(Pill).background(colors.accentFill).clickable { onSoon("Saving albums") }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                )
+            }
+        }
+        if (grid) {
+            LazyVerticalGrid(
+                GridCells.Fixed(3), Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(items.size, key = { items[it].key }) { i ->
+                    AlbumTile(items[i], picked, Modifier.aspectRatio(1f), square = true, onLong = { if (picked == null) picked = setOf(items[i].key) else toggle(items[i].key) }) {
+                        if (picked != null) toggle(items[i].key) else onOpen(i)
+                    }
+                }
+                if (files.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { AlbumFiles(files, onFile) }
+                item { Spacer(Modifier.navigationBarsPadding()) }
+            }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                items(items.size, key = { items[it].key }) { i ->
+                    AlbumTile(items[i], picked, Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(4.dp), square = false, onLong = { if (picked == null) picked = setOf(items[i].key) else toggle(items[i].key) }) {
+                        if (picked != null) toggle(items[i].key) else onOpen(i)
+                    }
+                }
+                if (files.isNotEmpty()) item { Box(Modifier.widthIn(max = 560.dp)) { AlbumFiles(files, onFile) } }
+                item { Spacer(Modifier.navigationBarsPadding()) }
+            }
+        }
+    }
+}
+
+/** The files sent with an album's photos: each as its type and name, opening on a tap. */
+@Composable
+private fun AlbumFiles(files: List<String>, onFile: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
+        Text("FILES", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp, color = colors.muted)
+        for (name in files) {
+            val ext = name.substringAfterLast('.', "").uppercase().take(4).ifEmpty { "FILE" }
+            Row(
+                Modifier.fillMaxWidth().clickable { onFile(name) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(44.dp).clip(Squircle(12.dp)).background(extColour(ext)), contentAlignment = Alignment.Center) {
+                    Text(ext, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+                Spacer(Modifier.width(14.dp))
+                Text(name, Modifier.weight(1f), fontSize = 15.sp, color = colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** One album item: square in the grid, at its own shape in the list; a pick mark while picking, shrinking a touch when picked. */
+@Composable
+private fun AlbumTile(item: MediaItem, picked: Set<String>?, modifier: Modifier, square: Boolean, onLong: () -> Unit, onTap: () -> Unit) {
+    val on = picked?.contains(item.key) == true
+    val press by animateFloatAsState(if (on) 0.9f else 1f, spring(0.6f, 500f), label = "pick")
+    Box(modifier.graphicsLayer { scaleX = press; scaleY = press }.combinedClickable(onLongClick = onLong, onClick = onTap)) {
+        Picture(item.seed, if (square) 1f else item.ratio, shape = if (square) RectangleShape else RoundedCornerShape(8.dp), tallest = if (square) 1f else 0.5f, uri = item.uri)
+        if (item.video != null) Badge(clock(item.video), Modifier.align(Alignment.BottomStart).padding(6.dp))
+        if (item.gif) Badge("GIF", Modifier.align(Alignment.TopStart).padding(6.dp))
+        if (picked != null) PickMark(on, Modifier.align(Alignment.TopEnd).padding(6.dp))
+    }
+}
+
+/** Every photo and video among these messages, oldest first, so a viewer swipes through them all. */
+internal fun mediaOf(messages: List<io.github.engineerdilnawaz.landrop.core.Message>, attachments: Map<String, Attach>): List<MediaItem> = messages.flatMap { m ->
+    val from = whoSent(m.senderId, m.senderName)
+    when (val a = attachments[m.id]) {
+        is Attach.Photo -> listOf(MediaItem(m.id, a.seed, a.ratio, null, a.gif, from, m.createdAt, mediaName(m.createdAt, 0, if (a.gif) "gif" else "jpg"), a.uri))
+        is Attach.Video -> listOf(MediaItem(m.id, a.seed, a.ratio, a.seconds, false, from, m.createdAt, mediaName(m.createdAt, 0, "mp4"), a.uri))
+        is Attach.Album -> albumItems(m, a, from)
+        else -> emptyList()
+    }
+}
+
+/** An album's photos and videos as viewer items, pictures first as in its tiles; its files open on their own. */
+internal fun albumItems(m: io.github.engineerdilnawaz.landrop.core.Message, a: Attach.Album, from: String) =
+    a.tiles.filter { it.picture }.mapIndexed { i, t ->
+        val video = t.seconds != null
+        MediaItem("${m.id}/$i", t.seed, if (i % 2 == 0) 4f / 3f else 3f / 4f, t.seconds, false, from, m.createdAt, mediaName(m.createdAt, i, if (video) "mp4" else "jpg"), t.uri)
+    }
+
+/** A camera-style file name for a sample photo or video: IMG_20261206_142530.jpg. */
+private fun mediaName(at: Long, n: Int, ext: String): String =
+    (if (ext == "mp4") "VID_" else "IMG_") + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date(at + n * 1000L)) + ".$ext"

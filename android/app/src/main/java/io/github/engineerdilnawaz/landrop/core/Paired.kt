@@ -233,6 +233,9 @@ class Paired(
         tell(device.id, PeerEvent.HistoryRequest(requestId, wantFiles = false))
     }
 
+    /** Stops waiting for a history this phone asked for; anything that still comes for that request is ignored. */
+    fun stopWaiting(chatId: String) = scope.launch { setAsked(device(chatId).id, null) }
+
     /** What a history gives: the chat's text messages as the other side will store them. */
     private fun givable(device: PairedDevice): List<HistoryMessage> {
         val chatId = pairChatId(device.id)

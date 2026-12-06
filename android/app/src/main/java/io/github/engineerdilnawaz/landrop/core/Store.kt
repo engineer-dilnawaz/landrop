@@ -20,6 +20,8 @@ data class PairedDevice(
     val lastSeen: Long?,
     val unpaired: Boolean,
     val face: String?,
+    /** When it was paired: where a chat with nothing said yet sits in the list. */
+    val pairedAt: Long,
 )
 
 /** A message in a paired chat. This phone's own are stored as sent by "self". */
@@ -104,10 +106,10 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
 
     private fun Cursor.device() = PairedDevice(
         id = getString(0), name = getString(1), publicKey = getString(2), url = getString(3),
-        lastSeen = if (isNull(4)) null else getLong(4), unpaired = getInt(5) == 1, face = getString(6),
+        lastSeen = if (isNull(4)) null else getLong(4), unpaired = getInt(5) == 1, face = getString(6), pairedAt = getLong(7),
     )
 
-    private val deviceColumns = "id, name, public_key, url, last_seen, unpaired, face"
+    private val deviceColumns = "id, name, public_key, url, last_seen, unpaired, face, paired_at"
 
     fun paired(): List<PairedDevice> =
         readableDatabase.rawQuery("SELECT $deviceColumns FROM devices ORDER BY paired_at", null).use { c -> buildList { while (c.moveToNext()) add(c.device()) } }
@@ -157,6 +159,26 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
     fun messages(chatId: String): List<Message> =
         readableDatabase.rawQuery("SELECT $messageColumns FROM messages WHERE chat_id = ? ORDER BY created_at, rowid", arrayOf(chatId))
             .use { c -> buildList { while (c.moveToNext()) add(c.message()) } }
+
+    /** The newest `limit` messages of a chat, oldest first: a chat opens on a page of these, not on all of them. */
+    fun newestMessages(chatId: String, limit: Int): List<Message> =
+        readableDatabase.rawQuery(
+            "SELECT $messageColumns FROM messages WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?", arrayOf(chatId, "$limit"),
+        ).use { c -> buildList { while (c.moveToNext()) add(c.message()) }.asReversed() }
+
+    /** Ids and times of a chat's messages whose words contain `q` (any case), newest first, for search in a chat. */
+    fun chatMatches(chatId: String, q: String, limit: Int = 500): List<Pair<String, Long>> {
+        val like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return readableDatabase.rawQuery(
+            "SELECT id, created_at FROM messages WHERE chat_id = ? AND text LIKE ? ESCAPE '\\' ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            arrayOf(chatId, like, "$limit"),
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getLong(1)) } }
+    }
+
+    /** How many of a chat's messages are at `at` or newer: the page size that reaches back to a message from then. */
+    fun countSince(chatId: String, at: Long): Int =
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM messages WHERE chat_id = ? AND created_at >= ?", arrayOf(chatId, "$at"))
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
     fun message(id: String): Message? =
         readableDatabase.rawQuery("SELECT $messageColumns FROM messages WHERE id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.message() else null }

@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -70,6 +71,7 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
     val toaster = LocalToaster.current
     var search by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(ChatFilter.All) }
+    var starting by remember { mutableStateOf(false) }
     var actionsFor by remember { mutableStateOf<ChatRow?>(null) }
     var deleting by remember { mutableStateOf<ChatRow?>(null) }
 
@@ -86,7 +88,8 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
             }
         }
         .filter { when (filter) { ChatFilter.Unread -> it.unread > 0; ChatFilter.Groups -> false; else -> true } }
-        .sortedByDescending { it.last?.createdAt ?: 0 }
+        // Newest message first; a chat with nothing said yet counts from when it was paired.
+        .sortedByDescending { it.last?.createdAt ?: it.device.pairedAt }
     val pinned = shown.filter { pairChatId(it.device.id) in pins }.sortedBy { pins.indexOf(pairChatId(it.device.id)) }
     val rest = shown.filter { pairChatId(it.device.id) !in pins }
     val unreadChats = rows.orEmpty().count { it.unread > 0 }
@@ -101,48 +104,50 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
 
     Column(modifier.fillMaxSize().background(colors.panel)) {
         HomeHeader(node, go) {
-            IconButton(onClick = { go.tab(Tab.Devices) }) { Icon(Ico.NewChat, "New chat", tint = colors.foreground) }
+            IconButton(onClick = { starting = true }) { Icon(Ico.NewChat, "New chat or group", tint = colors.foreground) }
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BarSpace)) {
-            item {
-                SearchField(search, { search = it }, "Search chats and messages", Modifier.padding(horizontal = 16.dp))
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (f in ChatFilter.entries) FilterChip(f.label, filter == f, if (f == ChatFilter.Unread) unreadChats else null) { filter = f }
-                }
+        // Search and the filter chips slide away as the list scrolls down and come straight back on any scroll up.
+        HidingBarList(Modifier.weight(1f), bar = {
+            SearchField(search, { search = it }, "Search chats and messages", Modifier.padding(horizontal = 16.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (f in ChatFilter.entries) FilterChip(f.label, filter == f, if (f == ChatFilter.Unread) unreadChats else null) { filter = f }
             }
-            items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
-            if (rows != null && rows.isEmpty() && filter == ChatFilter.All && q.isEmpty()) {
-                item {
-                    EmptyState(
-                        Ico.Chats, "No chats yet",
-                        "Pair with a laptop or phone running LANDrop on this Wi-Fi. Your chat with it stays here, even when it's away.",
-                        "Find devices",
-                    ) { go.tab(Tab.Devices) }
-                }
-            } else if (rows != null && shown.isEmpty()) {
-                item {
-                    when {
-                        q.isNotEmpty() -> EmptyState(Ico.Search, "No chats found", "Nothing matches “$search”. Try a different name or word.")
-                        filter == ChatFilter.Unread -> EmptyState(Ico.Tick, "You’re all caught up", "There are no unread chats right now.")
-                        filter == ChatFilter.Groups -> EmptyState(Ico.People, "No groups yet", "Put a few devices together and chat with just them.", "New group") {
-                            toaster.show("Groups are coming soon")
-                        }
-                        else -> EmptyState(Ico.Chats, "No private chats yet", "Pick a device to message it directly. Only the two of you see it.", "Start a chat") {
-                            go.tab(Tab.Devices)
+        }) {
+            val list = androidx.compose.foundation.lazy.rememberLazyListState()
+            ToTopOnRetap(go, Tab.Chats) { list.animateScrollToItem(0) }
+            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = BarSpace)) {
+                items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
+                if (rows != null && rows.isEmpty() && filter == ChatFilter.All && q.isEmpty()) {
+                    item {
+                        EmptyState(
+                            EmptyKind.Private, "No chats yet",
+                            "Pair with a laptop or phone running LANDrop on this Wi-Fi. Your chat with it stays here, even when it's away.",
+                            "Find devices",
+                        ) { go.tab(Tab.Devices) }
+                    }
+                } else if (rows != null && shown.isEmpty()) {
+                    item {
+                        when {
+                            q.isNotEmpty() -> EmptyState(EmptyKind.Search, "No chats found", "Nothing matches “$search”. Try a different name or word.")
+                            filter == ChatFilter.Unread -> EmptyState(EmptyKind.Unread, "You’re all caught up", "There are no unread chats right now.")
+                            filter == ChatFilter.Groups -> EmptyState(EmptyKind.Groups, "No groups yet", "Put a few devices together and chat with just them.", "New group") { go.newGroup() }
+                            else -> EmptyState(EmptyKind.Private, "No private chats yet", "Pick a device to message it directly. Only the two of you see it.", "Start a chat") {
+                                go.tab(Tab.Devices)
+                            }
                         }
                     }
                 }
-            }
-            if (pinned.isNotEmpty()) item { Section("Pinned", top = 0.dp) }
-            items(pinned, key = { "p" + it.device.id }) { row ->
-                ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = true, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
-            }
-            if (pinned.isNotEmpty() && rest.isNotEmpty()) item { Section("All chats", top = 12.dp) }
-            items(rest, key = { it.device.id }) { row ->
-                ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = false, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
+                if (pinned.isNotEmpty()) item { Section("Pinned", top = 0.dp) }
+                itemsIndexed(pinned, key = { _, it -> "p" + it.device.id }) { i, row ->
+                    ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = true, i < pinned.lastIndex, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
+                }
+                if (pinned.isNotEmpty() && rest.isNotEmpty()) item { Section("All chats", top = 12.dp) }
+                itemsIndexed(rest, key = { _, it -> it.device.id }) { i, row ->
+                    ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = false, i < rest.lastIndex, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
+                }
             }
         }
     }
@@ -165,12 +170,19 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
             }
         }
     }
+    // New: a chat with one device (pick it in Devices) or a group of several.
+    if (starting) Sheet({ starting = false }) {
+        SheetItem("New chat", Ico.Chats, hint = "Message one device directly") { starting = false; go.tab(Tab.Devices) }
+        SheetItem("New group", Ico.People, hint = "Put a few devices together") { starting = false; go.newGroup() }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Boolean, divider: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
+    // Between rows, a hairline from under the name to the edge, like the clipboard's.
+    Column {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(Squircle(20.dp))
             .combinedClickable(onClick = onClick, onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() })
@@ -194,7 +206,11 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val last = row.last
-                if (!typing && last?.senderId == "self") {
+                // Ticks go with your last message only; "Unpaired" stands alone, after its own mark.
+                if (row.device.unpaired && !typing) {
+                    Icon(Ico.LinkOff, null, Modifier.size(15.dp), tint = colors.muted)
+                    Spacer(Modifier.width(4.dp))
+                } else if (!typing && last?.senderId == "self") {
                     val read = row.theyRead >= last.createdAt
                     Icon(
                         when { read || last.delivered -> Ico.Ticks; else -> Ico.Clock },
@@ -223,6 +239,8 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
                 }
             }
         }
+    }
+    if (divider) Box(Modifier.fillMaxWidth().padding(start = 82.dp, end = 20.dp).height(1.dp).background(colors.divider))
     }
 }
 

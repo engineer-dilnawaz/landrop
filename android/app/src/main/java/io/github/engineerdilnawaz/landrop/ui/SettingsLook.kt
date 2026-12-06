@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,11 +28,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.text.font.FontWeight
@@ -38,34 +42,109 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.engineerdilnawaz.landrop.core.Node
 
-// Appearance, and Chats (behaviour and look): the pages that change how LANDrop looks on this phone.
+// Appearance (theme, colour, text size, wallpaper) and Chats (typing, files, pairing): two settings pages.
 
+/**
+ * Everything about how LANDrop looks on this phone, on one page: a live chat preview on top that changes as you pick,
+ * then the theme, the accent colour, the text size and the chat wallpaper.
+ */
 @Composable
 fun AppearancePage(node: Node) {
-    val theme = LocalLook.current.theme
-    Text("Theme", Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
-    Text(
-        "Choose how LANDrop looks. System follows this device's light or dark setting.",
-        Modifier.padding(horizontal = 24.dp, vertical = 4.dp), fontSize = 13.sp, color = colors.muted,
-    )
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        for ((id, label) in listOf("system" to "System", "light" to "Light", "dark" to "Dark")) {
-            val on = theme == id
-            Column(
-                Modifier.weight(1f).clip(squircle(22.dp)).background(if (on) colors.chipOn else colors.bar)
-                    .clickable { node.save { store.setSetting("theme", id) } }.padding(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ThemePreview(id, Modifier.fillMaxWidth().aspectRatio(0.72f))
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (on) colors.chipOnInk else colors.foreground)
-                    Spacer(Modifier.width(6.dp))
-                    PickMark(on, Modifier.size(18.dp))
+    val look = LocalLook.current
+    // The preview: three bubbles on the chosen wallpaper, in the chosen theme, colour and size.
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(squircle(28.dp)).background(colors.wall)) {
+        WallpaperPattern(look.wallpaper, Modifier.matchParentSize())
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PreviewBubble("Did the photos come through? 📸", "9:41 AM", mine = false, read = false)
+            PreviewBubble("All of them, thanks!", "9:42 AM", mine = true, read = true)
+            PreviewBubble("See you at 5", "9:42 AM", mine = true, read = false)
+        }
+    }
+
+    CardSection("Theme", "System follows this device's light or dark setting.") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for ((id, label) in listOf("system" to "System", "light" to "Light", "dark" to "Dark")) {
+                val on = look.theme == id
+                Column(
+                    Modifier.weight(1f).clip(squircle(20.dp)).background(if (on) colors.chipOn else colors.panel)
+                        .clickable { node.save { store.setSetting("theme", id) } }.padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ThemePreview(id, Modifier.fillMaxWidth().aspectRatio(0.72f))
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (on) colors.chipOnInk else colors.foreground)
+                        Spacer(Modifier.width(6.dp))
+                        PickMark(on, Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.height(2.dp))
                 }
-                Spacer(Modifier.height(4.dp))
             }
         }
+    }
+
+    val accent = accents.firstOrNull { it.id == look.accent } ?: accents.first()
+    CardSection("Accent colour", "${accent.label} · buttons, your bubbles and highlights.") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            for (a in accents) {
+                val on = a.id == look.accent
+                // Picked: the swatch shrinks inside a ring of itself, with a gap of the card's colour between.
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(a.swatch).clickable { node.save { store.setSetting("accent", a.id) } }
+                        .let { if (on) it.padding(3.dp).clip(CircleShape).background(colors.bar).padding(3.dp).clip(CircleShape).background(a.swatch) else it },
+                )
+            }
+        }
+    }
+
+    CardSection("Text size", "For messages in every chat.") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("A", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.muted)
+            Segmented(listOf("small" to "Small", "medium" to "Medium", "large" to "Large"), look.textSize, Modifier.weight(1f).padding(horizontal = 12.dp)) { id ->
+                node.save { store.setSetting("text_size", id) }
+            }
+            Text("A", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.muted)
+        }
+    }
+
+    CardSection("Chat wallpaper", "Behind the messages in every chat.") {
+        val papers = listOf("plain" to "Plain", "doodles" to "Doodles", "dots" to "Dots", "grid" to "Grid", "lines" to "Lines", "waves" to "Waves")
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (row in papers.chunked(3)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for ((id, label) in row) {
+                        val on = id == look.wallpaper
+                        Column(Modifier.weight(1f).clip(squircle(18.dp)).clickable { node.save { store.setSetting("wallpaper", id) } }, horizontalAlignment = Alignment.CenterHorizontally) {
+                            // Picked: a tick in the corner, no outline (the app draws no borders).
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(squircle(18.dp)).background(colors.wall)) {
+                                WallpaperPattern(id, Modifier.matchParentSize())
+                                if (on) Box(
+                                    Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(CircleShape).background(colors.accentFill),
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Ico.Tick, "Picked", Modifier.size(13.dp), tint = Color.White) }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) colors.chipOnInk else colors.muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Text(
+        "Only changes how LANDrop looks on this phone.",
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 13.sp, color = colors.muted,
+    )
+}
+
+/** One part of a settings page: a rounded card with its name and a line about it on top, then its controls. */
+@Composable
+internal fun CardSection(title: String, hint: String?, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(squircle(24.dp)).background(colors.bar).padding(16.dp)) {
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+        if (hint != null) Text(hint, Modifier.padding(top = 2.dp), fontSize = 13.sp, color = colors.muted)
+        Spacer(Modifier.height(14.dp))
+        content()
     }
 }
 
@@ -99,98 +178,74 @@ private fun ThemePreview(id: String, modifier: Modifier) {
     }
 }
 
+/** How chats behave: typing, files and pairing. How they look lives in Appearance. */
 @Composable
 fun ChatsSettingsPage(node: Node) {
-    var part by remember { mutableStateOf("behaviour") }
-    Segmented(listOf("behaviour" to "Behaviour", "appearance" to "Appearance"), part, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { part = it }
-    if (part == "behaviour") ChatBehaviour(node) else ChatAppearance(node)
-}
-
-@Composable
-private fun ChatBehaviour(node: Node) {
     val live = switchSetting(node, "live_typing", false)
     val upload = switchSetting(node, "upload_small", true)
     val mode = query(node, "type") { node.store.pairMode() }
-    Card(Modifier.padding(top = 8.dp)) {
-        SwitchRow(
-            "Live typing",
-            if (live) "You see what others write as they type it, if they turned this on too, and they see yours."
-            else "Others only see that you're typing. Turn on to see each other's messages as they're written, with others who turned it on.",
-            live,
-        ) { on -> node.save { setSwitch("live_typing", on) } }
-        SwitchRow(
-            "Upload files under 500 MB",
-            if (upload) "They're copied to the other device and stay after you leave. Bigger files stream live from this phone."
-            else "Everything streams live from this phone: it opens at once, and leaves the chat when this phone goes offline.",
-            upload,
-        ) { on -> node.save { setSwitch("upload_small", on) } }
-    }
-    GroupLabel("Pairing confirms by")
-    Card {
-        RadioRow("Type the code", "The other device types the code this phone shows.", mode == "type") { node.save { store.setPairMode("type") } }
-        RadioRow("Compare codes", "Both screens show a code; you both check they match.", mode == "compare") { node.save { store.setPairMode("compare") } }
-    }
-}
 
-@Composable
-private fun ChatAppearance(node: Node) {
-    val look = LocalLook.current
-    // The preview: three bubbles on the chosen wallpaper, in the chosen colour and size.
-    Box(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(squircle(28.dp)).background(colors.wall),
-    ) {
-        WallpaperPattern(look.wallpaper, Modifier.matchParentSize())
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            PreviewBubble("Did the photos come through? 📸", "9:41 AM", mine = false, read = false)
-            PreviewBubble("All of them, thanks!", "9:42 AM", mine = true, read = true)
-            PreviewBubble("See you at 5", "9:42 AM", mine = true, read = false)
-        }
-    }
+    SwitchCard(
+        Ico.Chats, colors.accentFill, "Live typing", live,
+        if (live) "You see what others write as they type it, if they turned this on too, and they see yours."
+        else "Others only see that you're typing. Turn on to see each other's messages as they're written, with others who turned it on.",
+    ) { on -> node.save { setSwitch("live_typing", on) } }
 
-    GroupLabel("Colour")
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        for (a in accents) {
-            val on = a.id == look.accent
-            // Picked: the swatch shrinks inside a ring of itself, with a gap of panel colour between.
-            Box(
-                Modifier.size(36.dp).clip(CircleShape).background(a.swatch).clickable { node.save { store.setSetting("accent", a.id) } }
-                    .let { if (on) it.padding(3.dp).clip(CircleShape).background(colors.panel).padding(3.dp).clip(CircleShape).background(a.swatch) else it },
-            )
-        }
-    }
+    SwitchCard(
+        Ico.Folder, Color(0xFFB45309), "Upload files under 500 MB", upload,
+        if (upload) "They're copied to the other device and stay after you leave. Bigger files stream live from this phone."
+        else "Everything streams live from this phone: it opens at once, and leaves the chat when this phone goes offline.",
+    ) { on -> node.save { setSwitch("upload_small", on) } }
 
-    GroupLabel("Text size")
-    Segmented(listOf("small" to "Small", "medium" to "Medium", "large" to "Large"), look.textSize, Modifier.padding(horizontal = 16.dp)) { id ->
-        node.save { store.setSetting("text_size", id) }
-    }
-
-    GroupLabel("Wallpaper")
-    val papers = listOf("plain" to "Plain", "doodles" to "Doodles", "dots" to "Dots", "grid" to "Grid", "lines" to "Lines", "waves" to "Waves")
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (row in papers.chunked(3)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                for ((id, label) in row) {
-                    val on = id == look.wallpaper
-                    Column(Modifier.weight(1f).clickable { node.save { store.setSetting("wallpaper", id) } }, horizontalAlignment = Alignment.CenterHorizontally) {
-                        // Picked: a tick in the corner, no outline (the app draws no borders).
-                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(squircle(18.dp)).background(colors.wall)) {
-                            WallpaperPattern(id, Modifier.matchParentSize())
-                            if (on) Box(
-                                Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(CircleShape).background(colors.accentFill),
-                                contentAlignment = Alignment.Center,
-                            ) { Icon(Ico.Tick, "Picked", Modifier.size(13.dp), tint = Color.White) }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) colors.chipOnInk else colors.muted)
-                    }
-                }
+    CardSection("Pairing confirms by", "How a new device proves it's the one you meant.") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PairChoice(Ico.Edit, "Type the code", "The other device types the code this phone shows.", mode == "type", Modifier.weight(1f)) {
+                node.save { store.setPairMode("type") }
+            }
+            PairChoice(Ico.Ticks, "Compare codes", "Both screens show a code; you check they match.", mode == "compare", Modifier.weight(1f)) {
+                node.save { store.setPairMode("compare") }
             }
         }
     }
-    Text(
-        "Only changes how LANDrop looks on this device.",
-        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), fontSize = 13.sp, color = colors.muted,
-    )
+}
+
+/** A setting that's on or off, as its own card: tinted icon, name and switch on top, what it means below. */
+@Composable
+internal fun SwitchCard(icon: ImageVector, tint: Color, title: String, on: Boolean, hint: String, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(squircle(24.dp)).background(colors.bar)
+            .clickable(enabled = enabled) { onChange(!on) }.alpha(if (enabled) 1f else 0.5f).padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TileIcon(icon, tint)
+            Spacer(Modifier.width(14.dp))
+            Text(title, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+            Switch(
+                on, onChange, enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = colors.accent, checkedThumbColor = Color.White, checkedBorderColor = Color.Transparent,
+                    uncheckedTrackColor = colors.muted.copy(alpha = 0.35f), uncheckedThumbColor = Color.White, uncheckedBorderColor = Color.Transparent,
+                ),
+            )
+        }
+        Text(hint, Modifier.padding(top = 10.dp), fontSize = 13.sp, lineHeight = 19.sp, color = colors.muted)
+    }
+}
+
+/** One way to confirm pairing, as a tile: the picked one in the accent wash with its mark. */
+@Composable
+private fun PairChoice(icon: ImageVector, title: String, hint: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clip(squircle(20.dp)).background(if (on) colors.chipOn else colors.panel).clickable(onClick = onClick).padding(14.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(22.dp), tint = if (on) colors.chipOnInk else colors.muted)
+            Spacer(Modifier.weight(1f))
+            PickMark(on, Modifier.size(20.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (on) colors.chipOnInk else colors.foreground)
+        Spacer(Modifier.height(2.dp))
+        Text(hint, fontSize = 12.5.sp, lineHeight = 17.sp, color = colors.muted)
+    }
 }
 
 @Composable
@@ -203,12 +258,12 @@ private fun PreviewBubble(text: String, time: String, mine: Boolean, read: Boole
         ) {
             Text(text, style = chatText, color = if (mine) colors.bubbleOutInk else colors.foreground, modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.width(8.dp))
-            Text(time, fontSize = 11.sp, color = (if (mine) colors.bubbleOutInk else colors.muted).copy(alpha = 0.7f))
+            Text(time, fontSize = 11.sp, color = if (mine) colors.bubbleOutInk else colors.muted.copy(alpha = 0.7f))
             if (mine) {
                 Spacer(Modifier.width(3.dp))
                 Icon(
                     if (read) Ico.Ticks else Ico.Tick, null, Modifier.size(15.dp),
-                    tint = if (read) colors.tick else colors.bubbleOutInk.copy(alpha = 0.6f),
+                    tint = if (read) colors.tickOnBubble else colors.bubbleOutInk,
                 )
             }
         }

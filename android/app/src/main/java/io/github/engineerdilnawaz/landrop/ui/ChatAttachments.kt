@@ -1,0 +1,753 @@
+package io.github.engineerdilnawaz.landrop.ui
+
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.asImageBitmap
+import io.github.engineerdilnawaz.landrop.core.Message
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.sin
+
+/**
+ * What a message carries besides its words, drawn as the laptop draws it: photos and videos fill the bubble, voice
+ * sits in it like text, files and folders are cards. Only the debug samples carry these until sending files is built.
+ */
+sealed interface Attach {
+    /** `seed` picks the placeholder picture; `ratio` is width over height. */
+    data class Photo(val seed: Int, val ratio: Float = 4f / 3f, val gif: Boolean = false, val uri: String? = null) : Attach
+    data class Video(val seed: Int, val seconds: Int, val uri: String? = null, val ratio: Float = 16f / 10f) : Attach
+    data class Voice(val seconds: Int) : Attach
+    /** A song or recording sent as a file: it plays in the chat, with its name. `asset` is a real sound to play (debug samples). */
+    data class Audio(val name: String, val seconds: Int, val size: Long, val asset: String? = null) : Attach
+    data class File(val name: String, val size: Long, val state: FileState = FileState.Ready, val progress: Float = 0f, val uri: String? = null) : Attach
+    data class Folder(val name: String, val files: Int, val size: Long, val uri: String? = null) : Attach
+    /** Photos, videos and files sent together, as tiles; `sending` is the whole batch's progress while it goes. */
+    data class Album(val tiles: List<Tile>, val sending: Float? = null) : Attach
+}
+
+/** One of an album's tiles: a photo, a video (`seconds` long), or a file's card (`file` is its name). */
+data class Tile(val seed: Int, val seconds: Int? = null, val file: String? = null, val uri: String? = null) {
+    val picture get() = file == null
+}
+
+/** Ready to open; still on its way (with progress); stopped part way; or its sender went away while streaming it. */
+enum class FileState { Ready, Sending, Failed, Offline }
+
+/**
+ * A message in one line, for the pinned bar and quotes: what it carries, named (a file by its name), then its words.
+ */
+fun previewOf(m: Message, a: Attach?): String {
+    val what = when (a) {
+        is Attach.Photo -> if (a.gif) "🎞️ GIF" else "📷 Photo"
+        is Attach.Video -> "🎥 Video (${clock(a.seconds)})"
+        is Attach.Album -> "🖼️ Album · ${a.tiles.size} items"
+        is Attach.Voice -> "🎤 Voice message (${clock(a.seconds)})"
+        is Attach.Audio -> "🎵 ${a.name}"
+        is Attach.File -> "📄 ${a.name}"
+        is Attach.Folder -> "📁 ${a.name}"
+        null -> null
+    }
+    val text = m.text.orEmpty().trim()
+    return when {
+        what == null -> text.ifEmpty { "Message" }
+        // A photo with words reads as its words; a file keeps its name first.
+        text.isEmpty() -> what
+        a is Attach.Photo || a is Attach.Video || a is Attach.Album -> "${what.substringBefore(' ')} $text"
+        else -> "$what · $text"
+    }
+}
+
+/** Photos, videos and albums fill the bubble edge to edge; the rest sit inside its padding. */
+val Attach.media get() = this is Attach.Photo || this is Attach.Video || this is Attach.Album
+
+/** The attachment itself, inside its bubble. `ink` is the bubble's text colour, `name` who sent it. */
+@Composable
+fun AttachView(id: String, a: Attach, mine: Boolean, ink: Color, name: String, onOpen: () -> Unit, onSoon: (String) -> Unit) {
+    when (a) {
+        is Attach.Photo -> Picture(a.seed, a.ratio, Modifier.bubbleTap(onClick = onOpen), uri = a.uri, gif = a.gif) {
+            if (a.gif) Badge("GIF", Modifier.align(Alignment.TopStart).padding(8.dp))
+        }
+        is Attach.Video -> Picture(a.seed, a.ratio, Modifier.bubbleTap(onClick = onOpen), uri = a.uri) {
+            Box(Modifier.align(Alignment.Center).size(54.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                PlayMark(playing = false, Color.White, 22.dp)
+            }
+            Badge(clock(a.seconds), Modifier.align(Alignment.BottomStart).padding(8.dp))
+        }
+        is Attach.Album -> AlbumTiles(a, onOpen)
+        is Attach.Voice -> VoiceNote(id, a.seconds, mine, ink)
+        is Attach.Audio -> AudioCard(id, a, mine, ink, onOpen)
+        is Attach.File -> FileCard(a, mine, ink, name, onOpen, onSoon)
+        is Attach.Folder -> FolderCard(a, ink, onOpen, onSoon)
+    }
+}
+
+/**
+ * A placeholder picture: a soft sky-to-ground gradient picked by `seed`, with a hill line, standing in for a photo.
+ * A null `ratio` fills whatever size it's given.
+ */
+@Composable
+internal fun Picture(
+    seed: Int, ratio: Float?, modifier: Modifier = Modifier, shape: androidx.compose.ui.graphics.Shape = Squircle(16.dp), tallest: Float = 0.8f,
+    uri: String? = null,
+    gif: Boolean = false,
+    overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
+) {
+    val (top, bottom) = pictureColours[abs(seed) % pictureColours.size]
+    Box(modifier.then(if (ratio == null) Modifier else Modifier.fillMaxWidth().aspectRatio(ratio.coerceAtLeast(tallest))).clip(shape).background(Brush.verticalGradient(listOf(Color(top), Color(bottom))))) {
+        Canvas(Modifier.fillMaxSize()) {
+            val hill = Path().apply {
+                moveTo(0f, size.height * 0.72f)
+                var x = 0f
+                while (x <= size.width) {
+                    lineTo(x, size.height * (0.7f + 0.06f * sin((x / size.width) * 6f + seed).toFloat()))
+                    x += size.width / 24f
+                }
+                lineTo(size.width, size.height * (0.7f + 0.06f * sin(6f + seed).toFloat()))
+                lineTo(size.width, size.height); lineTo(0f, size.height); close()
+            }
+            drawPath(hill, Color.Black.copy(alpha = 0.18f))
+            drawCircle(Color.White.copy(alpha = 0.55f), radius = size.minDimension * 0.08f, center = Offset(size.width * 0.78f, size.height * 0.26f))
+        }
+        // A real photo or video picked on this phone: its picture over the placeholder, which shows while it loads.
+        if (uri != null) {
+            // A GIF plays, in a loop, right in the bubble; anything else shows its picture.
+            val moving = if (gif) rememberAnimated(uri) else null
+            if (moving != null) Animated(moving, Modifier.fillMaxSize())
+            else rememberThumbnail(uri)?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+        }
+        overlay()
+    }
+}
+
+private val pictureColours = listOf(
+    0xFF9BD3F5 to 0xFF2F80ED, 0xFFFFD29D to 0xFFE76F51, 0xFFB8F0C8 to 0xFF2A9D8F,
+    0xFFD9C2FF to 0xFF6D28D9, 0xFFFFC2D1 to 0xFFDB2777, 0xFFCDE7B0 to 0xFF4D7C0F,
+)
+
+/** A small dark label over a picture: GIF, a video's length, an album's count. */
+@Composable
+internal fun Badge(text: String, modifier: Modifier) = Text(
+    text, modifier.clip(Pill).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 8.dp, vertical = 3.dp),
+    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+)
+
+/**
+ * Up to four tiles, pictures first, as the laptop lays them out: two side by side, three with the first running down
+ * the left, four in a square. More shows "+N" over the last; while the batch sends, one ring over it shows how far.
+ */
+@Composable
+private fun AlbumTiles(a: Attach.Album, onOpen: () -> Unit) {
+    val tiles = a.tiles.sortedBy { !it.picture }
+    val shown = tiles.take(4)
+    val more = tiles.size - shown.size
+    val gap = 3.dp
+    @Composable
+    fun Cell(i: Int, modifier: Modifier) = Box(modifier) {
+        AlbumTile(shown[i], Modifier.matchParentSize(), quiet = a.sending != null)
+        if (i == shown.lastIndex && more > 0) Box(Modifier.matchParentSize().clip(TileShape).background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
+                Text("+$more", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            }
+    }
+    Box(Modifier.fillMaxWidth().bubbleTap(onClick = onOpen)) {
+        when (shown.size) {
+            1 -> Cell(0, Modifier.fillMaxWidth().aspectRatio(1f))
+            2 -> Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Cell(0, Modifier.weight(1f).aspectRatio(0.8f)); Cell(1, Modifier.weight(1f).aspectRatio(0.8f))
+            }
+            3 -> Row(Modifier.fillMaxWidth().aspectRatio(1f), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Cell(0, Modifier.weight(1f).fillMaxSize())
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Cell(1, Modifier.weight(1f).fillMaxWidth()); Cell(2, Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+            else -> Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                for (r in 0..1) Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Cell(r * 2, Modifier.weight(1f).aspectRatio(1f)); Cell(r * 2 + 1, Modifier.weight(1f).aspectRatio(1f))
+                }
+            }
+        }
+        a.sending?.let { f ->
+            Box(Modifier.matchParentSize().clip(TileShape).background(Color.Black.copy(alpha = 0.3f)))
+            SendingRing(f, Modifier.align(Alignment.Center), size = 60.dp)
+            Badge("Sending · ${(f * 100).toInt()}%", Modifier.align(Alignment.BottomStart).padding(8.dp))
+        }
+    }
+}
+
+private val TileShape = Squircle(14.dp)
+
+/** A photo, a video with its length, or a file as its coloured type and name. */
+@Composable
+private fun AlbumTile(t: Tile, modifier: Modifier, quiet: Boolean = false) {
+    if (t.file != null) {
+        val ext = t.file.substringAfterLast('.', "").uppercase().take(4).ifEmpty { "FILE" }
+        Column(
+            modifier.clip(TileShape).background(colors.field).padding(10.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(Modifier.size(36.dp).clip(Squircle(10.dp)).background(extColour(ext)), contentAlignment = Alignment.Center) {
+                Text(ext, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            }
+            Text(t.file, fontSize = 12.5.sp, lineHeight = 16.sp, color = colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        return
+    }
+    Box(modifier.clip(TileShape)) {
+        Picture(t.seed, null, Modifier.matchParentSize(), shape = TileShape, uri = t.uri)
+        t.seconds?.takeUnless { quiet }?.let {
+            Box(Modifier.align(Alignment.Center).size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                PlayMark(playing = false, Color.White, 16.dp)
+            }
+            Badge(clock(it), Modifier.align(Alignment.BottomStart).padding(6.dp))
+        }
+    }
+}
+
+/**
+ * Sending: a frosted circle with a ring that fills smoothly and a ✕ in the middle, like WhatsApp's. On pictures it
+ * floats over them; on a file's tile it sits in place of the type.
+ */
+@Composable
+fun SendingRing(fraction: Float, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 52.dp, wash: Boolean = true) {
+    val f by androidx.compose.animation.core.animateFloatAsState(fraction.coerceIn(0f, 1f), tween(450), label = "sending")
+    // Before any bytes go, a short arc turns, so it reads as waiting rather than stuck at nought.
+    val spin by androidx.compose.animation.core.rememberInfiniteTransition(label = "spin").animateFloat(
+        0f, 360f, androidx.compose.animation.core.infiniteRepeatable(tween(1100, easing = androidx.compose.animation.core.LinearEasing)), label = "spin",
+    )
+    Box(
+        modifier.size(size).clip(CircleShape).then(if (wash) Modifier.background(Color.Black.copy(alpha = 0.45f)) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(size - 10.dp)) {
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            drawArc(Color.White.copy(alpha = 0.22f), 0f, 360f, false, style = stroke)
+            if (f <= 0f) drawArc(Color.White, spin - 90f, 70f, false, style = stroke)
+            else drawArc(Color.White, -90f, 360f * f, false, style = stroke)
+        }
+        Icon(Ico.Close, "Cancel", Modifier.size(size * 0.34f), tint = Color.White)
+    }
+}
+
+/** A voice message: play, a waveform that fills as it plays, and its length. Plays in place (a stand-in for now). */
+@Composable
+private fun VoiceNote(id: String, seconds: Int, mine: Boolean, ink: Color) {
+    val player = LocalPlayer.current
+    val playing = player.isPlaying(id)
+    val progress = player.at(id)
+    val button = if (mine) ink else colors.accentFill
+    val bars = remember(seconds) { List(32) { i -> 0.25f + 0.75f * abs(sin(i * 0.9f + seconds) * sin(i * 0.37f)).toFloat() } }
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).background(button).bubbleTap { player.toggle(id, "Voice message", seconds) },
+            contentAlignment = Alignment.Center,
+        ) { PlayMark(playing, if (mine) colors.bubbleOut else Color.White, 16.dp) }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Canvas(Modifier.fillMaxWidth().height(28.dp)) {
+                val gap = size.width / bars.size
+                bars.forEachIndexed { i, h ->
+                    val on = (i + 0.5f) / bars.size <= progress
+                    val bar = size.height * h
+                    drawRoundRect(
+                        if (on) button else ink.copy(alpha = 0.3f),
+                        topLeft = Offset(i * gap + gap * 0.2f, (size.height - bar) / 2),
+                        size = Size(gap * 0.6f, bar), cornerRadius = CornerRadius(gap),
+                    )
+                }
+            }
+            Text(
+                if (progress > 0f) clock((progress * seconds).toInt()) else clock(seconds),
+                fontSize = 11.5.sp, color = ink.soft,
+            )
+        }
+    }
+}
+
+/**
+ * An audio file: play (it plays right here), its name, a waveform that fills as it plays and sways while it does, its
+ * time and size, and the speed. Anywhere else on the card opens the full-screen player.
+ */
+@Composable
+private fun AudioCard(id: String, a: Attach.Audio, mine: Boolean, ink: Color, onOpen: () -> Unit) {
+    val player = LocalPlayer.current
+    val playing = player.isPlaying(id)
+    val progress = player.at(id)
+    val button = if (mine) ink else colors.accentFill
+    val card = if (colors.dark || mine) Color.Black.copy(alpha = 0.08f) else colors.field
+    Row(
+        Modifier.fillMaxWidth().clip(Squircle(14.dp)).background(card).bubbleTap(onClick = onOpen).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(44.dp).clip(CircleShape).background(button).bubbleTap { player.toggle(id, a.name, a.seconds, a.asset) }, contentAlignment = Alignment.Center) {
+            PlayMark(playing, if (mine) colors.bubbleOut else Color.White, 16.dp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(a.name, fontSize = 14.5.sp, lineHeight = 19.sp, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Wave(a.name, progress, playing, button, ink.copy(alpha = 0.25f), Modifier.fillMaxWidth().height(24.dp).padding(vertical = 2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val at = if (progress > 0f) "${clock((progress * a.seconds).toInt())} / " else ""
+                Text("$at${clock(a.seconds)} · ${bytes(a.size)}", Modifier.weight(1f), fontSize = 12.sp, color = ink.soft, maxLines = 1)
+                SpeedChip(player.speed(id), ink) { player.nextSpeed(id) }
+            }
+        }
+    }
+}
+
+/** 1x, 1.5x or 2x; a tap moves to the next. */
+@Composable
+internal fun SpeedChip(speed: Float, ink: Color, big: Boolean = false, onClick: () -> Unit) {
+    Text(
+        speedLabel(speed),
+        Modifier.clip(Pill).background(ink.copy(alpha = 0.1f)).bubbleTap(onClick = onClick)
+            .padding(horizontal = if (big) 14.dp else 8.dp, vertical = if (big) 8.dp else 2.dp),
+        fontSize = if (big) 15.sp else 11.5.sp, fontWeight = FontWeight.SemiBold, color = ink,
+    )
+}
+
+internal fun speedLabel(speed: Float) = if (speed == 1.5f) "1.5x" else "${speed.toInt()}x"
+
+/**
+ * A waveform drawn from `seed`: bars up to `progress` in `on`, the rest in `off`. While playing they sway gently, a wave
+ * rolling through them, so it's plain it's live.
+ */
+@Composable
+internal fun Wave(seed: String, progress: Float, playing: Boolean, on: Color, off: Color, modifier: Modifier, count: Int = 40) {
+    val bars = remember(seed, count) { List(count) { i -> 0.3f + 0.7f * abs(sin(i * 0.9f + seed.length) * sin(i * 0.37f + seed.hashCode() % 7)).toFloat() } }
+    val sway = remember { Animatable(0f) }
+    LaunchedEffect(playing) {
+        if (playing) while (true) sway.animateTo(sway.value + 6.2832f, tween(1400, easing = LinearEasing))
+        else sway.animateTo(0f, tween(300))
+    }
+    val phase = sway.value
+    val live = if (playing) 1f else 0f
+    Canvas(modifier) {
+        val gap = size.width / count
+        bars.forEachIndexed { i, h ->
+            val wave = 1f + 0.35f * live * sin(phase - i * 0.45f)
+            val bar = (size.height * h * wave).coerceIn(size.height * 0.15f, size.height)
+            drawRoundRect(
+                if ((i + 0.5f) / count <= progress) on else off,
+                topLeft = Offset(i * gap + gap * 0.2f, (size.height - bar) / 2),
+                size = Size(gap * 0.6f, bar), cornerRadius = CornerRadius(gap),
+            )
+        }
+    }
+}
+
+/**
+ * The chat's one player: starting an audio or voice message pauses whichever was playing. Each keeps how far it got.
+ * One with a sound behind it really plays (with speed and seeking); the rest run on a stand-in clock until files arrive.
+ */
+@Stable
+class Player(private val context: android.content.Context? = null) {
+    var current by mutableStateOf<String?>(null)
+        private set
+    var title by mutableStateOf("")
+        private set
+    var playing by mutableStateOf(false)
+        private set
+    private var seconds = 1
+    private val progress = mutableStateMapOf<String, Float>()
+    private val speeds = mutableStateMapOf<String, Float>()
+    private val sounds = mutableMapOf<String, String>()
+    private var media: android.media.MediaPlayer? = null
+    private var mediaFor: String? = null
+
+    fun at(id: String) = progress[id] ?: 0f
+    fun isPlaying(id: String) = playing && current == id
+
+    fun toggle(id: String, title: String, seconds: Int, sound: String? = null) {
+        sound?.let { sounds[id] = it }
+        if (current == id) { playing = !playing; return }
+        current = id; this.title = title; this.seconds = seconds.coerceAtLeast(1); playing = true
+    }
+
+    /** Each audio has its own speed, kept while the chat is open. */
+    fun speed(id: String) = speeds[id] ?: 1f
+    fun nextSpeed(id: String) { speeds[id] = when (speed(id)) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f } }
+
+    /** Jumps to a point (0 to 1) of that one, playing or not. */
+    fun seek(id: String, to: Float) { progress[id] = to.coerceIn(0f, 0.999f) }
+
+    private fun finish(id: String) { progress.remove(id); playing = false; current = null }
+
+    /** Stops the one playing; it keeps how far it got. */
+    fun stop() { playing = false; current = null }
+
+    /** Moves the playing one along in real time; at its end it stops and goes back to the start. */
+    suspend fun run() {
+        val id = current
+        if (id == null || !playing || mediaFor != id) media?.takeIf { it.isPlaying }?.pause()
+        if (id == null || !playing) return
+        if (at(id) >= 1f) progress[id] = 0f
+        val sound = sounds[id]
+        if (sound != null && context != null) return play(id, sound, context)
+        var last = withFrameMillis { it }
+        while (playing && current == id) {
+            val now = withFrameMillis { it }
+            val next = at(id) + (now - last) * speed(id) / (seconds * 1000f)
+            last = now
+            if (next >= 1f) return finish(id)
+            progress[id] = next
+        }
+    }
+
+    private suspend fun play(id: String, sound: String, context: android.content.Context) {
+        val mp = media.takeIf { mediaFor == id } ?: run {
+            release()
+            android.media.MediaPlayer().apply {
+                setDataSource(context, android.net.Uri.parse(sound))
+                prepare()
+            }.also { media = it; mediaFor = id }
+        }
+        val length = mp.duration.coerceAtLeast(1)
+        var ended = false
+        mp.setOnCompletionListener { ended = true }
+        mp.seekTo((at(id) * length).toInt())
+        var applied = speed(id)
+        mp.playbackParams = mp.playbackParams.setSpeed(applied)
+        mp.start()
+        var shown = at(id)
+        while (playing && current == id) {
+            withFrameMillis { }
+            if (ended) return finish(id)
+            // Moved by a tap or drag on the waveform, or ±10 s: the sound follows.
+            if (abs(at(id) - shown) > 0.005f) mp.seekTo((at(id) * length).toInt())
+            if (speed(id) != applied) { applied = speed(id); mp.playbackParams = mp.playbackParams.setSpeed(applied) }
+            shown = mp.currentPosition / length.toFloat()
+            progress[id] = shown
+        }
+    }
+
+    fun release() { media?.release(); media = null; mediaFor = null }
+}
+
+val LocalPlayer = staticCompositionLocalOf { Player() }
+
+/** Play as a triangle, or pause as two bars. */
+@Composable
+internal fun PlayMark(playing: Boolean, tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        if (playing) {
+            val w = this.size.width * 0.28f
+            drawRoundRect(tint, Offset(this.size.width * 0.14f, 0f), Size(w, this.size.height), CornerRadius(w / 3))
+            drawRoundRect(tint, Offset(this.size.width * 0.58f, 0f), Size(w, this.size.height), CornerRadius(w / 3))
+        } else {
+            drawPath(Path().apply {
+                moveTo(this@Canvas.size.width * 0.18f, 0f)
+                lineTo(this@Canvas.size.width, this@Canvas.size.height / 2)
+                lineTo(this@Canvas.size.width * 0.18f, this@Canvas.size.height)
+                close()
+            }, tint)
+        }
+    }
+}
+
+/** A file: its type in a coloured tile, its name and size, and what state it's in. */
+@Composable
+private fun FileCard(f: Attach.File, mine: Boolean, ink: Color, name: String, onOpen: () -> Unit, onSoon: (String) -> Unit) {
+    val ext = f.name.substringAfterLast('.', "").uppercase().take(4).ifEmpty { "FILE" }
+    // On your own solid bubble a type colour can match the accent and vanish, so the tile and bar go white there.
+    val tint = if (mine) Color.White.copy(alpha = 0.22f) else extColour(ext)
+    val bar = if (mine) ink else tint
+    val card = if (colors.dark || mine) Color.Black.copy(alpha = 0.08f) else colors.field
+    Column(Modifier.fillMaxWidth().clip(Squircle(14.dp)).background(card)) {
+        Row(
+            Modifier.fillMaxWidth().bubbleTap(enabled = f.state == FileState.Ready, onClick = onOpen).padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).clip(Squircle(12.dp)).background(tint), contentAlignment = Alignment.Center) {
+                    if (f.state == FileState.Sending) SendingRing(f.progress, size = 40.dp, wash = false)
+                    else Text(ext, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(f.name, fontSize = 14.5.sp, lineHeight = 19.sp, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    when (f.state) {
+                        FileState.Ready -> "${bytes(f.size)} · $ext"
+                        FileState.Sending -> if (f.progress <= 0f) "${bytes(f.size)} · waiting to send"
+                            else "${bytes((f.size * f.progress).toLong())} of ${bytes(f.size)} · ${(f.progress * 100).toInt()}%"
+                        FileState.Failed -> "${bytes(f.size)} · didn't finish sending"
+                        FileState.Offline -> "${bytes(f.size)} · offline"
+                    },
+                    // On your own solid bubble only white reads at 4.5:1; the red "!" beside it says it failed.
+                    fontSize = 12.5.sp,
+                    color = when {
+                        f.state != FileState.Failed -> ink.soft
+                        !mine -> colors.danger
+                        else -> ink
+                    },
+                )
+            }
+        }
+        if (f.state == FileState.Sending && f.progress > 0f) {
+            val shown by androidx.compose.animation.core.animateFloatAsState(f.progress, tween(450), label = "file sending")
+            Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 8.dp).height(3.dp).clip(Pill).background(bar.copy(alpha = 0.25f))) {
+                Box(Modifier.fillMaxWidth(shown).fillMaxHeight().clip(Pill).background(bar))
+            }
+        }
+        when (f.state) {
+            FileState.Offline -> Text(
+                if (mine) "You went offline, so this stopped streaming. Share it again to make it available."
+                else "$name went offline. It opens again when they share it again.",
+                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp), fontSize = 12.5.sp, lineHeight = 17.sp, color = ink.soft,
+            )
+            else -> {}
+        }
+    }
+}
+
+/** A folder: its icon, name, how many files and how big, and Open folder under it. */
+@Composable
+private fun FolderCard(f: Attach.Folder, ink: Color, onOpen: () -> Unit, onSoon: (String) -> Unit) {
+    val card = Color.Black.copy(alpha = 0.08f)
+    Column(Modifier.fillMaxWidth().clip(Squircle(14.dp)).background(card)) {
+        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).clip(Squircle(12.dp)).background(if (ink == Color.White) Color.White.copy(alpha = 0.22f) else Color(0xFFF59E0B)), contentAlignment = Alignment.Center) {
+                Icon(Ico.Folder, null, Modifier.size(22.dp), tint = Color.White)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(f.name, fontSize = 14.5.sp, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${"%,d".format(f.files)} files · ${bytes(f.size)}", fontSize = 12.5.sp, color = ink.soft)
+            }
+        }
+        // A folder picked on this phone opens in LANDrop's folder view; the samples have nothing behind them.
+        CardAction("Open folder", ink) { if (f.uri != null) onOpen() else onSoon("Opening folders") }
+    }
+}
+
+@Composable
+private fun CardAction(text: String, ink: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp).clip(Squircle(10.dp)).background(ink.copy(alpha = 0.08f))
+            .bubbleTap(onClick = onClick).padding(vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ink) }
+}
+
+internal fun extColour(ext: String) = when (ext) {
+    "PDF" -> Color(0xFFE5484D)
+    "MP3", "WAV", "M4A", "AAC", "FLAC", "OGG" -> Color(0xFFE76F51)
+    "ZIP", "RAR", "7Z" -> Color(0xFF8E4EC6)
+    "DMG", "EXE", "APK" -> Color(0xFF3E63DD)
+    "MOV", "MP4" -> Color(0xFFD6409F)
+    "DOC", "DOCX", "TXT" -> Color(0xFF0090FF)
+    "XLS", "XLSX", "CSV" -> Color(0xFF29A383)
+    else -> Color(0xFF64748B)
+}
+
+fun bytes(n: Long): String = when {
+    n >= 1L shl 30 -> "%.1f GB".format(n / (1L shl 30).toDouble())
+    n >= 1L shl 20 -> "%.1f MB".format(n / (1L shl 20).toDouble())
+    n >= 1L shl 10 -> "%d KB".format(n / (1L shl 10))
+    else -> "$n B"
+}
+
+internal fun clock(seconds: Int) = "%d:%02d".format(seconds / 60, seconds % 60)
+
+/** Code, a curl command, Markdown or JSON in a message, as the laptop spots them. */
+/** What a snippet is: it decides how the viewer shows it. */
+enum class SnippetKind { Code, Curl, Json, Markdown }
+
+/** A snippet: its short name for the bubble (`label`), the viewer's title, the text, and its language if known. */
+data class Snippet(val kind: SnippetKind, val label: String, val title: String, val code: String, val language: String? = null)
+
+/** A fenced block, a curl command, text that parses as a JSON object or array, or Markdown, as on the laptop. */
+fun snippetOf(text: String): Snippet? {
+    val t = text.replace("\r\n", "\n").trim()
+    if (t.startsWith("```") && t.endsWith("```") && t.length > 6) {
+        val body = t.removePrefix("```").removeSuffix("```")
+        val lang = body.substringBefore('\n').trim().lowercase()
+        val code = body.substringAfter('\n').trimEnd()
+        if (lang == "md" || lang == "markdown") return Snippet(SnippetKind.Markdown, "Markdown", "Markdown", code, "markdown")
+        if (lang == "json") jsonSnippet(code)?.let { return it }
+        val name = languageName(lang)
+        return Snippet(SnippetKind.Code, name ?: "Code", if (name != null) "$name code" else "Code", code, lang.ifEmpty { null })
+    }
+    if (t.startsWith("curl ", ignoreCase = true)) return Snippet(SnippetKind.Curl, "cURL", "cURL command", t, "bash")
+    jsonSnippet(t)?.let { return it }
+    val lines = t.lines()
+    val signs = markdownSigns.count { it.containsMatchIn(t) }
+    if (lines.size >= 2 && (signs >= 2 || (signs >= 1 && lines.size >= 3 && Regex("(?m)^#{1,6}\\s+\\S").containsMatchIn(t)))) {
+        return Snippet(SnippetKind.Markdown, "Markdown", "Markdown", t, "markdown")
+    }
+    return null
+}
+
+private fun jsonSnippet(t: String): Snippet? {
+    if (!((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]")))) return null
+    val pretty = runCatching { if (t.startsWith("{")) JSONObject(t).toString(2) else JSONArray(t).toString(2) }.getOrNull() ?: return null
+    return Snippet(SnippetKind.Json, "JSON", "JSON", pretty.replace("\\/", "/"), "json")
+}
+
+private val markdownSigns = listOf(
+    Regex("(?m)^#{1,6}\\s+\\S"), Regex("(?m)^\\s*[-*+]\\s+\\S"), Regex("(?m)^\\s*\\d+\\.\\s+\\S"), Regex("\\*\\*[^*\\n]+\\*\\*"),
+    Regex("\\[[^\\]\\n]+]\\([^)\\s]+\\)"), Regex("(?m)^>\\s"), Regex("(?m)^```"), Regex("`[^`\\n]+`"),
+)
+
+private fun languageName(id: String): String? = when (id) {
+    "kotlin", "kt" -> "Kotlin"; "java" -> "Java"; "swift" -> "Swift"; "js", "javascript", "jsx" -> "JavaScript"
+    "ts", "typescript", "tsx" -> "TypeScript"; "py", "python" -> "Python"; "go" -> "Go"; "rust", "rs" -> "Rust"
+    "c" -> "C"; "cpp", "c++" -> "C++"; "cs", "csharp" -> "C#"; "rb", "ruby" -> "Ruby"; "php" -> "PHP"
+    "sh", "bash", "shell", "zsh" -> "Shell"; "sql" -> "SQL"; "html" -> "HTML"; "css" -> "CSS"; "yaml", "yml" -> "YAML"
+    "xml" -> "XML"; "dart" -> "Dart"; "" -> null; else -> id.replaceFirstChar { it.uppercase() }
+}
+
+/** A snippet in its bubble: its kind, the first lines in monospace (scrolling sideways), and View for the rest. */
+@Composable
+fun SnippetView(s: Snippet, ink: Color, onView: () -> Unit) {
+    val lines = s.code.lines()
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp).clip(Squircle(12.dp)).background(Color.Black.copy(alpha = if (colors.dark) 0.25f else 0.06f))) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("</> ${s.label}", Modifier.weight(1f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ink.soft)
+            Text(
+                "View", Modifier.clip(Pill).bubbleTap(onClick = onView).padding(horizontal = 10.dp, vertical = 6.dp),
+                fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = if (ink == Color.White) ink else colors.link,
+            )
+        }
+        Text(
+            lines.take(8).joinToString("\n") + if (lines.size > 8) "\n…" else "",
+            Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+            fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 18.sp, color = ink, softWrap = false,
+        )
+    }
+}
+
+/** A picked GIF, decoded off the main thread to play; null while it loads or if it isn't one that moves. */
+@Composable
+internal fun rememberAnimated(uri: String): android.graphics.drawable.AnimatedImageDrawable? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return androidx.compose.runtime.produceState<android.graphics.drawable.AnimatedImageDrawable?>(null, uri) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val source = android.graphics.ImageDecoder.createSource(context.contentResolver, android.net.Uri.parse(uri))
+                android.graphics.ImageDecoder.decodeDrawable(source) { d, info, _ ->
+                    // Big GIFs are decoded smaller: a bubble never needs more than this.
+                    val w = info.size.width; val h = info.size.height
+                    if (maxOf(w, h) > 720) { val k = 720f / maxOf(w, h); d.setTargetSize((w * k).toInt(), (h * k).toInt()) }
+                } as? android.graphics.drawable.AnimatedImageDrawable
+            }.getOrNull()
+        }
+    }.value
+}
+
+/** Draws a moving image, cropped to fill, redrawing on each of its frames while it's on screen. */
+@Composable
+internal fun Animated(d: android.graphics.drawable.AnimatedImageDrawable, modifier: Modifier) {
+    var frame by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    // The drawable only holds its callback weakly, so it's kept here for as long as it's shown.
+    val callback = remember(d) {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        object : android.graphics.drawable.Drawable.Callback {
+            override fun invalidateDrawable(who: android.graphics.drawable.Drawable) { frame++ }
+            override fun scheduleDrawable(who: android.graphics.drawable.Drawable, what: Runnable, `when`: Long) { main.postAtTime(what, `when`) }
+            override fun unscheduleDrawable(who: android.graphics.drawable.Drawable, what: Runnable) { main.removeCallbacks(what) }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(d) {
+        d.callback = callback
+        d.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
+        d.start()
+        onDispose { d.stop(); d.callback = null }
+    }
+    Canvas(modifier) {
+        frame
+        val iw = d.intrinsicWidth.coerceAtLeast(1); val ih = d.intrinsicHeight.coerceAtLeast(1)
+        val k = maxOf(size.width / iw, size.height / ih)
+        d.setBounds(0, 0, iw, ih)
+        drawIntoCanvas { c ->
+            c.nativeCanvas.save()
+            c.nativeCanvas.translate((size.width - iw * k) / 2f, (size.height - ih * k) / 2f)
+            c.nativeCanvas.scale(k, k)
+            d.draw(c.nativeCanvas)
+            c.nativeCanvas.restore()
+        }
+    }
+}
+
+/** A picked photo or video's picture, read off the main thread at a screen-friendly size; null while it loads. */
+@Composable
+internal fun rememberThumbnail(uri: String, px: Int = 1080): androidx.compose.ui.graphics.ImageBitmap? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, uri, px) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.loadThumbnail(android.net.Uri.parse(uri), android.util.Size(px, px), null)
+            }.recoverCatching {
+                // Not every app's files offer a thumbnail (a browser's copied picture doesn't): decode it, smaller.
+                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver, android.net.Uri.parse(uri))) { d, info, _ ->
+                    val big = maxOf(info.size.width, info.size.height)
+                    if (big > px) { val k = px.toFloat() / big; d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1)) }
+                }
+            }.getOrNull()?.asImageBitmap()
+        }
+    }.value
+}
+
+/** Secondary words in a bubble: faded in theirs; full white in your own solid one, where any fading drops under 4.5:1. */
+private val Color.soft get() = if (this == Color.White) this else copy(alpha = 0.6f)

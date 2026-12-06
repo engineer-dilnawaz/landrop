@@ -60,6 +60,8 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
+    // Links open in a browser tab inside LANDrop (Custom Tabs), not by leaving for the browser app.
+    implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.navigation:navigation-compose:2.10.2")
@@ -67,6 +69,12 @@ dependencies {
     // The small server other LANDrops talk to, and the client this one talks to them with.
     implementation("io.ktor:ktor-server-cio:3.6.2")
     implementation("io.ktor:ktor-client-cio:3.6.2")
+    // Draws this phone's QR code on the Devices tab.
+    implementation("com.google.zxing:core:3.5.3")
+    // The camera for scanning another device's QR code.
+    implementation("androidx.camera:camera-camera2:1.6.1")
+    implementation("androidx.camera:camera-lifecycle:1.6.1")
+    implementation("androidx.camera:camera-view:1.6.1")
 
     testImplementation("junit:junit:4.13.2")
 }

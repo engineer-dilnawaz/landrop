@@ -1,6 +1,19 @@
 package io.github.engineerdilnawaz.landrop.ui
 
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -100,9 +113,25 @@ fun SettingsField(
     singleLine: Boolean = true,
     minHeight: Dp = 48.dp,
     keyboard: KeyboardOptions = KeyboardOptions.Default,
+    onDone: (() -> Unit)? = null,
+    fill: androidx.compose.ui.graphics.Color = colors.field,
 ) {
+    // A focused field keeps all of itself, plus a little room, above the keyboard as it slides in, not just the
+    // cursor's line, which is all the scroll would show on its own.
+    val seen = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val room = with(density) { 16.dp.toPx() }
+    LaunchedEffect(focused) {
+        if (focused) snapshotFlow { ime.getBottom(density) }.collect {
+            seen.bringIntoView(Rect(0f, 0f, size.width.toFloat(), size.height + room))
+        }
+    }
     Row(
-        modifier.fillMaxWidth().clip(squircle(16.dp)).background(colors.field).padding(horizontal = 14.dp, vertical = 12.dp),
+        modifier.fillMaxWidth().onSizeChanged { size = it }.bringIntoViewRequester(seen).onFocusChanged { focused = it.hasFocus }
+            .clip(squircle(16.dp)).background(fill).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
     ) {
         if (icon != null) {
@@ -113,7 +142,7 @@ fun SettingsField(
             if (value.isEmpty()) Text(placeholder, color = colors.muted, fontSize = 15.sp)
             BasicTextField(
                 value, { onChange(if (max != null) it.take(max) else it) },
-                singleLine = singleLine, cursorBrush = SolidColor(colors.accent), keyboardOptions = keyboard,
+                singleLine = singleLine, cursorBrush = SolidColor(colors.accent), keyboardOptions = keyboard, keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone?.invoke() }),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground, fontSize = 15.sp),
                 modifier = Modifier.fillMaxWidth().let { if (singleLine) it else it.height(minHeight) },
             )

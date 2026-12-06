@@ -1,33 +1,30 @@
 package io.github.engineerdilnawaz.landrop.ui
 
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import io.github.engineerdilnawaz.landrop.core.removeCopied
-import io.github.engineerdilnawaz.landrop.core.copied
-import io.github.engineerdilnawaz.landrop.core.Copied
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.content.ClipboardManager
-import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,103 +35,209 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.engineerdilnawaz.landrop.core.Clip
+import io.github.engineerdilnawaz.landrop.core.Copied
+import io.github.engineerdilnawaz.landrop.core.clearCopied
+import io.github.engineerdilnawaz.landrop.core.clipboardSettings
+import io.github.engineerdilnawaz.landrop.core.setClipboardSettings
 import io.github.engineerdilnawaz.landrop.core.Node
+import io.github.engineerdilnawaz.landrop.core.copied
+import io.github.engineerdilnawaz.landrop.core.removeCopied
+import java.net.URI
 import kotlinx.coroutines.launch
 
-/** What paired devices shared from their clipboards: tap to copy. A list, or a grid of cards. */
+/**
+ * The clipboard, in two tabs. Copied: what this phone copied, kept only here, each shareable with paired devices in one
+ * tap. Shared: what you and your paired devices shared, with who shared it and, for yours, who copied it. A list, or a
+ * grid of square cards. Tap copies; hold for everything else.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
-    val clips = query(node, null as List<Clip>?) { node.store.clips() }
     val names = query(node, emptyMap()) { node.store.paired().associate { it.id to it.name } }
+    val clips = query(node, null as List<Clip>?) { node.store.clips() }
     val grid = query(node, false) { node.store.setting("clipboard_view") == "grid" }
+    val copiedList = query(node, null as List<Copied>?) { node.store.copied() }
+    val copies by node.paired.copies.collectAsStateWithLifecycle()
     val selfId = node.store.identity.id
     val toaster = LocalToaster.current
     val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
     var search by rememberSaveable { mutableStateOf("") }
-    var whoCopied by remember { mutableStateOf<Clip?>(null) }
-    // Copied: what this phone copied, kept only here. Shared: what you and your paired devices shared.
     var tab by rememberSaveable { mutableStateOf("copied") }
-    val copiedList = query(node, null as List<Copied>?) { node.store.copied() }
+    var whoCopied by remember { mutableStateOf<Clip?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var holding by remember { mutableStateOf<Any?>(null) }
+    var removing by remember { mutableStateOf<Copied?>(null) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    val settings = query(node, io.github.engineerdilnawaz.landrop.core.ClipboardSettings()) { node.store.clipboardSettings() }
 
     val q = search.trim().lowercase()
-    val shown = clips.orEmpty().filter { q.isEmpty() || it.text.lowercase().contains(q) }
     fun mine(c: Clip) = c.deviceId == selfId || c.deviceId == "self"
-    fun copy(c: Clip) {
-        clipboard.setText(AnnotatedString(c.text))
-        if (!mine(c)) node.paired.copiedClip(c)
-        toaster.show("Copied")
+    val sharedTexts = clips.orEmpty().filter(::mine).map { it.text }.toSet()
+    val copiedShown = copiedList.orEmpty().filter { q.isEmpty() || it.text.lowercase().contains(q) || (it.image != null && "picture image photo".contains(q)) }
+    val sharedShown = clips.orEmpty().filter { q.isEmpty() || it.text.lowercase().contains(q) }
+
+    // Who copied a clip of yours.
+    fun copiersOf(c: Clip): List<Pair<String, Long>> = copies[c.id].orEmpty()
+    fun copy(text: String) = clipboard.setText(AnnotatedString(text))
+    // A picture goes back on the clipboard from this app's copy; labelled as LANDrop's so it isn't noted again.
+    fun copyImage(c: Copied) {
+        val file = java.io.File(io.github.engineerdilnawaz.landrop.core.copiedDir(context), c.image ?: return)
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        context.getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, io.github.engineerdilnawaz.landrop.core.INCOMING_LABEL, uri))
     }
-    val copies by node.paired.copies.collectAsStateWithLifecycle()
+    fun imageOf(c: Copied) = c.image?.let { android.net.Uri.fromFile(java.io.File(io.github.engineerdilnawaz.landrop.core.copiedDir(context), it)).toString() }
+    fun copyShared(c: Clip) {
+        copy(c.text)
+        if (!mine(c)) node.paired.copiedClip(c)
+    }
+    fun unshare(c: Clip) {
+        node.paired.unshareClip(c)
+        toaster.show("Stopped sharing")
+    }
+    fun share(c: Copied) {
+        if (c.text in sharedTexts) return toaster.show("Already shared with your paired devices")
+        node.paired.shareClip(c.text)
+        toaster.show("Shared with your paired devices")
+    }
 
     Column(modifier.fillMaxSize().background(colors.panel)) {
         Header("Clipboard") {
             ViewToggle(grid) { wantGrid -> node.scope.launch { node.store.setSetting("clipboard_view", if (wantGrid) "grid" else "list") } }
+            IconButton(onClick = { settingsOpen = true }) { Icon(Ico.Settings, "Clipboard settings", tint = colors.foreground) }
         }
-        LazyVerticalGrid(
-            GridCells.Fixed(if (grid) 2 else 1),
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = BarSpace),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(if (grid) 10.dp else 0.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column {
-                    Segmented(listOf("copied" to "Copied", "shared" to "Shared"), tab, Modifier.padding(top = 4.dp)) { tab = it }
-                    SearchField(search, { search = it }, if (tab == "copied") "Search what you copied" else "Search shared text", Modifier.padding(vertical = 12.dp))
+        // The tabs and search slide away as the list scrolls down and come straight back on any scroll up.
+        HidingBarList(Modifier.weight(1f), bar = {
+            Tabs(
+                listOf(TabItem("copied", "Copied", copiedList.orEmpty().size, Ico.Copy), TabItem("shared", "Shared", clips.orEmpty().size, Ico.Share)),
+                tab, Modifier.padding(horizontal = 8.dp),
+            ) { tab = it }
+            SearchField(search, { search = it }, if (tab == "copied") "Search what you copied" else "Search shared text", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp))
+        }) {
+            val list = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+            ToTopOnRetap(go, Tab.Clipboard) { list.animateScrollToItem(0) }
+            LazyVerticalGrid(
+                GridCells.Fixed(if (grid) 2 else 1),
+                Modifier.fillMaxSize().swipeTabs(listOf("copied", "shared"), tab) { tab = it },
+                state = list,
+                contentPadding = PaddingValues(start = if (grid) 16.dp else 0.dp, end = if (grid) 16.dp else 0.dp, top = 4.dp, bottom = BarSpace),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (grid) 10.dp else 0.dp),
+            ) {
+                if (tab == "copied") {
+                    if (copiedList != null && copiedShown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        if (q.isNotEmpty()) EmptyState(EmptyKind.Search, "Nothing found", "Nothing you copied matches “$search”.")
+                        else EmptyState(EmptyKind.Clipboard, "Nothing copied yet", "Copy text in any app, then open LANDrop: it’s kept here, on this phone only. Share any of it with one tap.")
+                    }
+                    itemsIndexed(copiedShown, key = { _, c -> c.id }) { i, c ->
+                        val shared = c.text in sharedTexts
+                        val picture = imageOf(c)
+                        ClipItem(
+                            grid, if (picture != null) "Picture" else c.text, divider = i < copiedShown.lastIndex,
+                            lead = { if (picture != null && !grid) ClipPicture(picture, Modifier.size(44.dp)) else KindTile(c.text, if (grid) 32.dp else 44.dp, onCard = grid, picture = picture != null) },
+                            meta = if (shared) "Shared · ${ago(c.at)}" else ago(c.at), metaAccent = shared,
+                            picture = picture,
+                            onCopy = { if (picture != null) copyImage(c) else copy(c.text) }, onHold = { holding = c },
+                        ) {
+                            if (picture != null) RoundAction(Ico.Share, "Share with paired devices", onCard = grid) { toaster.show("Sharing pictures with paired devices is coming soon") }
+                            else RoundAction(if (shared) Ico.Tick else Ico.Share, if (shared) "Shared" else "Share with paired devices", on = shared, onCard = grid) { share(c) }
+                        }
+                    }
+                } else {
+                    if (clips != null && sharedShown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        if (q.isNotEmpty()) EmptyState(EmptyKind.Search, "Nothing found", "No shared text matches “$search”.")
+                        else EmptyState(EmptyKind.Shared, "Nothing shared yet", "Share something from Copied, or wait for a paired device to share. It shows up here.")
+                    }
+                    itemsIndexed(sharedShown, key = { _, c -> c.deviceId + c.id }) { i, c ->
+                        val own = mine(c)
+                        val who = if (own) "You" else names[c.deviceId] ?: "A paired device"
+                        val by = copiersOf(c)
+                        ClipItem(
+                            grid, c.text, divider = i < sharedShown.lastIndex,
+                            lead = {
+                                val size = if (grid) 32.dp else 44.dp
+                                if (own) SelfAvatar(node, size) else Avatar(who, c.deviceId, size, deviceId = c.deviceId)
+                            },
+                            meta = "$who · ${ago(c.at)}",
+                            onCopy = { copyShared(c) }, onHold = { holding = c },
+                            below = if (own) ({ CopiedBy(by, names) { whoCopied = c } }) else null,
+                        ) {
+                            if (own) RoundAction(Ico.LinkOff, "Stop sharing", onCard = grid) { unshare(c) }
+                        }
+                    }
                 }
             }
-            if (tab == "copied") {
-                val items = copiedList.orEmpty().filter { q.isEmpty() || it.text.lowercase().contains(q) }
-                val sharedTexts = clips.orEmpty().filter(::mine).map { it.text }.toSet()
-                if (copiedList != null && items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    if (q.isNotEmpty()) EmptyState(Ico.Search, "Nothing found", "Nothing you copied matches “$search”.")
-                    else EmptyState(Ico.Copy, "Nothing copied yet", "Copy text in any app, then open LANDrop: it's kept here, on this phone only. Share any of it with one tap.")
-                }
-                itemsIndexed(items, key = { _, c -> c.id }) { i, c ->
-                    if (!grid && i > 0) ListDivider()
-                    CopiedEntry(
-                        c, grid, shared = c.text in sharedTexts,
-                        onCopy = { clipboard.setText(AnnotatedString(c.text)); toaster.show("Copied") },
-                        onShare = { node.paired.shareClip(c.text); toaster.show("Shared with your paired devices") },
-                        onRemove = { node.scope.launch { node.store.removeCopied(c.id) } },
-                    )
-                }
-                return@LazyVerticalGrid
+        }
+    }
+
+    when (val h = holding) {
+        is Copied -> Sheet(onDismiss = { holding = null }, title = "Copied") {
+            val picture = imageOf(h)
+            if (picture != null) {
+                ClipPicture(picture, Modifier.padding(horizontal = 24.dp).fillMaxWidth().height(200.dp))
+                Spacer(Modifier.height(8.dp))
+                SheetItem("Copy", Ico.Copy) { holding = null; copyImage(h); toaster.show("Copied") }
+                SheetItem("Remove from this phone", Ico.Trash, danger = true) { holding = null; removing = h }
+                return@Sheet
             }
-            if (clips != null && shown.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    if (q.isNotEmpty()) EmptyState(Ico.Search, "Nothing found", "No shared text matches “$search”.")
-                    else EmptyState(Ico.Clipboard, "Nothing shared yet", "Share something from Copied, or wait for a paired device to share; it shows up here.")
-                }
+            Quote(h.text)
+            SheetItem("Copy", Ico.Copy) { holding = null; copy(h.text); toaster.show("Copied") }
+            val shared = h.text in sharedTexts
+            SheetItem(if (shared) "Shared with your paired devices" else "Share with paired devices", Ico.Share, enabled = !shared) { holding = null; share(h) }
+            SheetItem("Remove from this phone", Ico.Trash, danger = true) { holding = null; removing = h }
+        }
+        is Clip -> Sheet(onDismiss = { holding = null }, title = if (mine(h)) "You shared" else "${names[h.deviceId] ?: "A paired device"} shared") {
+            Quote(h.text)
+            SheetItem("Copy", Ico.Copy) { holding = null; copyShared(h); toaster.show("Copied") }
+            if (mine(h)) {
+                SheetItem("See who copied it", Ico.Eye) { holding = null; whoCopied = h }
+                SheetItem("Stop sharing", Ico.LinkOff, danger = true) { holding = null; unshare(h) }
             }
-            itemsIndexed(shown, key = { _, c -> c.deviceId + c.id }) { i, c ->
-                if (!grid && i > 0) ListDivider()
-                ClipEntry(
-                    c, grid, if (mine(c)) "You" else names[c.deviceId] ?: "A paired device", mine(c),
-                    onCopy = { copy(c) }, onWho = { whoCopied = c },
-                    onStop = { node.paired.unshareClip(c) },
-                )
+        }
+    }
+
+    if (settingsOpen) ClipboardSettingsSheet(
+        settings, copiedList.orEmpty().size,
+        onChange = { next -> node.scope.launch(kotlinx.coroutines.Dispatchers.IO) { node.store.setClipboardSettings(next, io.github.engineerdilnawaz.landrop.core.copiedDir(context)) } },
+        onClear = {
+            settingsOpen = false
+            node.scope.launch(kotlinx.coroutines.Dispatchers.IO) { node.store.clearCopied(io.github.engineerdilnawaz.landrop.core.copiedDir(context)) }
+            toaster.show("Cleared")
+        },
+    ) { settingsOpen = false }
+
+    removing?.let { c ->
+        Sheet(onDismiss = { removing = null }, title = "Remove this from Copied?", subtitle = "It’s kept only on this phone, so it can’t be brought back. What you shared stays shared.") {
+            // A picture shows itself, not its (empty) text.
+            val picture = imageOf(c)
+            if (picture != null) {
+                ClipPicture(picture, Modifier.padding(horizontal = 24.dp, vertical = 4.dp).fillMaxWidth().height(160.dp))
+            } else Quote(c.text)
+            SheetButtons("Remove", danger = true, onCancel = { removing = null }) {
+                removing = null
+                node.scope.launch { node.store.removeCopied(c.id); c.image?.let { java.io.File(io.github.engineerdilnawaz.landrop.core.copiedDir(context), it).delete() } }
+                toaster.show("Removed")
             }
         }
     }
 
     whoCopied?.let { c ->
         Sheet(onDismiss = { whoCopied = null }, title = "Who copied it") {
-            Text(
-                c.text, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp).clip(Squircle(16.dp)).background(colors.field).padding(14.dp),
-                fontSize = 14.sp, color = colors.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis,
-            )
-            val who = copies[c.id].orEmpty()
+            Quote(c.text)
+            val who = copiersOf(c)
             if (who.isEmpty()) Text("No one has copied it yet. Devices show up here as soon as they do.", Modifier.padding(24.dp), fontSize = 14.sp, color = colors.muted)
             else {
                 Spacer(Modifier.height(8.dp))
@@ -148,6 +251,155 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
                 }
             }
         }
+    }
+}
+
+/** A clip's words in a soft box at the top of its sheet. */
+@Composable
+private fun Quote(text: String) = Text(
+    text, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp).clip(Squircle(16.dp)).background(colors.field).padding(14.dp),
+    fontSize = 14.sp, color = colors.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis,
+)
+
+/** A web link's host, like "figma.com", when the whole clip is one link; null for anything else. */
+private fun linkHost(text: String): String? {
+    val t = text.trim()
+    if (!Regex("^https?://\\S+$").matches(t)) return null
+    return runCatching { URI(t).host?.removePrefix("www.") }.getOrNull()
+}
+
+/** What kind of clip it is, at a glance: a link or words. [onCard]: on a field-coloured grid card, so the panel colour. */
+@Composable
+private fun KindTile(text: String, size: Dp, onCard: Boolean, picture: Boolean = false) {
+    val link = linkHost(text) != null
+    Box(Modifier.size(size).clip(Squircle(size / 3)).background(if (link) colors.chipOn else if (onCard) colors.panel else colors.field), contentAlignment = Alignment.Center) {
+        Icon(if (picture) Ico.Gallery else if (link) Ico.Link else Ico.Document, null, Modifier.size(size * 0.45f), tint = if (link) colors.chipOnInk else colors.muted)
+    }
+}
+
+/** A round quick action beside a clip; [on] shows it already done, in the accent. [onCard]: on a grid card. */
+@Composable
+private fun RoundAction(icon: ImageVector, label: String, on: Boolean = false, onCard: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.size(36.dp).clip(CircleShape).background(if (on) colors.chipOn else if (onCard) colors.panel else colors.field).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, Modifier.size(18.dp), tint = if (on) colors.chipOnInk else colors.foreground) }
+}
+
+/**
+ * One clip, as a list row (lead, words, when, actions, a hairline under it) or a square grid card (lead and when on
+ * top, words in the middle, actions at the foot). Tapping copies it, with the copy button's tick; holding opens more.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ClipItem(
+    grid: Boolean, text: String, divider: Boolean, lead: @Composable () -> Unit, meta: String, metaAccent: Boolean = false,
+    picture: String? = null,
+    onCopy: () -> Unit, onHold: () -> Unit, below: (@Composable () -> Unit)? = null, actions: @Composable () -> Unit = {},
+) {
+    val haptics = LocalHapticFeedback.current
+    var copied by rememberCopied()
+    val press = Modifier.combinedClickable(onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onHold() }) { onCopy(); copied = true }
+    val host = linkHost(text)
+    val words = @Composable { lines: Int, modifier: Modifier ->
+        Text(text, modifier, fontSize = 15.sp, lineHeight = 21.sp, color = if (host != null) colors.link else colors.foreground, maxLines = lines, overflow = TextOverflow.Ellipsis)
+    }
+    val metaLine = @Composable {
+        Text(
+            if (host != null) "$host · $meta" else meta, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (metaAccent) colors.chipOnInk else colors.muted, fontWeight = if (metaAccent) FontWeight.Medium else FontWeight.Normal,
+        )
+    }
+    val copyButton = @Composable {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(colors.field).clickable { onCopy(); copied = true }, contentAlignment = Alignment.Center) {
+            CopyTick(copied, 18.dp, colors.foreground)
+        }
+    }
+    if (grid) {
+        Column(Modifier.fillMaxWidth().aspectRatio(1f).clip(Squircle(24.dp)).background(colors.field).then(press).padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                lead()
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) { metaLine() }
+            }
+            Spacer(Modifier.height(10.dp))
+            // A picture fills the card's middle; words show four lines.
+            if (picture != null) {
+                ClipPicture(picture, Modifier.weight(1f).fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+            } else words(4, Modifier.weight(1f))
+            // Who copied it gets its own line, so the buttons never squeeze it into a column of single words.
+            if (below != null) {
+                below()
+                Spacer(Modifier.height(8.dp))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                actions()
+                // On the field-coloured card, the copy button sits on the panel colour.
+                Box(Modifier.size(36.dp).clip(CircleShape).background(colors.panel).clickable { onCopy(); copied = true }, contentAlignment = Alignment.Center) {
+                    CopyTick(copied, 18.dp, colors.foreground)
+                }
+            }
+        }
+        return
+    }
+    Column {
+        Row(Modifier.fillMaxWidth().then(press).padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.Top) {
+            lead()
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                words(3, Modifier)
+                Spacer(Modifier.height(6.dp))
+                metaLine()
+                if (below != null) {
+                    Spacer(Modifier.height(8.dp))
+                    below()
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                actions()
+                copyButton()
+            }
+        }
+        // A hairline from where the words start, between rows but not after the last.
+        if (divider) Box(Modifier.fillMaxWidth().padding(start = 78.dp, end = 16.dp).height(1.dp).background(colors.divider))
+    }
+}
+
+/** A copied picture, cropped to fill, on the field colour while it loads. */
+@Composable
+private fun ClipPicture(uri: String, modifier: Modifier) {
+    Box(modifier.clip(Squircle(14.dp)).background(colors.field)) {
+        rememberThumbnail(uri, 600)?.let {
+            androidx.compose.foundation.Image(it, null, Modifier.matchParentSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+        }
+    }
+}
+
+
+/** Who copied what you shared: their faces overlapping and how many, or that no one has yet. Tap for the list. */
+@Composable
+private fun CopiedBy(by: List<Pair<String, Long>>, names: Map<String, String>, onClick: () -> Unit) {
+    Row(Modifier.clip(Pill).clickable(onClick = onClick).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (by.isEmpty()) {
+            Icon(Ico.Eye, null, Modifier.size(15.dp), tint = colors.muted)
+            Spacer(Modifier.width(6.dp))
+            Text("Not copied yet", fontSize = 12.5.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            return@Row
+        }
+        val faces = by.map { it.first }.distinct().take(3)
+        Box(Modifier.width((22 + 14 * (faces.size - 1)).dp).height(22.dp)) {
+            faces.forEachIndexed { i, id ->
+                // A ring of the panel's colour keeps each face apart where they overlap, without a border.
+                Box(Modifier.offset(x = (14 * i).dp).size(22.dp).clip(CircleShape).background(colors.panel).padding(1.5.dp)) {
+                    Avatar(names[id].orEmpty(), id, 19.dp, deviceId = id)
+                }
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        val count = by.map { it.first }.distinct().size
+        Text("Copied by ${if (count == 1) names[faces[0]] ?: "1 device" else "$count devices"}", fontSize = 12.5.sp, color = colors.chipOnInk, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -166,63 +418,4 @@ private fun ToggleIcon(icon: ImageVector, label: String, on: Boolean, onClick: (
         Modifier.size(34.dp).clip(Pill).background(if (on) colors.panel else colors.field).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, label, Modifier.size(18.dp), tint = if (on) colors.foreground else colors.muted) }
-}
-
-/** The card that sends what this phone copied to paired devices. */
-/** A hairline between list rows. */
-@Composable
-private fun ListDivider() = Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(colors.divider))
-
-/** Something this phone copied: tap to copy it again, share it with paired devices, or remove it. */
-@Composable
-private fun CopiedEntry(c: Copied, grid: Boolean, shared: Boolean, onCopy: () -> Unit, onShare: () -> Unit, onRemove: () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().then(if (grid) Modifier.aspectRatio(1f) else Modifier).clip(if (grid) Squircle(22.dp) else Squircle(18.dp)).background(if (grid) colors.field else colors.panel)
-            .clickable(onClick = onCopy).padding(horizontal = if (grid) 14.dp else 8.dp, vertical = 12.dp),
-    ) {
-        // In the grid every tile is square: the words take what room is left, the buttons sit at the foot.
-        Text(c.text, if (grid) Modifier.weight(1f) else Modifier, fontSize = 15.sp, color = colors.foreground, maxLines = if (grid) 5 else 3, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(ago(c.at), fontSize = 12.sp, color = colors.muted, maxLines = 1, modifier = Modifier.weight(1f))
-            Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
-                Icon(Ico.Trash, "Remove", Modifier.size(17.dp), tint = colors.muted)
-            }
-            Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onCopy), contentAlignment = Alignment.Center) {
-                Icon(Ico.Copy, "Copy", Modifier.size(17.dp), tint = colors.muted)
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        if (shared) Text("Shared", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.chipOnInk)
-        else ChipAction("Share", onClick = onShare)
-    }
-}
-
-@Composable
-private fun ClipEntry(c: Clip, grid: Boolean, who: String, mine: Boolean, onCopy: () -> Unit, onWho: () -> Unit, onStop: () -> Unit) {
-    val shape = if (grid) Squircle(22.dp) else Squircle(18.dp)
-    Column(
-        Modifier.fillMaxWidth().then(if (grid) Modifier.aspectRatio(1f) else Modifier).clip(shape).background(if (grid) colors.field else colors.panel).clickable(onClick = onCopy)
-            .padding(horizontal = if (grid) 14.dp else 8.dp, vertical = 12.dp),
-    ) {
-        // In the grid every tile is square: the words take what room is left, the buttons sit at the foot.
-        Text(c.text, if (grid) Modifier.weight(1f) else Modifier, fontSize = 15.sp, color = colors.foreground, maxLines = if (grid) 5 else 3, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("$who · ${ago(c.at)}", fontSize = 12.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onCopy), contentAlignment = Alignment.Center) {
-                Icon(Ico.Copy, "Copy", Modifier.size(17.dp), tint = colors.muted)
-            }
-        }
-        if (mine) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("No one has copied it yet", fontSize = 12.sp, color = colors.muted, modifier = Modifier.weight(1f))
-                Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onWho), contentAlignment = Alignment.Center) {
-                    Icon(Ico.Eye, "See who copied it", Modifier.size(17.dp), tint = colors.muted)
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            ChipAction("Stop sharing", danger = true, onClick = onStop)
-        }
-    }
 }

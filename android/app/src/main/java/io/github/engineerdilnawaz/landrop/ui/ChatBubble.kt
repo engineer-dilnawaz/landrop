@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -17,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -107,6 +109,9 @@ fun chatDay(at: Long): String {
         chatSameDay(at, now) -> "Today"
         chatSameDay(at, now - 86_400_000L) -> "Yesterday"
         now - at < 6 * 86_400_000L -> SimpleDateFormat("EEEE", Locale.getDefault()).format(Date(at))
+        // This year needs no year.
+        SimpleDateFormat("yyyy", Locale.getDefault()).let { it.format(Date(at)) == it.format(Date(now)) } ->
+            SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(at))
         else -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(at))
     }
 }
@@ -138,20 +143,21 @@ private fun emojiOnly(text: String): Int {
     return if (count in 1..3) count else 0
 }
 
-private val urlPattern = Regex("""(https?://|www\.)[^\s<>"]+[^\s<>".,;:!?)\]]""")
+internal val urlPattern = Regex("""(https?://|www\.)[^\s<>"]+[^\s<>".,;:!?)\]]""")
 
 /** The message text with links, and any search matches marked. */
 @Composable
-private fun richText(text: String, query: String): AnnotatedString {
-    val link = colors.link
-    val mark = colors.accent.copy(alpha = 0.3f)
+private fun richText(text: String, query: String, own: Boolean): AnnotatedString {
+    // As the laptop's: underlined always; blue in theirs, your own bubble's ink in yours.
+    val link = if (own) Color.Unspecified else colors.link
+    val mark = if (own) Color.White.copy(alpha = 0.35f) else colors.accent.copy(alpha = 0.3f)
     return remember(text, query, link) {
         buildAnnotatedString {
             var at = 0
             for (m in urlPattern.findAll(text)) {
                 plain(text.substring(at, m.range.first), query, mark)
                 val url = m.value.let { if (it.startsWith("www.")) "https://$it" else it }
-                withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = link)))) { append(m.value) }
+                withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = link, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)))) { append(m.value) }
                 at = m.range.last + 1
             }
             plain(text.substring(at), query, mark)
@@ -188,19 +194,19 @@ private fun cutPoint(text: String): Int? {
  * has it, two blue ticks once it's read there. (A paired message is only "sent" once it's delivered.)
  */
 @Composable
-fun MessageTicks(m: Message, theyRead: Long, tint: Color, size: Int = 15) {
+fun MessageTicks(m: Message, theyRead: Long, tint: Color, size: Int = 15, readTint: Color = colors.tick) {
     val read = theyRead >= m.createdAt
     Icon(
         when { read || m.delivered -> Ico.Ticks; else -> Ico.Clock },
         when { read -> "Read"; m.delivered -> "Delivered"; else -> "Waiting to send" },
         Modifier.size(size.dp),
-        tint = if (read) colors.tick else tint,
+        tint = if (read) readTint else tint,
     )
 }
 
 /**
- * A message: its bubble with an optional reply quote, text with links, and time with ticks. Swipe right to reply;
- * hold to pick. `first`/`last` say where it sits in its run, which decides the tail corner and the gap above it.
+ * A message: its bubble with an optional reply quote, text with links, and time with ticks. Swipe right to reply,
+ * left for its actions; hold to pick. `first`/`last` say where it sits in its run, which decides the tail corner and the gap above it.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -218,8 +224,21 @@ fun ChatBubble(
     onReply: () -> Unit,
     onPick: () -> Unit,
     onQuote: (String) -> Unit,
+    onActions: () -> Unit = {},
+    failed: Boolean = false,
+    retrying: Boolean = false,
+    onRetry: () -> Unit = {},
+    copyable: Boolean = true,
+    onSave: () -> Unit = {},
+    attach: Attach? = null,
+    onSoon: (String) -> Unit = {},
+    onOpen: () -> Unit = {},
+    onSnippet: (Snippet) -> Unit = {},
 ) {
     val mine = m.senderId == "self"
+    var choose by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val toaster = LocalToaster.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val swipe = remember { Animatable(0f) }
@@ -229,9 +248,14 @@ fun ChatBubble(
     val round = 20.dp
     val shape = if (mine) Squircle(round, if (first) tail else round, round, round) else Squircle(if (first) tail else round, round, round, round)
     val ink = if (mine) colors.bubbleOutInk else colors.foreground
-    val metaInk = ink.copy(alpha = 0.6f)
     val text = m.text.orEmpty()
-    val emoji = emojiOnly(text)
+    val media = attach?.media == true
+    // Didn't go: a text that couldn't be sent, or a file that stopped part way.
+    val failed = mine && (failed || (attach as? Attach.File)?.state == FileState.Failed)
+    val snippet = remember(text, attach) { if (attach == null) snippetOf(text) else null }
+    val emoji = if (attach != null || snippet != null) 0 else emojiOnly(text)
+    // Your own solid bubble keeps its time full white: anything fainter drops under 4.5:1. Emoji alone sit on the wall, bubble-less.
+    val metaInk = when { emoji > 0 -> colors.foreground.copy(alpha = 0.6f); mine -> ink; else -> ink.copy(alpha = 0.6f) }
     var expanded by rememberSaveable(m.id) { mutableStateOf(false) }
     val flash = remember { Animatable(0f) }
     LaunchedEffect(highlighted) {
@@ -240,24 +264,32 @@ fun ChatBubble(
     // New messages rise in; ones already there when the chat opened just show.
     val shown = remember { MutableTransitionState(!animate).apply { targetState = true } }
 
+    // Taps inside it (a photo, a file, play) still let a hold pick the message, and a tap pick it while picking.
+    val hold = BubbleHold(picking, onPick) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onPick() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalBubbleHold provides hold) {
     AnimatedVisibility(shown, enter = fadeIn(tween(280)) + slideInVertically(tween(280)) { it / 3 } + expandVertically(tween(280))) {
         Row(
             Modifier.fillMaxWidth()
                 .background(if (picked) colors.accent.copy(alpha = 0.15f) else colors.accent.copy(alpha = 0.18f * flash.value))
-                .then(if (picking) Modifier.clickable(onClick = onPick) else Modifier)
+                // Anywhere on its row: hold to pick it, and while picking, a tap picks or drops it.
+                .combinedClickable(
+                    interactionSource = null, indication = null,
+                    onClick = { if (picking) onPick() },
+                    onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onPick() },
+                )
                 .padding(top = if (first) 12.dp else 2.dp)
                 .pointerInput(picking) {
                     if (picking) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            if (swipe.value >= trigger) onReply()
+                            if (swipe.value >= trigger) onReply() else if (swipe.value <= -trigger) onActions()
                             scope.launch { swipe.animateTo(0f) }
                         },
                         onDragCancel = { scope.launch { swipe.animateTo(0f) } },
                     ) { change, delta ->
                         val before = swipe.value
-                        val next = (before + delta).coerceIn(0f, max)
-                        if (before < trigger && next >= trigger) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val next = (before + delta).coerceIn(-max, max)
+                        if (abs(before) < trigger && abs(next) >= trigger) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         scope.launch { swipe.snapTo(next) }
                         change.consume()
                     }
@@ -268,46 +300,95 @@ fun ChatBubble(
             BoxWithConstraints(Modifier.weight(1f)) {
                 // Room beside the bubble for its copy button.
                 val widest = minOf(maxWidth * 0.85f, maxWidth - 44.dp)
-                // The reply arrow fades in behind the bubble as it's pulled.
+                // Pulled right, the reply arrow fades in behind it; pulled left, the actions mark does.
                 Icon(
                     Ico.Reply, null,
                     Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(22.dp).alpha((swipe.value / trigger).coerceIn(0f, 1f)),
                     tint = colors.muted,
                 )
+                Icon(
+                    Ico.More, null,
+                    Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(22.dp).alpha((-swipe.value / trigger).coerceIn(0f, 1f)),
+                    tint = colors.muted,
+                )
+                // Picking: the mark sits in the empty space beside the bubble, so nothing moves.
+                if (picking) PickMark(picked, Modifier.align(if (mine) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 6.dp))
                 Row(
                     Modifier.fillMaxWidth().offset { IntOffset(swipe.value.roundToInt(), 0) },
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Copy always sits beside the bubble, on the outer side, like the laptop's.
-                    val copy = @Composable { if (text.isNotEmpty() && !picking) CopyButton(text) }
+                    // A message that didn't go has WhatsApp's red "!" there instead; tapping it tries again.
+                    val copy = @Composable {
+                        if ((failed || retrying) && !picking) Box(
+                            Modifier.size(36.dp).clip(CircleShape).clickable(enabled = !retrying, interactionSource = null, indication = null, onClick = onRetry),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (retrying) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = colors.muted, strokeWidth = 2.dp, trackColor = Color.Transparent)
+                            else AlertDot(22.dp)
+                        }
+                        else if (!picking && copyable) {
+                            // Beside the bubble: copy for words, save for what came with it, and a quick choice when it has both.
+                            val saves = attach?.let { saveLabel(it) }
+                            when {
+                                saves != null && text.isNotEmpty() -> SideButton(Ico.Save, "Save or copy") { choose = true }
+                                saves != null -> SideButton(Ico.Save, saves, onSave)
+                                text.isNotEmpty() -> CopyButton(text)
+                            }
+                            if (choose && saves != null) Sheet({ choose = false }) {
+                                SheetItem(saves, Ico.Save) { choose = false; onSave() }
+                                SheetItem("Copy text", Ico.Copy) { choose = false; clipboard.setText(AnnotatedString(text)); toaster.show("Copied") }
+                            }
+                        }
+                    }
                     if (mine) copy()
                     Column(
                         Modifier.widthIn(min = 76.dp, max = widest)
                             .clip(shape)
                             .background(if (emoji > 0) Color.Transparent else if (mine) colors.bubbleOut else colors.bubbleIn)
-                            .combinedClickable(
-                                onClick = { if (picking) onPick() },
-                                onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onPick() },
-                            )
-                            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                            .padding(if (media) PaddingValues(4.dp) else PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)),
                     ) {
-                        m.replyTo?.let { r -> ChatQuote(r.senderId, r.senderName, r.preview, mine) { onQuote(r.id) } }
-                        Box {
+                        val meta = @Composable { tint: Color -> BubbleMeta(m, theyRead, pinned, mine, failed, tint) }
+                        m.replyTo?.let { r ->
+                            Box(if (media) Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp) else Modifier) {
+                                ChatQuote(r.senderId, r.senderName, r.preview, mine) { onQuote(r.id) }
+                            }
+                        }
+                        if (attach != null) {
+                            Box {
+                                AttachView(m.id, attach, mine, ink, m.senderName, onOpen, onSoon)
+                                // A picture with no words: its time sits over its corner, light on a dark wash.
+                                if (media && text.isEmpty()) Box(
+                                    Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(Pill).background(Color.Black.copy(alpha = 0.45f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) { meta(Color.White) }
+                                // A voice message's time shares the row with its length.
+                                if (attach is Attach.Voice && text.isEmpty()) Box(Modifier.align(Alignment.BottomEnd).padding(bottom = 2.dp)) { meta(metaInk) }
+                            }
+                        }
+                        if (snippet != null) {
+                            SnippetView(snippet, ink) { onSnippet(snippet) }
+                            Box(Modifier.align(Alignment.End)) { meta(metaInk) }
+                        } else if (text.isNotEmpty()) // Under a picture or a file card the caption spans the bubble, so the time sits in its corner, not against the words.
+                            Box(
+                                when { media -> Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp); attach != null -> Modifier.fillMaxWidth().padding(start = 2.dp, top = 8.dp); else -> Modifier },
+                            ) {
                             if (emoji > 0) {
                                 Text(text, fontSize = when (emoji) { 1 -> 48.sp; 2 -> 40.sp; else -> 34.sp }, lineHeight = 56.sp, modifier = Modifier.padding(bottom = 14.dp))
                             } else {
                                 val cut = if (expanded) null else cutPoint(text)
-                                val more = colors.readMore
-                                val body = richText(if (cut != null) text.substring(0, cut) else text, query)
+                                // The app's own label, not part of the message: blue in theirs, the read ticks' pale sky in yours.
+                                val moreStyle = SpanStyle(color = if (mine) colors.tickOnBubble else colors.readMore, fontWeight = FontWeight.SemiBold)
+                                val body = richText(if (cut != null) text.substring(0, cut) else text, query, mine)
                                 val shownText = buildAnnotatedString {
                                     append(body)
                                     if (cut != null) {
                                         append("… ")
-                                        withLink(LinkAnnotation.Clickable("more", TextLinkStyles(SpanStyle(color = more, fontWeight = FontWeight.Medium))) { expanded = true }) { append("Read more") }
+                                        withLink(LinkAnnotation.Clickable("more", TextLinkStyles(moreStyle)) { expanded = true }) { append("Read more") }
                                     } else if (expanded) {
                                         append("  ")
-                                        withLink(LinkAnnotation.Clickable("less", TextLinkStyles(SpanStyle(color = more, fontWeight = FontWeight.Medium))) { expanded = false }) { append("Read less") }
+                                        withLink(LinkAnnotation.Clickable("less", TextLinkStyles(moreStyle)) { expanded = false }) { append("Read less") }
                                     }
                                     // Exactly the time's room at the end, so it sits on the last line when that has space
                                     // and wraps below it when it doesn't, never over the words.
@@ -316,33 +397,39 @@ fun ChatBubble(
                                 val measurer = rememberTextMeasurer()
                                 val room = with(LocalDensity.current) {
                                     val time = measurer.measure(chatTime(m.createdAt), TextStyle(fontSize = 11.sp)).size.width.toDp()
-                                    (time + 8.dp + (if (mine) 18.dp else 0.dp) + (if (pinned) 15.dp else 0.dp)).toSp()
+                                    (time + 12.dp + (if (mine) 18.dp else 0.dp) + (if (pinned) 15.dp else 0.dp)).toSp()
                                 }
                                 Text(
                                     shownText, style = chatText, color = ink,
                                     inlineContent = mapOf("time" to InlineTextContent(Placeholder(room, 1.sp, PlaceholderVerticalAlign.TextBottom)) {}),
                                 )
                             }
-                            Row(Modifier.align(Alignment.BottomEnd).offset(y = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (pinned) {
-                                    Icon(Ico.Pin, "Pinned", Modifier.size(12.dp), tint = metaInk)
-                                    Spacer(Modifier.width(3.dp))
-                                }
-                                Text(chatTime(m.createdAt), fontSize = 11.sp, color = metaInk)
-                                if (mine) {
-                                    Spacer(Modifier.width(3.dp))
-                                    MessageTicks(m, theyRead, metaInk)
-                                }
-                            }
+                            Box(Modifier.align(Alignment.BottomEnd).offset(y = 2.dp)) { meta(metaInk) }
+                        } else if (attach != null && !media && attach !is Attach.Voice) {
+                            Box(Modifier.align(Alignment.End).padding(top = 4.dp)) { meta(metaInk) }
                         }
                     }
                     if (!mine) copy()
                 }
             }
-            if (picking) {
-                Spacer(Modifier.width(10.dp))
-                PickMark(picked)
-            }
+        }
+    }
+    }
+}
+
+/** Pinned, the time and, on your own, the ticks: in the bubble's corner. */
+@Composable
+private fun BubbleMeta(m: Message, theyRead: Long, pinned: Boolean, mine: Boolean, failed: Boolean, tint: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (pinned) {
+            Icon(Ico.Pin, "Pinned", Modifier.size(12.dp), tint = tint)
+            Spacer(Modifier.width(3.dp))
+        }
+        Text(chatTime(m.createdAt), fontSize = 11.sp, color = tint)
+        if (mine) {
+            Spacer(Modifier.width(3.dp))
+            // A send that stopped part way claims no ticks; its red "!" sits beside the bubble.
+            if (!failed) MessageTicks(m, theyRead, tint, readTint = if (tint == Color.White) colors.tickOnBubble else colors.tick)
         }
     }
 }
@@ -351,41 +438,79 @@ fun ChatBubble(
 @Composable
 private fun CopyButton(text: String) {
     val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+    var copied by rememberCopied()
     Box(
         Modifier.padding(horizontal = 6.dp).size(32.dp).clip(CircleShape).background(colors.panel.copy(alpha = 0.9f))
             .clickable(onClickLabel = "Copy message") { clipboard.setText(AnnotatedString(text)); copied = true },
         contentAlignment = Alignment.Center,
     ) {
-        // One size for both, so the tick lands exactly where the copy icon was (each is centred in it).
-        Crossfade(copied, label = "copied") { done ->
-            Icon(if (done) Ico.Tick else Ico.Copy, if (done) "Copied" else "Copy", Modifier.size(17.dp), tint = if (done) colors.accent else colors.muted)
-        }
+        CopyTick(copied, 17.dp, colors.muted)
     }
+}
+
+/** What a hold or tap inside a bubble does: pick the message (taps only while picking). */
+class BubbleHold(val picking: Boolean, val pick: () -> Unit, val hold: () -> Unit)
+
+val LocalBubbleHold = androidx.compose.runtime.staticCompositionLocalOf<BubbleHold?> { null }
+
+/**
+ * A tap inside a bubble: does its own thing, except while picking, when it picks the message instead; and a hold
+ * anywhere picks it, as on the rest of the bubble. Outside a bubble it's a plain tap.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.bubbleTap(enabled: Boolean = true, onClick: () -> Unit): Modifier {
+    val h = LocalBubbleHold.current ?: return if (enabled) clickable(onClick = onClick) else this
+    return combinedClickable(
+        interactionSource = null, indication = null,
+        onClick = { if (h.picking) h.pick() else if (enabled) onClick() },
+        onLongClick = h.hold,
+    )
+}
+
+/** What saving this message's attachment would save, or null while it can't be (still sending, failed, offline). */
+private fun saveLabel(a: Attach): String? = when (a) {
+    is Attach.Photo -> "Save photo"
+    is Attach.Video -> "Save video"
+    is Attach.Audio -> "Save audio"
+    is Attach.Folder -> "Save folder"
+    is Attach.File -> if (a.state == FileState.Ready) "Save file" else null
+    is Attach.Album -> if (a.sending != null) null else "Save all ${a.tiles.size}"
+    else -> null
+}
+
+/** A round button beside a bubble, like copy's. */
+@Composable
+private fun SideButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.padding(horizontal = 6.dp).size(32.dp).clip(CircleShape).background(colors.panel.copy(alpha = 0.9f)).clickable(onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, Modifier.size(17.dp), tint = colors.muted) }
 }
 
 /** A quoted message inside a bubble or the composer: a bar and the name in the sender's colour, two lines of it. */
 @Composable
 fun ChatQuote(senderId: String?, senderName: String, preview: String, onOwnBubble: Boolean, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    val tint = nameColour(senderId ?: senderName)
+    // Your own name in the accent, as everywhere else you're "You"; others keep their colour.
+    // On your own solid bubble only white reads, so the bar, name and words all go white on a deeper inset.
+    val tint = if (onOwnBubble) Color.White else if (senderId == "self") colors.chipOnInk else nameColour(senderId ?: senderName)
     Row(
         modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(bottom = 6.dp).clip(Squircle(12.dp))
-            .background(if (colors.dark) Color.Black.copy(alpha = 0.2f) else if (onOwnBubble) Color.Black.copy(alpha = 0.05f) else tint.copy(alpha = 0.08f))
+            .background(if (onOwnBubble || colors.dark) Color.Black.copy(alpha = 0.2f) else tint.copy(alpha = 0.08f))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         Box(Modifier.width(4.dp).fillMaxHeight().background(tint))
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             Text(whoSent(senderId, senderName), color = tint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(preview, color = colors.foreground.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(preview, color = if (onOwnBubble) Color.White else colors.foreground.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 /** The day over its messages: a soft pill, small capitals. */
 @Composable
-fun DayChip(at: Long) {
-    Box(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+fun DayChip(at: Long, top: Dp = 16.dp) {
+    Box(Modifier.fillMaxWidth().padding(top = top, bottom = 4.dp), contentAlignment = Alignment.Center) {
         Text(
             chatDay(at).uppercase(),
             Modifier.clip(Pill).background(colors.panel.copy(alpha = 0.85f)).padding(horizontal = 12.dp, vertical = 5.dp),
@@ -396,7 +521,7 @@ fun DayChip(at: Long) {
 
 /** At the top of the chat: who can read it, and the way to get earlier history back. */
 @Composable
-fun ScopeCard(name: String, onAskHistory: () -> Unit) {
+fun ScopeCard(name: String, waiting: Boolean, canAsk: Boolean, onAsk: () -> Unit, onStop: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
             .clip(Squircle(22.dp)).background(colors.panel.copy(alpha = 0.94f)).padding(14.dp),
@@ -409,14 +534,19 @@ fun ScopeCard(name: String, onAskHistory: () -> Unit) {
                 Text("Sealed for this phone and $name, and never off this Wi-Fi.", fontSize = 13.sp, lineHeight = 18.sp, color = colors.muted)
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier.fillMaxWidth().clip(Pill).background(colors.chipOn).clickable(onClick = onAskHistory).padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Ico.History, null, Modifier.size(16.dp), tint = colors.chipOnInk)
-            Spacer(Modifier.width(8.dp))
-            Text("Ask for your earlier messages", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.chipOnInk)
+        // Only with a history to ask for; once asked, the same button stops the request.
+        if (canAsk || waiting) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(Pill).background(if (waiting) colors.field else colors.chipOn)
+                    .clickable(onClick = if (waiting) onStop else onAsk).padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val ink = if (waiting) colors.foreground else colors.chipOnInk
+                Icon(if (waiting) Ico.Close else Ico.History, null, Modifier.size(16.dp), tint = ink)
+                Spacer(Modifier.width(8.dp))
+                Text(if (waiting) "Stop asking" else "Ask for your earlier messages", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ink)
+            }
         }
     }
 }

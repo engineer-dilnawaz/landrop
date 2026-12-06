@@ -136,14 +136,29 @@ class Node(private val context: Context, private val notify: Notifier) {
 
     /**
      * Adds a LANDrop by its address, for a Wi-Fi where Bonjour isn't heard (and the emulator, which can't hear it).
-     * True when one answered there.
+     * The id of the one that answered there, or null when none did.
      */
-    suspend fun addByAddress(address: String): Boolean = withContext(loop) {
+    suspend fun addByAddress(address: String): String? = withContext(loop) {
         val url = if (address.startsWith("http")) address.trimEnd('/') else "http://${address.trim()}".let { if (Regex(":\\d+$").containsMatchIn(it)) it else "$it:4545" }
-        val health = Net.health(url, 3_000) ?: return@withContext false
-        val id = health.id ?: return@withContext false
+        val health = Net.health(url, 3_000) ?: return@withContext null
+        val id = health.id ?: return@withContext null
         discovery.hear(Seen(id, health.host.removeSuffix(".local"), url, health.protocolVersion, null))
-        true
+        id
+    }
+
+    /**
+     * This phone's own address on the Wi-Fi, like http://192.168.0.42:4545, for another device to join it by: the
+     * first private IPv4 address of an interface that's up, Wi-Fi first. Null while the server isn't up or there's
+     * no such network.
+     */
+    fun address(): String? {
+        val port = _port.value.takeIf { it > 0 } ?: return null
+        val ip = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && !it.isLoopback }
+            .sortedByDescending { it.name.startsWith("wlan") }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is java.net.Inet4Address && it.isSiteLocalAddress } ?: return null
+        return "http://${ip.hostAddress}:$port"
     }
 
     /** Everything the Devices screen lists: LANDrops here now, and paired ones here or away. */
