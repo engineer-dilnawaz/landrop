@@ -99,7 +99,8 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
     val toaster = remember { Toaster() }
     val views by node.pairing.views.collectAsStateWithLifecycle()
     val incoming = views.values.filter { it.stage == PairView.Stage.Incoming }
-    go.alerts = incoming.size
+    val asks by node.paired.asks.collectAsStateWithLifecycle()
+    go.alerts = incoming.size + asks.size
     val unread = query(node, 0) { node.store.paired().sumOf { node.store.unread(pairChatId(it.id)) } }
 
     // What this phone copies is noted for the Clipboard tab: on coming to the front, and while open.
@@ -112,6 +113,9 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
         manager.addPrimaryClipChangedListener(listener)
         onDispose { manager.removePrimaryClipChangedListener(listener) }
     }
+
+    // How a history this phone asked for ended.
+    LaunchedEffect(Unit) { node.paired.historyNews.collect { toaster.show(it.text, alert = it.alert) } }
 
     // A notification's destination.
     LaunchedEffect(route.value) {
@@ -143,7 +147,7 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
                         TabBar(tab, unread, Modifier.align(Alignment.BottomCenter)) { tab = it }
                     }
                 }
-                composable("notifications") { NotificationsScreen(node, incoming, go) }
+                composable("notifications") { NotificationsScreen(node, incoming, asks.values.toList(), go) }
                 composable("settings") { SettingsScreen(node, go) }
                 composable("chat/{chatId}") { entry ->
                     val chatId = entry.arguments?.getString("chatId") ?: return@composable

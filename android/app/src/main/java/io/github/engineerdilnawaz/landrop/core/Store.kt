@@ -188,6 +188,11 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
         return added
     }
 
+    /** The other side's word that they sent each of their messages in a chat, by message id: given back with a history. */
+    fun vouches(chatId: String): Map<String, String> =
+        readableDatabase.rawQuery("SELECT id, vouch FROM messages WHERE chat_id = ? AND vouch IS NOT NULL", arrayOf(chatId))
+            .use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) } }
+
     fun deleteMessage(id: String) {
         writableDatabase.delete("messages", "id = ?", arrayOf(id))
         changed()

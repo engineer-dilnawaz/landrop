@@ -52,6 +52,7 @@ class Node(private val context: Context, private val notify: Notifier) {
             }
         },
         onUnreachable = {},
+        onHistoryAsk = notify::historyRequest,
     )
     private val server = PeerServer(
         loop, pairing, paired,
@@ -66,6 +67,7 @@ class Node(private val context: Context, private val notify: Notifier) {
         started = true
         scope.launch(Dispatchers.IO) { avatars.load() }
         scope.launch {
+            paired.loadAsks()
             _port.value = server.start()
             announce()
             discovery.start()
@@ -152,4 +154,5 @@ class Node(private val context: Context, private val notify: Notifier) {
 interface Notifier {
     fun message(message: Message, from: PairedDevice)
     fun pairRequest(view: PairView)
+    fun historyRequest(from: PairedDevice)
 }

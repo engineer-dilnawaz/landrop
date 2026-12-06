@@ -62,6 +62,20 @@ val wire = Json {
     val vouch: String? = null,
 )
 @Serializable data class WireClip(val id: String, val text: String, val at: Long)
+/** A message of a restored history: either side may have sent it, so it says who, by long-term device id. */
+@Serializable data class HistoryMessage(
+    val id: String,
+    val senderId: String,
+    val createdAt: Long,
+    val text: String? = null,
+    val attachment: WireAttachment? = null,
+    val replyTo: ReplyTo? = null,
+    val vouch: String? = null,
+    /** The Wi-Fi it was on in the giver's copy; this phone keeps one history for every Wi-Fi, so it's ignored here. */
+    val network: String? = null,
+    /** The checksum of a file left out because only messages were asked for: part of what the vouch covers. */
+    val fileSha256: String? = null,
+)
 
 @Serializable sealed interface PeerEvent {
     @Serializable @SerialName("message") data class Message(val message: PeerMessage) : PeerEvent
@@ -72,4 +86,9 @@ val wire = Json {
     @Serializable @SerialName("clip:unshare") data class ClipUnshare(val id: String) : PeerEvent
     @Serializable @SerialName("clip:copied") data class ClipCopied(val id: String, val at: Long) : PeerEvent
     @Serializable @SerialName("unpair") data object Unpair : PeerEvent
+    @Serializable @SerialName("history:request") data class HistoryRequest(val requestId: String, val wantFiles: Boolean) : PeerEvent
+    @Serializable @SerialName("history:answer") data class HistoryAnswer(
+        val requestId: String, val allowed: Boolean, val total: Int? = null, val bytes: Long? = null, val files: Int? = null,
+    ) : PeerEvent
+    @Serializable @SerialName("history:batch") data class HistoryBatch(val requestId: String, val messages: List<HistoryMessage>, val done: Boolean) : PeerEvent
 }

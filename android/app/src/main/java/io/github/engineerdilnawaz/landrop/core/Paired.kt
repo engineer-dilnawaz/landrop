@@ -5,11 +5,14 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
 /** A signed request from another LANDrop, as it arrived. */
@@ -28,6 +31,7 @@ class Paired(
     private val onMessage: (Message, PairedDevice) -> Unit,
     private val onClip: (Clip) -> Unit,
     private val onUnreachable: (String) -> Unit,
+    private val onHistoryAsk: (PairedDevice) -> Unit,
 ) {
     private val self get() = store.identity
     private val keys = mutableMapOf<String, ByteArray>()
@@ -180,6 +184,124 @@ class Paired(
         tell(id, PeerEvent.Unpair)
     }
 
+    // ---------- History ----------
+
+    /** This phone's own request for a paired device's copy of the chat, kept so a restart mid-way carries on. */
+    @Serializable data class Asked(val requestId: String, val got: Int = 0, val total: Int? = null, val restored: Int = 0)
+
+    /** A paired device asking for this phone's copy of the chat, waiting for this phone's person to allow it. */
+    @Serializable data class HistoryAsk(val requestId: String, val deviceId: String, val name: String, val total: Int, val at: Long)
+
+    /** How this phone's own request ended, for a toast. */
+    data class HistoryNews(val text: String, val alert: Boolean)
+
+    private val _asks = MutableStateFlow<Map<String, HistoryAsk>>(emptyMap())
+    /** Requests for this phone's copy of a chat, by who asked. Kept, unlike on the laptops: Android ends apps at will. */
+    val asks: StateFlow<Map<String, HistoryAsk>> = _asks
+
+    private fun keepAsks(asks: Map<String, HistoryAsk>) {
+        _asks.value = asks
+        store.setSetting("history_asks", wire.encodeToString(asks.values.toList()))
+    }
+
+    /** Requests still waiting from before the app last ended. */
+    fun loadAsks() {
+        _asks.value = store.setting("history_asks")?.let { runCatching { wire.decodeFromString<List<HistoryAsk>>(it) }.getOrNull() }.orEmpty().associateBy { it.deviceId }
+    }
+
+    private val _historyNews = MutableSharedFlow<HistoryNews>(extraBufferCapacity = 8)
+    val historyNews: SharedFlow<HistoryNews> = _historyNews
+
+    /** The request this phone is waiting on from that device, if any. */
+    fun asked(deviceId: String): Asked? =
+        store.setting("history_asked:$deviceId")?.let { runCatching { wire.decodeFromString(Asked.serializer(), it) }.getOrNull() }
+
+    private fun setAsked(deviceId: String, asked: Asked?) {
+        if (asked == null) store.clearSetting("history_asked:$deviceId")
+        else store.setSetting("history_asked:$deviceId", wire.encodeToString(Asked.serializer(), asked))
+    }
+
+    /**
+     * This phone's person asks a paired device for its copy of the chat; one request at a time. Messages only: files
+     * between devices aren't built on this phone yet, so it never asks for them (and never gives them).
+     */
+    fun askHistory(chatId: String) = scope.launch {
+        val device = device(chatId)
+        if (device.unpaired) return@launch
+        val requestId = UUID.randomUUID().toString()
+        setAsked(device.id, Asked(requestId))
+        tell(device.id, PeerEvent.HistoryRequest(requestId, wantFiles = false))
+    }
+
+    /** What a history gives: the chat's text messages as the other side will store them. */
+    private fun givable(device: PairedDevice): List<HistoryMessage> {
+        val chatId = pairChatId(device.id)
+        val vouches = store.vouches(chatId)
+        val theirId = { id: String? -> if (id == "self") self.id else id }
+        return store.messages(chatId).mapNotNull { m ->
+            val text = m.text?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT_LENGTH } ?: return@mapNotNull null
+            HistoryMessage(
+                id = m.id, senderId = theirId(m.senderId)!!, createdAt = m.createdAt, text = text,
+                replyTo = m.replyTo?.let { it.copy(senderId = theirId(it.senderId)) },
+                // Their own messages go back with their word that they sent them.
+                vouch = if (m.senderId == device.id) vouches[m.id] else null,
+            )
+        }
+    }
+
+    /** This phone's person allowed or declined a paired device's request; allowed, the chat goes in parts, oldest first. */
+    fun answerHistory(deviceId: String, requestId: String, allowed: Boolean) = scope.launch {
+        if (_asks.value[deviceId]?.requestId != requestId) return@launch
+        keepAsks(_asks.value - deviceId)
+        val device = store.byId(deviceId)?.takeIf { !it.unpaired } ?: return@launch
+        if (!allowed) return@launch tell(device.id, PeerEvent.HistoryAnswer(requestId, allowed = false))
+        val messages = givable(device)
+        tell(device.id, PeerEvent.HistoryAnswer(requestId, allowed = true, total = messages.size, bytes = 0, files = 0))
+        // Each part waits in the outbox, so a restart on either side carries on where it stopped. Measured in bytes,
+        // the way the laptops limit what they take in.
+        var batch = mutableListOf<HistoryMessage>()
+        var size = 0
+        messages.forEachIndexed { i, m ->
+            val bytes = wire.encodeToString(HistoryMessage.serializer(), m).encodeToByteArray().size
+            if (batch.isNotEmpty() && size + bytes > HISTORY_BATCH_BYTES) {
+                tell(device.id, PeerEvent.HistoryBatch(requestId, batch, done = false))
+                batch = mutableListOf()
+                size = 0
+            }
+            batch += m
+            size += bytes
+            val last = i == messages.lastIndex
+            if (last || batch.size == HISTORY_BATCH) {
+                tell(device.id, PeerEvent.HistoryBatch(requestId, batch, done = last))
+                batch = mutableListOf()
+                size = 0
+            }
+        }
+    }
+
+    /** Merges part of a history by id: what's already here stays as it is, so asking twice doubles nothing. */
+    private fun merge(device: PairedDevice, messages: List<HistoryMessage>): Int {
+        val chatId = pairChatId(device.id)
+        val ours = { id: String? -> if (id == self.id) "self" else id }
+        var restored = 0
+        for (m in messages) {
+            val senderId = ours(m.senderId)
+            // Only the two of them talk in this chat.
+            if (senderId != "self" && senderId != device.id) continue
+            // Files come in the next version; a message with only a file has nothing to show yet.
+            val text = m.text?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT_LENGTH } ?: continue
+            if (!UUID_PATTERN.matches(m.id) || m.createdAt < 0) continue
+            // Given back as this phone's own: only if this phone's word that it sent it checks.
+            if (senderId == "self" && m.vouch != PairCrypto.vouch(self.ownMessageKey, m.id, m.createdAt, text, m.attachment?.sha256 ?: m.fileSha256)) continue
+            val replyTo = m.replyTo?.let { it.copy(senderId = ours(it.senderId)) }
+            val message = Message(m.id, chatId, senderId, if (senderId == "self") selfName() else device.name, m.createdAt, text, replyTo, delivered = true)
+            if (store.addMessage(message, m.vouch.takeIf { senderId != "self" })) restored++
+        }
+        return restored
+    }
+
+    private fun historyNews(text: String, alert: Boolean = false) = _historyNews.tryEmit(HistoryNews(text, alert))
+
     // ---------- Receiving ----------
 
     /** The paired device a request comes from, proven by its signature over this exact request, heard only once. */
@@ -230,6 +352,30 @@ class Paired(
             is PeerEvent.ClipUnshare -> store.removeClip(event.id, device.id)
             is PeerEvent.ClipCopied -> _copies.update { it + (event.id to (it[event.id].orEmpty() + (device.id to event.at))) }
             PeerEvent.Unpair -> store.unpair(device.id)
+            // Nothing is sent until this phone's person allows it, from Notifications.
+            is PeerEvent.HistoryRequest -> {
+                keepAsks(_asks.value + (device.id to HistoryAsk(event.requestId, device.id, device.name, givable(device).size, System.currentTimeMillis())))
+                onHistoryAsk(device)
+            }
+            // Only answers and parts of the request this phone is waiting on from that device count.
+            is PeerEvent.HistoryAnswer -> {
+                val asked = asked(device.id)?.takeIf { it.requestId == event.requestId } ?: return
+                val total = event.total ?: 0
+                if (!event.allowed || total == 0) {
+                    setAsked(device.id, null)
+                    if (event.allowed) historyNews("${device.name} has no history to send")
+                    else historyNews("${device.name} declined to send your history", alert = true)
+                } else setAsked(device.id, asked.copy(total = total))
+            }
+            is PeerEvent.HistoryBatch -> {
+                val asked = asked(device.id)?.takeIf { it.requestId == event.requestId } ?: return
+                if (event.messages.size > HISTORY_BATCH) return
+                val restored = asked.restored + merge(device, event.messages)
+                if (event.done) {
+                    setAsked(device.id, null)
+                    historyNews(if (restored > 0) "${count(restored)} restored" else "Nothing was missing here, so nothing new was added")
+                } else setAsked(device.id, asked.copy(got = asked.got + event.messages.size, restored = restored))
+            }
         }
     }
 
@@ -242,5 +388,12 @@ class Paired(
         /** How long "typing…" shows after the last word of it, as on the laptops. */
         private const val TYPING_SHOWS_MS = 6_000L
         const val MAX_LIVE_DRAFT = 300
+        /** A history goes in parts of at most this many messages and about this many bytes, as on the laptops. */
+        private const val HISTORY_BATCH = 200
+        private const val HISTORY_BATCH_BYTES = 512 * 1024
+        /** The laptops' MAX_TEXT_LENGTH: a longer message would be refused there. */
+        private const val MAX_TEXT_LENGTH = 64 * 1024
+        private val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        private fun count(n: Int) = if (n == 1) "1 message" else "$n messages"
     }
 }

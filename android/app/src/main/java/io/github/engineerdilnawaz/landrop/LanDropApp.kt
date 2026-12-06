@@ -28,6 +28,7 @@ class LanDropApp : Application(), Notifier {
         manager.createNotificationChannel(NotificationChannel(ON, "LANDrop is on", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
         manager.createNotificationChannel(NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH))
         manager.createNotificationChannel(NotificationChannel(PAIRING, "Pairing requests", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(HISTORY, "Chat history requests", NotificationManager.IMPORTANCE_HIGH))
         node = Node(this, this)
     }
 
@@ -74,9 +75,24 @@ class LanDropApp : Application(), Notifier {
         )
     }
 
+    override fun historyRequest(from: PairedDevice) {
+        if (!node.store.switch("notify", true)) return
+        post(
+            "history:${from.id}".hashCode(),
+            NotificationCompat.Builder(this, HISTORY)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle("${from.name} asks for your chat history")
+                .setContentText("Open LANDrop to allow or decline.")
+                .setContentIntent(open("notifications"))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
     companion object {
         const val ON = "on"
         const val MESSAGES = "messages"
         const val PAIRING = "pairing"
+        const val HISTORY = "history"
     }
 }

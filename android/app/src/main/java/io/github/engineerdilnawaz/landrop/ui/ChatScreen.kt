@@ -113,6 +113,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val pinnedChats = query(node, emptyList()) { node.store.list("pinned_chats") }
     val pinnedIds = query(node, emptyList(), chatId) { node.store.list("pinned_messages:$chatId") }
     val others = query(node, emptyList(), chatId) { node.store.paired().filter { it.id != deviceId && !it.unpaired } }
+    val asked = query(node, null, chatId) { node.paired.asked(deviceId) }
     val heard by node.discovery.heard.collectAsStateWithLifecycle()
     val typing by node.paired.typing.collectAsStateWithLifecycle()
     val name = device?.name.orEmpty()
@@ -192,6 +193,13 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
         node.scope.launch { node.store.setList("pinned_messages:$chatId", if (id in pinnedIds) pinnedIds - id else pinnedIds + id) }
     }
     val soon = { what: String -> toaster.show("$what is coming soon") }
+    val askHistory = {
+        if (unpaired) toaster.show("You're no longer paired with $name. Pair again to ask.", alert = true)
+        else {
+            node.paired.askHistory(chatId)
+            toaster.show("Asked $name. Nothing comes until they allow it.")
+        }
+    }
 
     BackHandler(picked.isNotEmpty() || searching) {
         if (picked.isNotEmpty()) picked = emptySet() else { searching = false; search = "" }
@@ -261,8 +269,19 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                             onQuote = ::jumpTo,
                         )
                         is Line.Day -> DayChip(row.at)
-                        Line.Scope -> ScopeCard(name) { soon("Getting your history back") }
+                        Line.Scope -> ScopeCard(name, askHistory)
                     }
+                }
+            }
+
+            // A history this phone asked for: waiting to be allowed, then coming in, as on the laptops.
+            asked?.let { a ->
+                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (a.total == null) "Waiting for $name to allow it" else "Getting history… ${a.got} of ${a.total}",
+                        Modifier.clip(Pill).background(colors.panel.copy(alpha = 0.94f)).padding(horizontal = 12.dp, vertical = 5.dp),
+                        fontSize = 13.sp, color = colors.muted,
+                    )
                 }
             }
 
@@ -288,7 +307,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
         name = name, pinned = chatId in pinnedChats, unpaired = unpaired,
         onDismiss = { menu = false },
         onFiles = { go.files(chatId) },
-        onAskHistory = { soon("Getting your history back") },
+        onAskHistory = askHistory,
         onPin = ::togglePinChat,
         onClose = { go.back() },
         onClear = { ask = Ask.Clear },
