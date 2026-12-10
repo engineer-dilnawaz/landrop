@@ -492,6 +492,11 @@ export interface Message {
   replyTo?: ReplyPreview;
   /** Removed for everyone: what it said and carried is gone, and it shows as "This message was deleted". */
   deleted?: true;
+  /**
+   * Its file was removed by the host to free up space: the message stays, without the file, and shows as "Photo removed by
+   * Mac to free up space". `by` is the device that removed it; `name` and `mimeType` are what the file was.
+   */
+  removed?: { by: string; name: string; mimeType: string };
 }
 
 const ReplyToIdSchema = z.string().uuid().optional();
@@ -737,7 +742,8 @@ export interface AppNotification {
     | "history-allowed"
     | "history-declined"
     | "history-restored"
-    | "history-sent";
+    | "history-sent"
+    | "files-removed";
   /** Who joined, copied, stopped sharing, asks to pair, or the paired laptop a history request is with. */
   deviceId: string;
   /** The start of the clipboard entry it's about; for pairing and history, the other laptop's name (it isn't a device here). */
@@ -745,6 +751,8 @@ export interface AppNotification {
   /** Where tapping it goes: an address in the app, like "#/clipboard" or "#/chat/<id>". */
   link: string;
   read: boolean;
+  /** files-removed: how many files went. */
+  count?: number;
 }
 
 /**
@@ -771,7 +779,7 @@ export interface HistoryLog {
 }
 
 /** A notification in words, with each device's current name. */
-export function describeNotification(n: Pick<AppNotification, "kind" | "deviceId" | "excerpt">, nameOf: (deviceId: string) => string): string {
+export function describeNotification(n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "count">, nameOf: (deviceId: string) => string): string {
   const who = nameOf(n.deviceId);
   const quoted = n.excerpt ? ` “${n.excerpt}”` : " your shared entry";
   switch (n.kind) {
@@ -806,6 +814,9 @@ export function describeNotification(n: Pick<AppNotification, "kind" | "deviceId
       return `Your chat history from ${n.excerpt ?? who} is back`;
     case "history-sent":
       return `Your chat history reached ${n.excerpt ?? who}`;
+    // The excerpt is the chat's name, or how many chats, like "3 chats".
+    case "files-removed":
+      return `${who} removed ${n.count === 1 ? "a file" : `${n.count ?? "some"} files`} from ${n.excerpt ?? "your chats"} to free up space`;
   }
 }
 
@@ -814,6 +825,55 @@ export const MAX_NOTIFICATIONS = 100;
 
 /** Shared clipboard entries kept by the host; older ones drop off. */
 export const MAX_SHARED_CLIPS = 100;
+
+// ---------- Storage (Settings → Storage, on the host) ----------
+
+/** What LANDrop keeps on the host computer, in bytes. The host's own app adds its clipboard history and cache. */
+export interface StorageReport {
+  /** This Wi-Fi's shared files, split by kind, and its chats' database and profile photos. */
+  photosVideos: number;
+  documents: number;
+  chats: number;
+  profilePhotos: number;
+  /** Chats with files stored on the host, biggest first. Only chats the host's own device is in. */
+  byChat: { chatId: string; bytes: number; files: number }[];
+  /**
+   * What "Delete files older than" would free, for each choice: all of them, and what one press removes (the oldest
+   * MAX_STORAGE_REMOVE), which is less when there are more than that.
+   */
+  olderThan: { days: StorageAge; files: number; bytes: number; removable: { files: number; bytes: number } }[];
+  /** The other Wi-Fi networks' kept data: chats and files from networks this computer isn't on now. */
+  otherNetworks: { count: number; bytes: number };
+}
+
+export const STORAGE_AGES = [30, 90, 180] as const;
+export type StorageAge = (typeof STORAGE_AGES)[number];
+
+/** One stored file of a chat, as Manage storage lists it. */
+export interface StorageFile {
+  messageId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  createdAt: number;
+  senderId: string;
+}
+
+/** Most files one removal may name, or remove by age: the rest wait for the next press. */
+export const MAX_STORAGE_REMOVE = 1000;
+
+/** Removes the chosen files, or every file older than `olderThanDays`, for everyone. */
+export const StorageRemoveRequestSchema = z.union([
+  z.object({ messageIds: z.array(z.string().uuid()).min(1).max(MAX_STORAGE_REMOVE) }),
+  z.object({ olderThanDays: z.union([z.literal(30), z.literal(90), z.literal(180)]) }),
+]);
+export type StorageRemoveRequest = z.input<typeof StorageRemoveRequestSchema>;
+
+/** What a removal freed. */
+export interface StorageRemoved {
+  files: number;
+  bytes: number;
+}
 
 // ---------- WebSocket: server -> client ----------
 
@@ -867,6 +927,8 @@ export type ServerEvent =
   | { type: "clip:copied"; id: string; copy: ClipCopy }
   /** To everyone: someone opened LANDrop from the join QR code. */
   | { type: "qr:scanned"; scans: number }
+  /** To the host device measuring storage: how many files it has looked at so far. */
+  | { type: "storage:progress"; files: number }
   /** The host went on or off a VPN. */
   | { type: "vpn"; on: boolean }
   /** To everyone: a device changed its profile photo. */
@@ -885,6 +947,8 @@ export type ServerEvent =
   | { type: "chat:cleared"; chatId: string; before: number }
   | { type: "message:created"; message: Message }
   | { type: "message:updated"; message: Message }
+  /** To a chat's members: several of its messages changed at once (files the host removed to free up space). */
+  | { type: "messages:updated"; chatId: string; messages: Message[] }
   | { type: "message:deleted"; messageId: string; chatId: string }
   /** Deleted for this device only (the Wi-Fi Lounge): it leaves its chat here, and nobody else's. */
   | { type: "message:hidden"; messageId: string; chatId: string }
@@ -964,6 +1028,16 @@ export const routes = {
   peerFile: (id: string) => `${API_PREFIX}/peer/files/${id}`,
   /** This laptop's own profile photo, for the LANDrops that hear it. */
   peerAvatar: `${API_PREFIX}/peer/avatar`,
+  /** GET (host only) → StorageReport; sends storage:progress to the asking device while it measures. */
+  storage: `${API_PREFIX}/storage`,
+  /** GET (host only) → { files: StorageFile[] }: a chat's stored files, biggest first. */
+  storageChat: (chatId: string) => `${API_PREFIX}/storage/chats/${chatId}`,
+  /** POST StorageRemoveRequest (host only) → StorageRemoved: removes files for everyone, leaving their messages. */
+  storageRemove: `${API_PREFIX}/storage/remove`,
+  /** POST (host only) → StorageRemoved: deletes the chats and files kept for Wi-Fi networks other than this one. */
+  storageOtherNetworks: `${API_PREFIX}/storage/other-networks`,
+  /** GET → 204 with Clear-Site-Data "cache": the browser drops its cached pages and pictures of LANDrop, nothing else. */
+  clearCache: `${API_PREFIX}/clear-cache`,
   /** POST RenameNetworkDeviceRequest (host only) → 200: names a device the last scan found. */
   networkName: `${API_PREFIX}/network/name`,
   ws: `${API_PREFIX}/ws`,

@@ -38,6 +38,11 @@ contextBridge.exposeInMainWorld("landrop", {
       return () => void ipcRenderer.removeListener("clipboard:state", handler);
     },
   },
+  /** What this app keeps besides the chats: its clipboard history and cache, in bytes. The main process answers only the chat window. */
+  storage: {
+    get: (): Promise<{ clipboard: number; cache: number } | undefined> => ipcRenderer.invoke("storage:get"),
+    clearCache: (): Promise<void> => ipcRenderer.invoke("storage:clear-cache"),
+  },
   // Only the host's own chat window gets these; guests' browsers have no `window.landrop`.
   notifications: {
     get: (): Promise<{ notifications: boolean; previews: boolean }> => ipcRenderer.invoke("notifications:get"),

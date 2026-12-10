@@ -98,6 +98,7 @@ enum class FileState { Ready, Sending, Failed, Offline }
  */
 fun previewOf(m: Message, a: Attach?): String {
     if (m.deleted) return if (m.senderId == "self") "🚫 You deleted this message" else "🚫 This message was deleted"
+    m.attachment?.takeIf { it.removed }?.let { return "🚫 ${removedWhat(it)} removed from this phone" }
     val what = when (a) {
         is Attach.Photo -> if (a.gif) "🎞️ GIF" else "📷 Photo"
         is Attach.Video -> "🎥 Video (${clock(a.seconds)})"

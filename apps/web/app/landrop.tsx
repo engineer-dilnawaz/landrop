@@ -77,6 +77,7 @@ import { MAX_PINNED_CHATS, pinChat, unpinChat, usePins } from "./pins";
 import { ConfirmRemoveSheet, ForwardSheet, SelectionBar, type FilterChip, type SelectionActions } from "./selection";
 import { activeFilters, pickWith, selectFilters } from "./select-filters";
 import { groupAlbums, tileKind } from "./albums";
+import { removedText } from "./bubble";
 import { Settings, SettingsDetail, liveTyping, uploadsUnderCap, type SettingsPage } from "./settings";
 import { TYPING_SHOWS_MS, typingLabel, useTypingSender, type Typist } from "./typing";
 import { Sidebar } from "./sidebar";
@@ -161,6 +162,8 @@ interface State {
   self?: Device;
   token?: string;
   isHost: boolean;
+  /** Files the host has looked at so far while measuring its storage. */
+  storageScanned?: number;
   /** The host machine is on a VPN: devices may stop finding each other while it is. */
   vpn: boolean;
   online: Device[];
@@ -344,6 +347,8 @@ function reducer(state: State, action: Action): State {
       };
     case "qr:scanned":
       return { ...state, qrScans: e.scans };
+    case "storage:progress":
+      return { ...state, storageScanned: e.files };
     case "vpn":
       return { ...state, vpn: e.on };
     case "pong":
@@ -392,6 +397,11 @@ function reducer(state: State, action: Action): State {
         return { ...state, messages, notice: `“${a.name}” stopped: ${sender} went offline.`, noticeAt: at };
       }
       return { ...state, messages };
+    }
+    // Several at once: files the host removed to free up space, each now a placeholder.
+    case "messages:updated": {
+      const changed = new Map(e.messages.map((m) => [m.id, m]));
+      return { ...state, messages: state.messages.map((m) => changed.get(m.id) ?? m) };
     }
     // Deleted for this device only (the Lounge): it simply leaves this chat.
     case "message:hidden":
@@ -538,6 +548,13 @@ export default function LanDrop() {
   const pins = usePins();
   /** What the chat everyone shares is called; anyone can rename it and every device sees it. */
   const loungeName = state.meta[GROUP_CHAT_ID]?.name ?? DEFAULT_LOUNGE_NAME;
+  /** A chat's name in Settings → Storage: the Lounge's, a group's, or the other person's. */
+  const storageChatTitle = (id: string) => {
+    if (id === GROUP_CHAT_ID) return loungeName;
+    const members = chatMembers(id);
+    const other = Array.isArray(members) ? members.find((m) => m !== state.self?.id) : undefined;
+    return state.groups[id]?.name ?? (other && state.devices[other]?.name) ?? "Chat";
+  };
   const [renamingLounge, setRenamingLounge] = useState(false);
   /** The laptop being paired with from this one, and its request once sent. */
   const [pairingWith, setPairingWith] = useState<{ id: string; name: string; requestId?: string }>();
@@ -2033,6 +2050,15 @@ export default function LanDrop() {
                   .then((health) => health.version)
               }
               paired={state.isHost && pairedSettings ? { settings: pairedSettings, onChange: (change) => void changePairedSettings(change) } : undefined}
+              storage={{
+                isHost: state.isHost,
+                api,
+                serverBase: serverBase(),
+                scanned: state.storageScanned,
+                chatTitle: storageChatTitle,
+                onOpenClipboard: () => goTo("clipboard"),
+                onNotice: (notice, done) => dispatch({ type: "notice", notice, done }),
+              }}
               onBack={() => setSettingsPage(undefined)}
             />
           ) : activeChat ? (
@@ -2467,6 +2493,7 @@ export default function LanDrop() {
 /** One-line description of a message for the chat list. */
 function messagePreview(m: Message): string {
   if (m.deleted) return "🚫 This message was deleted";
+  if (m.removed) return `🚫 ${removedText(m.removed)}`;
   if (m.text) return m.text.replace(/\s+/g, " ");
   const a = m.attachment!;
   const kind = previewKind(a);

@@ -22,6 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +50,9 @@ fun SettingsScreen(node: Node, go: Go, modifier: Modifier = Modifier) {
     val notify = switchSetting(node, "notify", true)
     val live = switchSetting(node, "live_typing", false)
     val paired = query(node, 0) { node.store.paired().size }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var used by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Long?>(null) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { used = io.github.engineerdilnawaz.landrop.core.measureStorage(context, node.store).total }
 
     Column(modifier.fillMaxSize().background(colors.panel)) {
         Header("Settings")
@@ -100,19 +105,10 @@ fun SettingsScreen(node: Node, go: Go, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(12.dp))
 
-            // About: the one wide tile, since it's read more than tapped.
-            Row(
-                Modifier.fillMaxWidth().clip(Squircle(24.dp)).background(colors.bar).clickable { go.settings("about") }.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TileIcon(Ico.Info, Color(0xFF475569))
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("About LANDrop", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
-                    Text("Version ${BuildConfig.VERSION_NAME} · What's new and updates", fontSize = 13.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Icon(Ico.ArrowRight, null, Modifier.size(18.dp), tint = colors.muted)
-            }
+            // Storage and About: wide tiles, since they're read more than tapped.
+            WideTile(Ico.Storage, Color(0xFF0891B2), "Storage", used?.let { "${bytes(it)} used · Free up space" } ?: "What LANDrop keeps on this phone") { go.settings("storage") }
+            Spacer(Modifier.height(12.dp))
+            WideTile(Ico.Info, Color(0xFF475569), "About LANDrop", "Version ${BuildConfig.VERSION_NAME} · What's new and updates") { go.settings("about") }
 
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Ico.Lock, null, Modifier.size(14.dp), tint = colors.muted)
@@ -140,6 +136,23 @@ private fun HeroButton(icon: ImageVector, label: String, modifier: Modifier, onC
         Icon(icon, null, Modifier.size(20.dp), tint = colors.chipOnInk)
         Spacer(Modifier.height(4.dp))
         Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A tile the width of the page: its icon, its name and what it says now, and an arrow. */
+@Composable
+private fun WideTile(icon: ImageVector, tint: Color, title: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(Squircle(24.dp)).background(colors.bar).clickable(onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TileIcon(icon, tint)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+            Text(value, fontSize = 13.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Ico.ArrowRight, null, Modifier.size(18.dp), tint = colors.muted)
     }
 }
 

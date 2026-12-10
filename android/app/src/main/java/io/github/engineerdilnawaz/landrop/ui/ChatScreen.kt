@@ -563,7 +563,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             ) {
                 items(rows.size, key = { rows[it].key }, contentType = { rows[it]::class }) { i ->
                     when (val row = rows[i]) {
-                        is Line.Msg -> if (row.m.deleted) DeletedBubble(row.m, row.first) { ChatFace(row.m, lounge, name, device?.face ?: deviceId, deviceId) } else ChatBubble(
+                        is Line.Msg -> if (row.m.deleted || row.m.attachment?.removed == true) DeletedBubble(row.m, row.first) { ChatFace(row.m, lounge, name, device?.face ?: deviceId, deviceId) } else ChatBubble(
                             m = row.m,
                             theyRead = theyRead,
                             first = row.first,

@@ -26,11 +26,13 @@ const svg = (path: ReactNode) => (
 );
 const LinkIcon = () => svg(<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />);
 const HistoryIcon = () => svg(<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" />);
+const StorageIcon = () => svg(<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6" />);
 const JoinedIcon = () => svg(<path d="M15 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6M19 8v6M22 11h-6" />);
 
 /** What kind of thing happened, for the line under it, and the badge on the face. */
 function category(kind: Kind): { label: string; icon: ReactNode } {
   if (kind === "joined") return { label: "New device", icon: <JoinedIcon /> };
+  if (kind === "files-removed") return { label: "Storage", icon: <StorageIcon /> };
   if (kind.startsWith("clip")) return { label: "Clipboard", icon: <ClipboardIcon size={12} /> };
   if (kind.startsWith("pair")) return { label: "Pairing", icon: <LinkIcon /> };
   return { label: "Chat history", icon: <HistoryIcon /> };

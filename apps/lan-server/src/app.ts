@@ -68,6 +68,7 @@ import { verifyAssertion, verifyRegistration } from "./passkey.js";
 import type { ContactsStore, PairedDevice } from "./contacts.js";
 import type { Discovery, Seen } from "./discovery.js";
 import { registerPairing } from "./pairing.js";
+import { registerStorage } from "./storage.js";
 import { PEER_CONTENT_TYPE, registerPaired } from "./paired.js";
 
 export interface AppOptions {
@@ -195,7 +196,7 @@ export async function buildApp({
     for (const [socket, s] of sessions) if (s.device.id === deviceId && socket.readyState === socket.OPEN) socket.send(data);
   };
   /** Adds to a device's Notifications tab, tells its open tabs, and the host app when it's this computer's own. */
-  const notifyDevice = (deviceId: string, n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "link">) => {
+  const notifyDevice = (deviceId: string, n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "link" | "count">) => {
     const notification = store.notify(deviceId, n);
     sendToDevice(deviceId, { type: "notification:created", notification });
     if (hostDeviceIds.has(deviceId)) {
@@ -1142,6 +1143,21 @@ export async function buildApp({
     }
     broadcast({ type: "presence:update", online: online() });
     return { devices: merged };
+  });
+
+  registerStorage(app, {
+    store,
+    dataDir,
+    networkId,
+    hostSession: (request) => {
+      const session = authenticate(request);
+      if (!session.host) throw new HttpError(403, "Only the host computer can manage its storage");
+      return session;
+    },
+    sendToDevice,
+    broadcast,
+    notifyDevice,
+    hostDeviceIds,
   });
 
   // ---------- Moving a device to another address of this LANDrop ----------

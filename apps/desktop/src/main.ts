@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
 import { homedir, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { joinUrls, type StorageProblem } from "@landrop/lan-server/app";
@@ -282,6 +282,15 @@ async function start() {
   });
   ipcMain.handle("clipboard:clear", (event) => {
     if (fromChat(event)) copied.clear();
+  });
+  // Settings → Storage: what this app keeps besides the chats, which the host measures itself.
+  ipcMain.handle("storage:get", async (event) => {
+    if (!fromChat(event)) return undefined;
+    const clipboard = await stat(join(app.getPath("userData"), "clipboard.json")).then((s) => s.size, () => 0);
+    return { clipboard, cache: await session.defaultSession.getCacheSize() };
+  });
+  ipcMain.handle("storage:clear-cache", async (event) => {
+    if (fromChat(event)) await session.defaultSession.clearCache();
   });
   ipcMain.handle("guest:leave", (event) => {
     if (event.sender === guest?.bar.webContents) closeGuest();

@@ -630,7 +630,22 @@ fun ScopeCard(name: String, waiting: Boolean, canAsk: Boolean, onAsk: () -> Unit
     }
 }
 
-/** A message removed for everyone: only that it was there stays, in its place, with nothing to reply to, copy or open. */
+/** What a removed file was, in a word: "Photo", "Video", "Voice message", or its name. */
+fun removedWhat(a: io.github.engineerdilnawaz.landrop.core.Attachment): String {
+    val mime = a.mimeType.lowercase()
+    return when {
+        mime == "image/gif" -> "GIF"
+        mime.startsWith("image/") -> "Photo"
+        mime.startsWith("video/") -> "Video"
+        mime.startsWith("audio/") && a.name.startsWith("Voice message") -> "Voice message"
+        else -> "“${a.name}”"
+    }
+}
+
+/**
+ * A message removed for everyone, or whose file was removed from this phone to free up space: only that it was there
+ * stays, in its place, with nothing to reply to, copy or open.
+ */
 @Composable
 fun DeletedBubble(m: Message, first: Boolean, avatar: (@Composable () -> Unit)? = null) {
     val mine = m.senderId == "self"
@@ -654,7 +669,9 @@ fun DeletedBubble(m: Message, first: Boolean, avatar: (@Composable () -> Unit)? 
                 .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
         ) {
             Text(
-                if (mine) "You deleted this message" else "This message was deleted", Modifier.padding(end = room),
+                m.attachment?.takeIf { it.removed }?.let { "${removedWhat(it)} removed from this phone to free up space" }
+                    ?: if (mine) "You deleted this message" else "This message was deleted",
+                Modifier.padding(end = room),
                 style = chatText, fontStyle = FontStyle.Italic, color = ink,
             )
             Box(Modifier.align(Alignment.BottomEnd).offset(y = 2.dp)) {

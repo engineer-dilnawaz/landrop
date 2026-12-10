@@ -68,6 +68,22 @@ interface Gesture {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+/** A file the host removed to free up space, in words: "Photo removed by Mac to free up space", or without who. */
+export function removedText(removed: NonNullable<Message["removed"]>, by?: string): string {
+  const kind = previewKind({ mimeType: removed.mimeType, size: 0 });
+  const what =
+    removed.mimeType === "image/gif"
+      ? "GIF"
+      : kind === "image"
+        ? "Photo"
+        : kind === "video"
+          ? "Video"
+          : kind === "audio" && removed.name.startsWith("Voice message")
+            ? "Voice message"
+            : `“${removed.name}”`;
+  return `${what} removed${by ? ` by ${by}` : ""} to free up space`;
+}
+
 export function Bubble({
   message,
   nameOf,
@@ -206,8 +222,9 @@ export function Bubble({
     },
   };
 
-  // Removed for everyone: only that it was there stays, with nothing to reply to, copy or open.
-  if (message.deleted) {
+  // Removed for everyone, or its file removed by the host to free up space: only that it was there stays, with
+  // nothing to reply to, copy or open.
+  if (message.deleted || message.removed) {
     return (
       <div id={`message-${message.id}`} className={`relative flex items-center gap-2 ${own ? "flex-row-reverse justify-start" : "justify-start"}`}>
         {avatar && <span className="shrink-0 self-start">{avatar}</span>}
@@ -217,7 +234,13 @@ export function Bubble({
             own ? "bg-bubble-out text-bubble-out-ink" : "bg-bubble-in text-foreground"
           }`}
         >
-          <span className="italic">{own ? "You deleted this message" : "This message was deleted"}</span>
+          <span className="italic">
+            {message.removed
+              ? removedText(message.removed, nameOf(message.removed.by, "the host"))
+              : own
+                ? "You deleted this message"
+                : "This message was deleted"}
+          </span>
           <span className="ml-auto">
             <Meta at={message.createdAt} own={false} />
           </span>

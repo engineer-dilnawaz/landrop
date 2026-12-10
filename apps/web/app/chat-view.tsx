@@ -1060,8 +1060,8 @@ const MessageRow = memo(function MessageRow({
       selected={selected}
       highlighted={highlighted}
       // A deleted message can't be picked: there's nothing left to copy, forward or delete.
-      onToggle={() => !m.deleted && actions.onToggle(m)}
-      onHold={() => !m.deleted && actions.onLongPress(m)}
+      onToggle={() => !m.deleted && !m.removed && actions.onToggle(m)}
+      onHold={() => !m.deleted && !m.removed && actions.onLongPress(m)}
       label={`Select message from ${nameOf(m.senderId, m.senderName)}`}
     >
       <Bubble

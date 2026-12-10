@@ -21,9 +21,10 @@ import { useInstallApp } from "./install-app";
 import { CropSheet } from "./crop-sheet";
 import { deviceDetails, deviceLines } from "./device-details";
 import { AVATARS, AvatarArt, avatarPicture,  type AvatarId } from "./avatars";
-import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, formatBytes, ICON_BUTTON, ImageIcon, InfoIcon, InstallIcon, Logo, NewChatIcon, PeopleIcon, RestartIcon, Segmented, Sheet, Spinner, SunIcon, TEXT_BUTTON, TickIcon, UserIcon } from "./ui";
+import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, formatBytes, ICON_BUTTON, ImageIcon, InfoIcon, InstallIcon, Logo, NewChatIcon, PeopleIcon, RestartIcon, Segmented, StorageIcon, Sheet, Spinner, SunIcon, TEXT_BUTTON, TickIcon, UserIcon } from "./ui";
 import { ReleaseNotes, type UpdateState } from "./host-update";
 import { releaseFor } from "./whats-new";
+import { StoragePage } from "./storage";
 
 export type Theme = "system" | "light" | "dark";
 
@@ -105,13 +106,14 @@ const THEMES = [
 const useTheme = () => useSyncExternalStore(subscribe, readTheme, (): Theme => "system");
 
 /** WhatsApp-style settings, shown in the list column. Sections get added here as features land. */
-export type SettingsPage = "profile" | "appearance" | "chats" | "notifications" | "feedback" | "about";
+export type SettingsPage = "profile" | "appearance" | "chats" | "notifications" | "storage" | "feedback" | "about";
 
 const PAGES: { id: SettingsPage; label: string; hint: string; icon: ReactNode }[] = [
   { id: "profile", label: "Profile", hint: "Your name and avatar", icon: <PeopleIcon /> },
   { id: "appearance", label: "Appearance", hint: "Light, dark or follow this device", icon: <SunIcon /> },
   { id: "chats", label: "Chats", hint: "Live typing, sending files, paired chats and how chats look", icon: <ChatsIcon /> },
   { id: "notifications", label: "Notifications", hint: "Alerts for new messages", icon: <BellIcon /> },
+  { id: "storage", label: "Storage", hint: "What LANDrop keeps, and freeing up space", icon: <StorageIcon /> },
   { id: "feedback", label: "Send feedback", hint: "Report a problem or suggest an idea", icon: <NewChatIcon /> },
   { id: "about", label: "About LANDrop", hint: "Version, what's new and updates", icon: <InfoIcon size={24} /> },
 ];
@@ -211,9 +213,12 @@ export function SettingsDetail({
   onFeedback,
   onHostVersion,
   paired,
+  storage,
   onBack,
 }: {
   page: SettingsPage;
+  /** What the Storage page needs: whether this is the host, and how to reach it. */
+  storage: Parameters<typeof StoragePage>[0];
   /** This laptop's own window only: how paired chats' history shows, and how Pair confirms. */
   paired?: { settings: PairedSettings; onChange: (change: Partial<PairedSettings>) => void };
   selfName?: string;
@@ -244,6 +249,7 @@ export function SettingsDetail({
           {page === "appearance" && <AppearancePage />}
           {page === "chats" && <ChatLooks paired={paired} />}
           {page === "notifications" && <HostNotifications />}
+          {page === "storage" && <StoragePage {...storage} />}
           {page === "feedback" && <FeedbackPage onSend={onFeedback} />}
           {page === "about" && <AboutPage onHostVersion={onHostVersion} />}
         </div>

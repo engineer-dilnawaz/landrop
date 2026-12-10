@@ -67,6 +67,11 @@ declare global {
         clear(): Promise<void>;
         onState(listener: (state: CopiedHistory) => void): () => void;
       };
+      /** What the host app keeps besides the chats: its clipboard history and its cache. */
+      storage?: {
+        get(): Promise<{ clipboard: number; cache: number } | undefined>;
+        clearCache(): Promise<void>;
+      };
     };
   }
 }

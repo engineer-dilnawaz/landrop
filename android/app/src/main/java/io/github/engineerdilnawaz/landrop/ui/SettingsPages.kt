@@ -69,6 +69,7 @@ fun SettingsPage(node: Node, page: String, go: Go) {
         "appearance" -> "Appearance"
         "chats" -> "Chats"
         "notifications" -> "Notifications"
+        "storage" -> "Storage"
         else -> "Settings"
     }
     Column(Modifier.fillMaxSize().background(colors.panel)) {
@@ -78,6 +79,7 @@ fun SettingsPage(node: Node, page: String, go: Go) {
                 "appearance" -> AppearancePage(node)
                 "chats" -> ChatsSettingsPage(node)
                 "notifications" -> NotificationsPage(node)
+                "storage" -> StoragePage(node, go)
             }
             Spacer(Modifier.height(32.dp))
         }

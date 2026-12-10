@@ -44,6 +44,7 @@ data class Message(
  * A message's file, as the laptops keep one: "uploading" until its bytes are here and match `sha256` (this phone's
  * own: until they're copied in), then "ready"; "failed" when this phone's own couldn't be read. `source` is where this
  * phone's own came from, to try again; `ratio` and `seconds` are worked out here, for drawing it, and never sent.
+ * "removed" when it was removed from this phone to free up space: its name and type stay, its bytes are gone.
  */
 data class Attachment(
     val name: String,
@@ -56,7 +57,11 @@ data class Attachment(
     val seconds: Int? = null,
 ) {
     val ready get() = status == "ready"
+    val removed get() = status == "removed"
 }
+
+/** A file kept on this phone, as Settings → Storage lists it. */
+data class StoredFile(val messageId: String, val chatId: String, val name: String, val mimeType: String, val size: Long, val createdAt: Long)
 
 data class Clip(val id: String, val text: String, val at: Long, val deviceId: String)
 
@@ -336,6 +341,31 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 4)
     private fun deleteFile(id: String) {
         file(id).delete()
         java.io.File(filesDir, "$id.part").delete()
+    }
+
+    /** The files kept on this phone, biggest first: in one chat, or in all of them. */
+    fun storedFiles(chatId: String? = null): List<StoredFile> =
+        readableDatabase.rawQuery(
+            "SELECT id, chat_id, att_name, att_mime, att_size, created_at FROM messages WHERE att_status = 'ready' AND deleted = 0" +
+                (if (chatId != null) " AND chat_id = ?" else "") + " ORDER BY att_size DESC",
+            chatId?.let { arrayOf(it) },
+        ).use { c -> buildList { while (c.moveToNext()) add(StoredFile(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getLong(5))) } }
+
+    /**
+     * Removes files from this phone to free up space: each message stays, saying its file was removed. The other side of
+     * the chat keeps its own copy. Returns how many bytes were freed.
+     */
+    fun removeFiles(ids: Collection<String>): Long {
+        var freed = 0L
+        for (id in ids) {
+            val size = readableDatabase.rawQuery("SELECT att_size FROM messages WHERE id = ? AND att_status = 'ready'", arrayOf(id))
+                .use { if (it.moveToFirst()) it.getLong(0) else null } ?: continue
+            writableDatabase.update("messages", ContentValues().apply { put("att_status", "removed") }, "id = ?", arrayOf(id))
+            deleteFile(id)
+            freed += size
+        }
+        if (freed > 0 || ids.isNotEmpty()) changed()
+        return freed
     }
 
     /** Removes this chat's messages, and their files, from this phone only; the other side keeps its copy. */

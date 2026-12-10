@@ -29,6 +29,7 @@ import {
   type MessageInfo,
   type SharedClip,
   type ClipCopy,
+  type StorageFile,
   type ServerEvent,
   type UpdateChatMetaRequest,
 } from "@landrop/protocol";
@@ -61,6 +62,8 @@ function setUpSchema(db: DatabaseSync): void {
   // Each device's Notifications tab, newest kept; a device that was away sees what it missed.
   db.exec("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, excerpt TEXT, link TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0)");
   db.exec("CREATE INDEX IF NOT EXISTS notifications_device ON notifications (device_id, at)");
+  const notificationColumns = (db.prepare("PRAGMA table_info(notifications)").all() as { name: string }[]).map((c) => c.name);
+  if (!notificationColumns.includes("count")) db.exec("ALTER TABLE notifications ADD COLUMN count INTEGER");
   // Lounge messages a device deleted: for it alone, since the Lounge belongs to no one.
   db.exec("CREATE TABLE IF NOT EXISTS message_hides (device_id TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY (device_id, message_id))");
 }
@@ -200,6 +203,7 @@ interface MessageRow {
   reply_sender_name: string | null;
   reply_preview: string | null;
   deleted: number | null;
+  removed_by: string | null;
 }
 
 interface Upload {
@@ -294,6 +298,8 @@ const ADDED_COLUMNS = [
   "att_folder_files INTEGER",
   // Removed for everyone: the row stays, emptied, so the chat can say it was deleted.
   "deleted INTEGER",
+  // Its file was removed by the host to free up space: the device that did, while the file's name and type stay.
+  "removed_by TEXT",
 ];
 
 /** The kinds of device counted in the anonymous usage totals. */
@@ -311,7 +317,8 @@ export function platformOf(userAgent: string | undefined): GuestPlatform {
 
 const REPLY_PREVIEW_LENGTH = 120;
 
-const IDLE_DEVICE_MS = 7 * 24 * 60 * 60 * 1000;
+/** A device away this long, with nothing of its own here, is forgotten; one seen within it is still around. */
+export const IDLE_DEVICE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Chat history and attachments for the group and private chats, persisted on the host.
@@ -603,11 +610,11 @@ export class ChatStore {
   }
 
   /** Keeps a notification for one device; its oldest beyond the limit drop off. */
-  notify(deviceId: string, n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "link">): AppNotification {
+  notify(deviceId: string, n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "link" | "count">): AppNotification {
     const notification: AppNotification = { id: randomUUID(), at: Date.now(), ...n, read: false };
     this.db
-      .prepare("INSERT INTO notifications (id, device_id, at, kind, about, excerpt, link) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(notification.id, deviceId, notification.at, n.kind, n.deviceId, n.excerpt ?? null, n.link);
+      .prepare("INSERT INTO notifications (id, device_id, at, kind, about, excerpt, link, count) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(notification.id, deviceId, notification.at, n.kind, n.deviceId, n.excerpt ?? null, n.link, n.count ?? null);
     this.db
       .prepare("DELETE FROM notifications WHERE device_id = ? AND id NOT IN (SELECT id FROM notifications WHERE device_id = ? ORDER BY at DESC LIMIT ?)")
       .run(deviceId, deviceId, MAX_NOTIFICATIONS);
@@ -631,9 +638,27 @@ export class ChatStore {
   /** One device's notifications, newest first. */
   notificationsFor(deviceId: string): AppNotification[] {
     const rows = this.db
-      .prepare("SELECT id, at, kind, about, excerpt, link, read FROM notifications WHERE device_id = ? ORDER BY at DESC LIMIT ?")
-      .all(deviceId, MAX_NOTIFICATIONS) as { id: string; at: number; kind: AppNotification["kind"]; about: string; excerpt: string | null; link: string; read: number }[];
-    return rows.map((r) => ({ id: r.id, at: r.at, kind: r.kind, deviceId: r.about, ...(r.excerpt ? { excerpt: r.excerpt } : {}), link: r.link, read: !!r.read }));
+      .prepare("SELECT id, at, kind, about, excerpt, link, read, count FROM notifications WHERE device_id = ? ORDER BY at DESC LIMIT ?")
+      .all(deviceId, MAX_NOTIFICATIONS) as {
+      id: string;
+      at: number;
+      kind: AppNotification["kind"];
+      about: string;
+      excerpt: string | null;
+      link: string;
+      read: number;
+      count: number | null;
+    }[];
+    return rows.map((r) => ({
+      id: r.id,
+      at: r.at,
+      kind: r.kind,
+      deviceId: r.about,
+      ...(r.excerpt ? { excerpt: r.excerpt } : {}),
+      link: r.link,
+      read: !!r.read,
+      ...(r.count !== null && { count: r.count }),
+    }));
   }
 
   /** The device has seen its notifications up to then. */
@@ -787,6 +812,7 @@ export class ChatStore {
     if (!source || !this.canSee(source.chatId, sender.id)) throw new HttpError(404, "Message not found");
     this.assertCanPost(chatId, sender.id);
     const { attachment } = source;
+    if (source.removed) throw new HttpError(409, "This file was removed to free up space, so it can't be forwarded");
     if (attachment && attachment.status !== "ready") throw new HttpError(409, "This file isn't stored here, so it can't be forwarded");
     const message: Message = {
       id: randomUUID(),
@@ -967,13 +993,79 @@ export class ChatStore {
     this.uploads.delete(id);
     this.db
       .prepare(
-        `UPDATE messages SET deleted = 1, text = NULL, att_name = NULL, att_size = NULL, att_mime = NULL, att_status = NULL, att_sha256 = NULL,
+        `UPDATE messages SET deleted = 1, removed_by = NULL, text = NULL, att_name = NULL, att_size = NULL, att_mime = NULL, att_status = NULL, att_sha256 = NULL,
          att_folder_files = NULL, reply_to_id = NULL, reply_sender_id = NULL, reply_sender_name = NULL, reply_preview = NULL WHERE id = ?`,
       )
       .run(id);
     await rm(this.filePath(id), { force: true });
     this.broadcast({ type: "message:deleted", messageId: id, chatId: message.chatId }, message.chatId);
     return message.chatId;
+  }
+
+  // ---------- Storage ----------
+
+  /**
+   * How many files, and how many bytes, are stored here for each chat `deviceId` is in, counting only those sent before
+   * `before` if given. Files streamed from their sender aren't stored here, so they don't count.
+   */
+  storedByChat(deviceId: string, before = Number.MAX_SAFE_INTEGER): { chatId: string; files: number; bytes: number }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT chat_id AS chatId, COUNT(*) AS files, SUM(att_size) AS bytes FROM messages
+         WHERE att_status = 'ready' AND created_at < ? GROUP BY chat_id`,
+      )
+      .all(before) as { chatId: string; files: number; bytes: number }[];
+    return rows.filter((r) => this.canSee(r.chatId, deviceId));
+  }
+
+  /** The files stored for one chat `deviceId` is in, biggest first. */
+  storedFiles(chatId: string, deviceId: string, limit: number): StorageFile[] {
+    if (!this.canSee(chatId, deviceId)) throw new HttpError(404, "Chat not found");
+    return this.db
+      .prepare(
+        `SELECT id AS messageId, att_name AS name, att_mime AS mimeType, att_size AS size, created_at AS createdAt, sender_id AS senderId
+         FROM messages WHERE chat_id = ? AND att_status = 'ready' ORDER BY att_size DESC LIMIT ?`,
+      )
+      .all(chatId, limit) as unknown as StorageFile[];
+  }
+
+  /**
+   * The oldest `limit` files stored in chats `deviceId` is in that were sent before `before`, with their sizes. Only the
+   * chats it could be in are read (as history does), so a big LANDrop doesn't load every row to keep a few.
+   */
+  storedBefore(deviceId: string, before: number, limit: number): { id: string; size: number }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, chat_id AS chatId, att_size AS size FROM messages
+         WHERE att_status = 'ready' AND created_at < ?
+           AND (chat_id = 'group' OR chat_id LIKE ? OR chat_id IN (SELECT group_id FROM group_members WHERE device_id = ?))
+         ORDER BY created_at, rowid LIMIT ?`,
+      )
+      .all(before, `%${deviceId}%`, deviceId, limit) as { id: string; chatId: string; size: number }[];
+    return rows.filter((r) => this.canSee(r.chatId, deviceId)).map(({ id, size }) => ({ id, size }));
+  }
+
+  /** The type of every file kept here, by message id, so measuring the files folder can say which are photos and videos. */
+  storedTypes(): Map<string, string> {
+    const rows = this.db.prepare("SELECT id, att_mime AS mime FROM messages WHERE att_mime IS NOT NULL").all() as { id: string; mime: string }[];
+    return new Map(rows.map((r) => [r.id, r.mime]));
+  }
+
+  /**
+   * Removes a stored file for everyone to free up space, leaving its message in the chat as "Photo removed by …". Only
+   * the host's device calls this, and only for chats it is in; files that aren't stored here (streamed, failed, already
+   * gone) are skipped. Returns the message as it is now and the bytes freed, or undefined. Nothing is broadcast: the
+   * caller tells each chat once, after all its files are gone.
+   */
+  async removeFile(id: string, byDeviceId: string): Promise<{ message: Message; size: number } | undefined> {
+    const message = this.get(id);
+    if (!message || message.attachment?.status !== "ready" || !this.canSee(message.chatId, byDeviceId)) return undefined;
+    this.db
+      .prepare("UPDATE messages SET removed_by = ?, att_status = NULL, att_size = NULL, att_sha256 = NULL, att_folder_files = NULL WHERE id = ?")
+      .run(byDeviceId, id);
+    this.db.prepare("DELETE FROM folder_lists WHERE message_id = ?").run(id);
+    await rm(this.filePath(id), { force: true });
+    return { message: this.get(id)!, size: message.attachment.size };
   }
 
   /**
@@ -1274,7 +1366,8 @@ function toMessage(row: MessageRow): Message {
     senderName: row.sender_name,
     createdAt: row.created_at,
     ...(row.text !== null && { text: row.text }),
-    ...(row.att_name !== null && {
+    ...(row.removed_by !== null && row.att_name !== null && { removed: { by: row.removed_by, name: row.att_name, mimeType: row.att_mime ?? "application/octet-stream" } }),
+    ...(row.att_name !== null && row.removed_by === null && {
       attachment: {
         name: row.att_name,
         size: row.att_size!,

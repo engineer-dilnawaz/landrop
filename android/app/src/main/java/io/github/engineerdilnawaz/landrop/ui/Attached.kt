@@ -9,7 +9,7 @@ import io.github.engineerdilnawaz.landrop.core.Message
  * `progress` is how far it's copied in, sent or fetched now; `here` is whether its sender is on this Wi-Fi now.
  */
 fun attachOf(m: Message, file: (String) -> java.io.File, progress: Float?, here: Boolean): Attach? {
-    val a = m.attachment ?: return null
+    val a = m.attachment?.takeUnless { it.removed } ?: return null
     val mine = m.senderId == "self"
     val uri = when {
         a.ready -> Uri.fromFile(file(m.id)).toString()
@@ -59,7 +59,7 @@ private const val CAPTION_GAP_MS = 10_000L
 fun fold(messages: List<Message>, attachOf: (Message) -> Attach?): Folded {
     val attachments = HashMap<String, Attach>()
     for (m in messages) attachOf(m)?.let { attachments[m.id] = it }
-    fun albumMedia(m: Message) = m.text == null && m.attachment != null && !m.attachment.mimeType.startsWith("audio/")
+    fun albumMedia(m: Message) = m.text == null && m.attachment != null && !m.attachment.removed && !m.attachment.mimeType.startsWith("audio/")
     fun picture(m: Message) = albumMedia(m) && m.attachment!!.mimeType.let { it.startsWith("image/") || it.startsWith("video/") }
     fun joins(prev: Message, next: Message) = albumMedia(next) && next.replyTo == null && next.senderId == prev.senderId &&
         next.createdAt - prev.createdAt <= ALBUM_GAP_MS && chatSameDay(prev.createdAt, next.createdAt)

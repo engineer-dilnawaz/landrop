@@ -65,6 +65,7 @@ object Ico {
     val Tick: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_tick)
     val Ticks: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_ticks)
     val Trash: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_trash)
+    val Storage: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_storage)
     val User: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_user)
     val Wifi: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_wifi)
     val Ahead10: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.sax_ahead10)

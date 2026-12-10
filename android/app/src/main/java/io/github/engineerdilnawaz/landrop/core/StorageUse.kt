@@ -1,0 +1,65 @@
+package io.github.engineerdilnawaz.landrop.core
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * What LANDrop keeps on this phone, in bytes, split as the laptops' Settings → Storage splits it. Everything here is this
+ * phone's own copy: the laptops in its chats keep theirs.
+ */
+data class StorageUse(
+    val photosVideos: Long,
+    val documents: Long,
+    val chats: Long,
+    val clipboard: Long,
+    val profilePhotos: Long,
+    val cache: Long,
+    /** Chats with files kept here, biggest first: chat id, files, bytes. */
+    val byChat: List<Triple<String, Int, Long>>,
+    /** What "Delete files older than" would free, for each choice: days, files, bytes. */
+    val olderThan: List<Triple<Int, Int, Long>>,
+) {
+    val total get() = photosVideos + documents + chats + clipboard + profilePhotos + cache
+}
+
+val STORAGE_AGES = listOf(30, 90, 180)
+private const val DAY_MS = 86_400_000L
+
+/** Measures off the main thread, so a phone with thousands of files never stalls a screen. */
+suspend fun measureStorage(context: Context, store: Store): StorageUse = withContext(Dispatchers.IO) {
+    val files = store.storedFiles()
+    val types = files.associate { it.messageId to it.mimeType }
+    var photosVideos = 0L
+    var documents = 0L
+    store.filesDir.listFiles().orEmpty().forEach { f ->
+        val mime = types[f.name].orEmpty()
+        if (mime.startsWith("image/") || mime.startsWith("video/")) photosVideos += f.length() else documents += f.length()
+    }
+    val db = context.getDatabasePath("landrop.db")
+    val chats = listOf("", "-wal", "-shm", "-journal").sumOf { java.io.File(db.path + it).length() }
+    val now = System.currentTimeMillis()
+    StorageUse(
+        photosVideos = photosVideos,
+        documents = documents,
+        chats = chats,
+        clipboard = sizeOf(copiedDir(context)),
+        profilePhotos = sizeOf(java.io.File(context.filesDir, "avatars")) + java.io.File(context.filesDir, "avatar.jpg").length(),
+        cache = sizeOf(context.cacheDir),
+        byChat = files.groupBy { it.chatId }.map { (chat, f) -> Triple(chat, f.size, f.sumOf { it.size }) }.sortedByDescending { it.third },
+        olderThan = STORAGE_AGES.map { days -> files.filter { it.createdAt < now - days * DAY_MS }.let { Triple(days, it.size, it.sumOf { f -> f.size }) } },
+    )
+}
+
+/** Files sent more than `days` ago that are kept on this phone. */
+fun Store.storedOlderThan(days: Int): List<String> {
+    val before = System.currentTimeMillis() - days * DAY_MS
+    return storedFiles().filter { it.createdAt < before }.map { it.messageId }
+}
+
+/** Empties the app's cache: pictures it made smaller and files readied for sharing. Nothing in a chat is lost. */
+suspend fun clearCache(context: Context) = withContext(Dispatchers.IO) {
+    context.cacheDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
+}
+
+private fun sizeOf(dir: java.io.File): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
