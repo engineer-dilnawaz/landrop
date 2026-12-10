@@ -50,3 +50,20 @@ export function guessDeviceName(ua: string, maxTouchPoints = 0): string {
             : undefined;
   return browser ? `${device} · ${browser}` : device;
 }
+
+const MOODS = ["Swift", "Sunny", "Brave", "Calm", "Clever", "Lucky", "Cosy", "Bright", "Jolly", "Breezy", "Mighty", "Gentle"];
+const DEVICE_WORDS = /iphone|ipad|mac|pc|android|galaxy|pixel|chromebook|device|laptop|phone|tablet|xiaomi|huawei/i;
+
+/**
+ * Names to offer someone renaming: this device's own name, the owner's name with it ("Sara's iPhone"),
+ * and playful ones from their avatar ("Swift Fox"). The owner is read from the current name when it has
+ * one in it; a different `round` deals different playful ones, for a shuffle.
+ */
+export function suggestNames(current: string, device: string, animal: string, round: number): string[] {
+  const owner =
+    current.match(/^(\p{L}+)['’]s\b/u)?.[1] ??
+    (!DEVICE_WORDS.test(current) && !MOODS.some((m) => current.startsWith(`${m} `)) ? current.match(/^\p{L}{2,}/u)?.[0] : undefined);
+  const mood = (i: number) => MOODS[(round * 2 + i) % MOODS.length];
+  const ideas = [device, owner && `${owner}’s ${device}`, `${mood(0)} ${animal}`, `${mood(1)} ${animal}`, owner && `${owner} the ${animal}`];
+  return [...new Set(ideas.filter((n): n is string => !!n && n !== current))];
+}

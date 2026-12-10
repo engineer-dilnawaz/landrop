@@ -161,6 +161,19 @@ class Avatars(private val context: Context) {
             "tiger" to R.drawable.avatar_tiger, "lion" to R.drawable.avatar_lion, "pig" to R.drawable.avatar_pig, "frog" to R.drawable.avatar_frog,
             "monkey" to R.drawable.avatar_monkey, "owl" to R.drawable.avatar_owl, "penguin" to R.drawable.avatar_penguin, "chick" to R.drawable.avatar_chick,
             "hamster" to R.drawable.avatar_hamster, "elephant" to R.drawable.avatar_elephant, "wolf" to R.drawable.avatar_wolf, "raccoon" to R.drawable.avatar_raccoon,
+            "parrot" to R.drawable.avatar_parrot, "flamingo" to R.drawable.avatar_flamingo, "duck" to R.drawable.avatar_duck, "eagle" to R.drawable.avatar_eagle,
+            "toucan" to R.drawable.avatar_toucan, "puffin" to R.drawable.avatar_puffin, "peacock" to R.drawable.avatar_peacock, "hen" to R.drawable.avatar_hen,
+            "cow" to R.drawable.avatar_cow, "sheep" to R.drawable.avatar_sheep, "giraffe" to R.drawable.avatar_giraffe, "zebra" to R.drawable.avatar_zebra,
+            "sloth" to R.drawable.avatar_sloth, "hedgehog" to R.drawable.avatar_hedgehog, "otter" to R.drawable.avatar_otter, "seal" to R.drawable.avatar_seal,
+            "whale" to R.drawable.avatar_whale, "octopus" to R.drawable.avatar_octopus, "turtle" to R.drawable.avatar_turtle, "hippo" to R.drawable.avatar_hippo,
+        )
+
+        /** Each preset's kind, as in avatars.tsx, for the collection's filters. */
+        val KINDS = mapOf(
+            "birds" to setOf("owl", "penguin", "chick", "parrot", "flamingo", "duck", "eagle", "toucan", "puffin", "peacock", "hen"),
+            "wild" to setOf("panda", "fox", "deer", "bear", "koala", "tiger", "lion", "monkey", "elephant", "wolf", "raccoon", "giraffe", "zebra", "sloth", "hedgehog", "hippo"),
+            "home" to setOf("cat", "dog", "rabbit", "pig", "hamster", "cow", "sheep"),
+            "water" to setOf("frog", "otter", "seal", "whale", "octopus", "turtle"),
         )
 
         /** Ids name files here, so only plain ones: never a path. */

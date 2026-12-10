@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -156,6 +158,9 @@ internal fun InfoRow(label: String, value: String) {
 @Composable
 internal fun InfoDivider() = HorizontalDivider(Modifier.padding(start = 18.dp), thickness = 0.5.dp, color = colors.muted.copy(alpha = 0.18f))
 
+/** How many animals are suggested on Edit profile; the whole collection is a tap away. */
+private const val QUICK_AVATARS = 5
+
 /** The face being edited: unchanged, an animal, a new photo (with its picture for the preview), or back to the one the id picks. */
 private sealed interface Face {
     data object Keep : Face
@@ -168,6 +173,7 @@ private sealed interface Face {
  * Editing your profile: nothing changes until Save, so a name half-typed or an animal tried on never reaches the other
  * devices. Leaving with changes asks first.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditProfileScreen(node: Node, go: Go) {
     val name = query(node, null as String?) { node.selfName() }
@@ -181,12 +187,21 @@ fun EditProfileScreen(node: Node, go: Go) {
     var face by remember { mutableStateOf<Face>(Face.Keep) }
     var leaving by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var browsing by rememberSaveable { mutableStateOf(false) }
+    var round by remember { mutableStateOf(0) }
 
     // What the face would be after Save, to ring the picked animal and offer the right photo actions.
     val animal = when (val f = face) { is Face.Animal -> f.id; Face.Keep -> if (own == null) chosen else null; else -> null }
     val hasPhoto = face is Face.Photo || (face == Face.Keep && own != null)
     val changed = face != Face.Keep || (name != null && draft.trim() != name)
     val valid = draft.isNotBlank()
+    // Dealt once the name has loaded, so picking one doesn't shuffle the row under your finger; one picked from the
+    // whole collection takes the last place, so it's always visible.
+    val suggested = remember(name) { suggestedAvatars(QUICK_AVATARS, name ?: "", node.store.identity.id) }
+    val quick = if (animal == null || animal in suggested) suggested else suggested.dropLast(1) + animal
+    // The animal in playful name ideas: the one picked, or the one this phone shows without picking.
+    val animalName = (animal ?: avatarChoices[faceIndex(node.store.identity.id)].first).replaceFirstChar { it.uppercase() }
+    val ideas = nameIdeas(name ?: "", Build.MODEL, animalName, round).filter { it != draft.trim() && it.length <= 64 }
 
     // The system's photo picker hands over just the one picture, so no storage permission is asked for.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -250,22 +265,27 @@ fun EditProfileScreen(node: Node, go: Go) {
                 if (valid) "Shown next to your messages and in the device list." else "Your name can't be empty.",
                 Modifier.padding(horizontal = 24.dp, vertical = 8.dp), fontSize = 13.sp, color = if (valid) colors.muted else colors.danger,
             )
+            FlowRow(
+                Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (idea in ideas) Text(
+                    idea, Modifier.clip(Squircle(16.dp)).background(colors.field).clickable { draft = idea }.padding(horizontal = 12.dp, vertical = 7.dp),
+                    fontSize = 13.sp, color = colors.foreground,
+                )
+                Box(Modifier.size(32.dp).clip(CircleShape).clickable { round++ }, contentAlignment = Alignment.Center) {
+                    Icon(Ico.Refresh, "More name ideas", Modifier.size(17.dp), tint = colors.muted)
+                }
+            }
 
-            GroupLabel("Or pick an animal")
-            Column(Modifier.padding(horizontal = 12.dp)) {
-                for (row in avatarChoices.chunked(4)) {
-                    Row(Modifier.fillMaxWidth()) {
-                        for ((id, res) in row) {
-                            Column(
-                                Modifier.weight(1f).clip(Squircle(16.dp)).clickable { face = Face.Animal(id) }.padding(vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                AnimalChoice(res, id, id == animal)
-                                Spacer(Modifier.height(4.dp))
-                                Text(id.replaceFirstChar { it.uppercase() }, fontSize = 12.sp, color = if (id == animal) colors.accent else colors.muted)
-                            }
-                        }
-                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                GroupLabel("Or pick an animal", Modifier.weight(1f))
+                TextAction("See all ${avatarChoices.size}", Modifier.padding(top = 8.dp)) { browsing = true }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                for (id in quick) {
+                    Box(Modifier.weight(1f).clip(Squircle(16.dp)).clickable { face = Face.Animal(id) }.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                        AnimalChoice(avatarChoices.first { it.first == id }.second, id, id == animal, 54)
                     }
                 }
             }
@@ -289,6 +309,8 @@ fun EditProfileScreen(node: Node, go: Go) {
         }
     }
 
+    if (browsing) AvatarBrowser(animal, onPick = { face = Face.Animal(it); browsing = false }, onClose = { browsing = false })
+
     if (leaving) {
         Sheet(onDismiss = { leaving = false }, title = "Discard your changes?", subtitle = "What you changed here hasn't been saved.") {
             SheetButtons("Discard", danger = true, cancel = "Keep editing", onCancel = { leaving = false }) { leaving = false; go.back() }
@@ -310,9 +332,9 @@ private fun FacePreview(node: Node, face: Face, name: String, size: Int) {
 
 /** An animal to pick: ringed in the accent, with a gap of panel colour, when it's the one. */
 @Composable
-private fun AnimalChoice(res: Int, label: String, picked: Boolean) {
+private fun AnimalChoice(res: Int, label: String, picked: Boolean, size: Int = 68) {
     Box(
-        Modifier.size(68.dp).clip(CircleShape).background(if (picked) colors.accent else Color.Transparent)
+        Modifier.size(size.dp).clip(CircleShape).background(if (picked) colors.accent else Color.Transparent)
             .padding(2.5.dp).clip(CircleShape).background(colors.panel).padding(1.5.dp),
         contentAlignment = Alignment.Center,
     ) { Image(painterResource(res), label, Modifier.fillMaxSize().clip(CircleShape)) }

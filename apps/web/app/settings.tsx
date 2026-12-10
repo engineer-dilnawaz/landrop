@@ -20,8 +20,10 @@ import {
 import { useInstallApp } from "./install-app";
 import { CropSheet } from "./crop-sheet";
 import { deviceDetails, deviceLines } from "./device-details";
-import { AVATARS, AvatarArt, avatarPicture,  type AvatarId } from "./avatars";
-import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, DoubleTickIcon, FILLED_BUTTON, formatBytes, ICON_BUTTON, ImageIcon, InfoIcon, InstallIcon, Logo, NewChatIcon, PeopleIcon, RestartIcon, Segmented, StorageIcon, Sheet, Spinner, SunIcon, TEXT_BUTTON, TickIcon, UserIcon } from "./ui";
+import { createPortal } from "react-dom";
+import { AVATARS, AVATAR_KINDS, AvatarArt, avatarPicture, defaultAvatar, findAvatars, suggestedAvatars, type AvatarId, type AvatarKind } from "./avatars";
+import { guessDeviceName, suggestNames } from "./device-name";
+import { Avatar, BackIcon, BellIcon, CameraIcon, ChatsIcon, ChevronIcon, CloseIcon, DoubleTickIcon, FILLED_BUTTON, formatBytes, ICON_BUTTON, ImageIcon, InfoIcon, InstallIcon, Logo, NewChatIcon, PeopleIcon, RestartIcon, SearchIcon, Segmented, StorageIcon, Sheet, Spinner, SunIcon, TEXT_BUTTON, TickIcon, UserIcon, useEscape } from "./ui";
 import { ReleaseNotes, type UpdateState } from "./host-update";
 import { releaseFor } from "./whats-new";
 import { StoragePage } from "./storage";
@@ -506,7 +508,7 @@ function ThemePreview({ mode }: { mode: Theme }) {
 }
 
 const AVATAR_KEY = "landrop.avatar";
-/** How many avatars show in the quick row; the rest are behind the "+N" tile. */
+/** How many avatars are suggested in the quick row; the whole collection is a tap away. */
 const QUICK_AVATARS = 6;
 
 function readAvatar(): AvatarId | undefined {
@@ -545,6 +547,8 @@ function ProfilePage({
   const [error, setError] = useState<string>();
   const [browsing, setBrowsing] = useState(false);
   const [cropping, setCropping] = useState<File>();
+  // Dealt once, so picking one doesn't shuffle the row under your finger.
+  const [suggested] = useState(() => suggestedAvatars(QUICK_AVATARS, selfName, selfId));
   const file = useRef<HTMLInputElement>(null);
   useEffect(() => () => (photo ? URL.revokeObjectURL(photo) : undefined), [photo]);
 
@@ -569,10 +573,12 @@ function ProfilePage({
     onPhoto(square);
   }
 
-  // The quick row shows the first few; one chosen from further down takes the last place, so it's always visible.
-  const quick: (typeof AVATARS)[number][] = AVATARS.slice(0, QUICK_AVATARS);
+  // One chosen from the whole collection takes the row's last place, so it's always visible.
+  const quick = suggested.map((id) => AVATARS.find((a) => a.id === id)!);
   const picked = AVATARS.find((a) => a.id === chosen);
   if (picked && !quick.includes(picked)) quick[QUICK_AVATARS - 1] = picked;
+  // The animal in playful name ideas: the avatar you have, or the one you'd be shown without picking.
+  const animal = picked ?? (selfId ? AVATARS.find((a) => a.id === defaultAvatar(selfId)) : undefined);
 
   return (
     <div className="flex flex-col gap-8 px-5 py-6">
@@ -603,7 +609,7 @@ function ProfilePage({
       <section aria-labelledby="avatar-title">
         <div className="flex items-baseline justify-between">
           <h3 id="avatar-title" className="text-[15px] font-medium">
-            Pick an avatar
+            Suggested avatars
           </h3>
           <button onClick={() => setBrowsing(true)} className="rounded-lg px-2 py-1 text-[13px] font-medium text-chip-on-ink transition-colors hover:bg-hover">
             See all {AVATARS.length}
@@ -651,47 +657,107 @@ function ProfilePage({
         {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
       </section>
 
-      <NameForm selfName={selfName} onRename={onRename} />
+      <NameForm selfName={selfName} animal={animal?.label ?? "Fox"} onRename={onRename} />
 
       {cropping && <CropSheet file={cropping} onDone={usePhoto} onClose={() => setCropping(undefined)} />}
-      {browsing && <AvatarSheet chosen={chosen} onPick={(id) => void chooseAvatar(id)} onClose={() => setBrowsing(false)} />}
+      {browsing && <AvatarBrowser chosen={chosen} onPick={(id) => void chooseAvatar(id)} onClose={() => setBrowsing(false)} />}
     </div>
   );
 }
 
-/** Every avatar, to pick from. A centred modal on computers, a bottom sheet on phones. */
-function AvatarSheet({ chosen, onPick, onClose }: { chosen?: AvatarId; onPick: (id: AvatarId) => void; onClose: () => void }) {
-  return (
-    <Sheet labelledBy="avatars-title" onClose={onClose}>
-      <h2 id="avatars-title" className="px-6 pb-3 pt-1 text-[20px] font-semibold tracking-tight">
-        Pick an avatar
+/** The whole collection, full screen: search it from the header, or narrow it to a kind. */
+function AvatarBrowser({ chosen, onPick, onClose }: { chosen?: AvatarId; onPick: (id: AvatarId) => void; onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<AvatarKind>();
+  useEscape(onClose);
+  const shown = findAvatars(query, kind);
+  const filters = [{ id: undefined, label: "All" }, ...AVATAR_KINDS];
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-labelledby="avatars-title" className="fixed inset-0 z-50 flex flex-col bg-panel text-foreground">
+      <h2 id="avatars-title" className="sr-only">
+        All avatars
       </h2>
-      <div className="grid grid-cols-4 gap-1 px-3 pb-2 sm:grid-cols-5" role="radiogroup" aria-labelledby="avatars-title">
-        {AVATARS.map((a) => (
-          <button
-            key={a.id}
-            role="radio"
-            aria-checked={chosen === a.id}
-            onClick={() => onPick(a.id)}
-            className={`flex flex-col items-center gap-1.5 rounded-2xl p-2 transition-all duration-200 hover:scale-105 active:scale-95 ${chosen === a.id ? "bg-chip-on" : "hover:bg-hover"}`}
-          >
-            <AvatarArt id={a.id} className="size-14 rounded-full" />
-            <span className="text-[12px] text-muted">{a.label}</span>
-          </button>
-        ))}
+      <header className="flex items-center gap-1 bg-bar px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:px-6 md:pb-3 md:pt-3">
+        <button onClick={onClose} className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label="Back to your profile" title="Back">
+          <BackIcon />
+        </button>
+        <label className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-xl bg-field px-3 text-muted transition-colors focus-within:bg-hover">
+          <SearchIcon size={18} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${AVATARS.length} avatars`}
+            aria-label="Search avatars"
+            // A keyboard popping up would hide the collection on a phone; on a computer, type straight away.
+            autoFocus={typeof matchMedia !== "undefined" && matchMedia("(pointer: fine)").matches}
+            className="min-w-0 flex-1 bg-transparent text-[15px] text-foreground outline-none placeholder:text-muted"
+          />
+          {query && (
+            <button
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              title="Clear"
+              className="flex size-6 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-panel hover:text-foreground"
+            >
+              <CloseIcon size={14} />
+            </button>
+          )}
+        </label>
+      </header>
+      <div className="flex shrink-0 gap-1.5 overflow-x-auto bg-bar px-3 pb-3 [scrollbar-width:none] md:px-6" role="group" aria-label="Show">
+        {filters.map((f) => {
+          const count = findAvatars(query, f.id).length;
+          return (
+            <button
+              key={f.label}
+              onClick={() => setKind(f.id)}
+              aria-pressed={kind === f.id}
+              className={`flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] font-medium transition-colors active:scale-95 ${
+                kind === f.id ? "bg-foreground text-panel" : "bg-field text-muted hover:bg-hover hover:text-foreground"
+              }`}
+            >
+              {f.label}
+              <span className="tabular-nums opacity-70">{count}</span>
+            </button>
+          );
+        })}
       </div>
-    </Sheet>
+      <div className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
+        {shown.length === 0 ? (
+          <p className="px-6 py-16 text-center text-[15px] text-muted">No avatars match “{query.trim()}”.</p>
+        ) : (
+          <div className="mx-auto grid max-w-3xl grid-cols-4 gap-1 p-3 sm:grid-cols-6" role="radiogroup" aria-labelledby="avatars-title">
+            {shown.map((a) => (
+              <button
+                key={a.id}
+                role="radio"
+                aria-checked={chosen === a.id}
+                onClick={() => onPick(a.id)}
+                className={`flex flex-col items-center gap-1.5 rounded-2xl p-2 transition-all duration-200 hover:scale-105 active:scale-95 ${chosen === a.id ? "bg-chip-on" : "hover:bg-hover"}`}
+              >
+                <AvatarArt id={a.id} className="size-14 rounded-full" />
+                <span className="text-[12px] text-muted">{a.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body,
   );
 }
 
 /** Your display name: what the other devices see next to your messages. */
-function NameForm({ selfName, onRename }: { selfName?: string; onRename: (name: string) => void }) {
+function NameForm({ selfName, animal, onRename }: { selfName?: string; animal: string; onRename: (name: string) => void }) {
   // What's typed; until something is, the saved name shows.
   const [typed, setTyped] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const [round, setRound] = useState(0);
   const value = typed ?? selfName ?? "";
   const trimmed = value.trim();
   const changed = !!trimmed && trimmed !== selfName;
+  const device = guessDeviceName(navigator.userAgent, navigator.maxTouchPoints).split(" · ")[0];
+  const ideas = suggestNames(selfName ?? "", device, animal, round).filter((n) => n !== trimmed && n.length <= MAX_DEVICE_NAME_LENGTH);
   return (
     <form
       aria-labelledby="name-title"
@@ -727,6 +793,30 @@ function NameForm({ selfName, onRename }: { selfName?: string; onRename: (name: 
         <span aria-hidden className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[12px] tabular-nums text-muted">
           {trimmed.length}/{MAX_DEVICE_NAME_LENGTH}
         </span>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Name ideas">
+        {ideas.map((idea) => (
+          <button
+            key={idea}
+            type="button"
+            onClick={() => {
+              setTyped(idea);
+              setSaved(false);
+            }}
+            className="h-8 rounded-xl bg-panel px-2.5 text-[13px] font-medium transition-colors hover:bg-hover active:scale-95"
+          >
+            {idea}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => setRound((r) => r + 1)}
+          aria-label="More name ideas"
+          title="More ideas"
+          className="flex size-8 items-center justify-center rounded-xl text-muted transition-colors hover:bg-hover hover:text-foreground active:scale-95"
+        >
+          <RestartIcon size={16} />
+        </button>
       </div>
       <div className="mt-4 flex items-center justify-end gap-3">
         {saved && (

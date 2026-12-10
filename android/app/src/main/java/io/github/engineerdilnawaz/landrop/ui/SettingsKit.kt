@@ -57,7 +57,7 @@ import io.github.engineerdilnawaz.landrop.core.Node
 
 // Pieces only the Settings pages use.
 
-/** The twenty animals, in avatars.tsx's order, with their pictures. */
+/** The animals and birds, in avatars.tsx's order, with their pictures. */
 val avatarChoices = Avatars.PRESETS
 
 /** This phone's own face: the person's photo, the animal picked in Profile, or the one its id picks. */
