@@ -4,6 +4,7 @@ import { InstallBanner, useInstallApp } from "./install-app";
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { LONG_PRESS_MS } from "./bubble";
 import { EmptyState } from "./empty-state";
+import { GroupIconArt } from "./group-icons";
 import {
   Avatar,
   CloseIcon,
@@ -11,14 +12,12 @@ import {
   ICON_BUTTON,
   ComputerIcon,
   NewChatIcon,
-  PeopleIcon,
   PhoneIcon,
   PinIcon,
   QrIcon,
   SearchIcon,
   TickIcon,
   WifiIcon,
-  colourFor,
   formatTime,
 } from "./ui";
 
@@ -29,6 +28,8 @@ export interface ChatSummary {
   id: string;
   title: string;
   kind: ChatKind;
+  /** A group's drawn icon, by id. */
+  icon?: string;
   online: boolean;
   /** Last message line, already prefixed with "You: " or the sender's name in the group. */
   preview?: string;
@@ -292,7 +293,7 @@ export function ChatAvatar({
   chat,
   size = "list",
 }: {
-  chat: Pick<ChatSummary, "id" | "title" | "kind" | "online">;
+  chat: Pick<ChatSummary, "id" | "title" | "kind" | "online" | "icon">;
   size?: "list" | "header";
 }) {
   const box = size === "list" ? "size-[49px]" : "size-10";
@@ -304,9 +305,7 @@ export function ChatAvatar({
           <WifiIcon size={icon} />
         </span>
       ) : chat.kind === "group" ? (
-        <span aria-hidden className={`flex items-center justify-center rounded-full text-white ${box}`} style={{ background: colourFor(chat.id) }}>
-          <PeopleIcon size={icon} />
-        </span>
+        <GroupIconArt id={chat.icon} className={`block rounded-full ${box}`} />
       ) : (
         <Avatar name={chat.title} seed={chat.id} size={size} />
       )}

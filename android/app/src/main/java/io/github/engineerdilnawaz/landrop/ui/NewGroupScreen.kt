@@ -1,7 +1,9 @@
 package io.github.engineerdilnawaz.landrop.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -29,7 +31,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,100 +55,142 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.engineerdilnawaz.landrop.core.PairedDevice
 
-private const val MAX_GROUP_NAME = 40
+private const val MAX_GROUP_NAME = 64
 
 /**
- * A new group, full screen, as the laptops' sheet: its name, then the devices to put in it (only they see what's
- * shared there). Who you've picked rides along the top, a tap to take one out; Create says how many. Groups aren't
+ * A new group, full screen, in the laptops' two steps: pick its devices (only they see what's shared there), then give
+ * it an icon and a name with a preview. Who you've picked rides along the top, a tap to take one out. Groups aren't
  * stored or sent yet, so creating one only says so.
  */
 @Composable
-fun NewGroupScreen(devices: List<PairedDevice>, online: Set<String>, onFindDevices: () -> Unit, onDismiss: () -> Unit, onCreate: (String, List<PairedDevice>) -> Unit) {
-    BackHandler(onBack = onDismiss)
+fun NewGroupScreen(
+    devices: List<PairedDevice>, online: Set<String>, onFindDevices: () -> Unit, onDismiss: () -> Unit,
+    onCreate: (name: String, icon: String, members: List<PairedDevice>) -> Unit,
+) {
+    var details by rememberSaveable { mutableStateOf(false) }
+    BackHandler { if (details) details = false else onDismiss() }
     var name by rememberSaveable { mutableStateOf("") }
+    var chosenIcon by rememberSaveable { mutableStateOf<String?>(null) }
     var q by rememberSaveable { mutableStateOf("") }
     val picked = remember { mutableStateListOf<String>() }
-    val sorted = remember(devices) { devices.sortedBy { it.name.lowercase() } }
+    // Online first, then by name; the search narrows by name.
+    val sorted = remember(devices, online) { devices.sortedWith(compareBy<PairedDevice> { it.id !in online }.thenBy { it.name.lowercase() }) }
     val shown = remember(sorted, q) { sorted.filter { q.isBlank() || it.name.contains(q.trim(), ignoreCase = true) } }
-    val chosen = sorted.filter { it.id in picked }
-    val ready = name.isNotBlank() && picked.isNotEmpty()
+    val chosen = picked.mapNotNull { id -> devices.firstOrNull { it.id == id } }
     fun toggle(id: String) { if (id in picked) picked.remove(id) else picked.add(id) }
+    // With no name typed, the group is named after who's in it; the icon follows the name until one is chosen.
+    val fallback = fallbackGroupName(chosen.map { it.name })
+    val finalName = name.trim().ifEmpty { fallback }
+    val icon = chosenIcon ?: iconForName(finalName)?.id ?: GROUP_ICONS[0].id
 
     Column(Modifier.fillMaxSize().background(colors.panel).clickable(interactionSource = null, indication = null) {}.imePadding()) {
-        Header("New group", subtitle = "Only the devices you pick see what’s shared in it.", back = onDismiss)
+        if (!details) {
+            Header(
+                "New group",
+                subtitle = if (picked.isEmpty()) "Pick who's in it. Only they see what's shared." else "${picked.size} of ${devices.size} picked",
+                back = onDismiss,
+            )
 
-        // The group's face and name, on a card.
-        Row(
-            Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).fillMaxWidth().clip(Squircle(24.dp)).background(colors.field).padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(56.dp).clip(Squircle(18.dp)).background(colors.chipOn), contentAlignment = Alignment.Center) {
-                val initial = name.trim().firstOrNull()?.uppercaseChar()
-                if (initial != null) Text("$initial", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = colors.chipOnInk)
-                else Icon(Ico.People, null, Modifier.size(28.dp), tint = colors.chipOnInk)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                SettingsField(name, { name = it.take(MAX_GROUP_NAME) }, "Group name", fill = colors.panel)
-                Text(
-                    "${name.length}/$MAX_GROUP_NAME", Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp),
-                    fontSize = 11.5.sp, color = colors.muted, textAlign = TextAlign.End,
-                )
-            }
-        }
-
-        // Who's in so far: faces that pop in as they're picked, each with a small cross to take it out.
-        AnimatedVisibility(chosen.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                items(chosen, key = { it.id }) { d ->
-                    Column(
-                        Modifier.animateItem().width(68.dp).clip(Squircle(14.dp)).clickable { picked.remove(d.id) }.padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box {
-                            Avatar(d.name, d.face ?: d.id, 48.dp, deviceId = d.id)
-                            Box(
-                                Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-2).dp).size(20.dp).clip(CircleShape).background(colors.panel).padding(2.dp)
-                                    .clip(CircleShape).background(colors.muted),
-                                contentAlignment = Alignment.Center,
-                            ) { Icon(Ico.Close, "Take out ${d.name}", Modifier.size(11.dp), tint = colors.panel) }
+            // Who's in so far: faces that pop in as they're picked, each with a small cross to take it out.
+            AnimatedVisibility(chosen.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                    items(chosen, key = { it.id }) { d ->
+                        Column(
+                            Modifier.animateItem().width(68.dp).clip(Squircle(14.dp)).clickable { picked.remove(d.id) }.padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box {
+                                Avatar(d.name, d.face ?: d.id, 48.dp, deviceId = d.id)
+                                Box(
+                                    Modifier.align(Alignment.BottomEnd).offset(x = 4.dp, y = 2.dp).size(20.dp).clip(CircleShape).background(colors.panel).padding(2.dp)
+                                        .clip(CircleShape).background(colors.muted),
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Ico.Close, "Take out ${d.name}", Modifier.size(11.dp), tint = colors.panel) }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(d.name, fontSize = 11.5.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 2.dp))
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(d.name, fontSize = 11.5.sp, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 2.dp))
                     }
                 }
             }
-        }
 
-        if (devices.isNotEmpty()) {
-            SearchField(q, { q = it }, "Search devices", Modifier.padding(start = 16.dp, end = 16.dp, top = if (chosen.isEmpty()) 12.dp else 0.dp, bottom = 4.dp))
-        }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
-            when {
-                devices.isEmpty() -> item { EmptyState(EmptyKind.Devices, "No other devices yet", "Pair one with the QR code first, then make a group with it.", "Find devices", onFindDevices) }
-                shown.isEmpty() -> item { EmptyState(EmptyKind.Search, "No one called “${q.trim()}”", "Try another name.") }
-                else -> {
-                    item {
+            if (devices.size > 6) SearchField(q, { q = it }, "Search devices", Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp))
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
+                when {
+                    devices.isEmpty() -> item { EmptyState(EmptyKind.Devices, "No other devices yet", "Pair one with the QR code first, then make a group with it.", "Find devices", onFindDevices) }
+                    shown.isEmpty() -> item { EmptyState(EmptyKind.Search, "No one called “${q.trim()}”", "Try another name.") }
+                    else -> shown.forEachIndexed { i, d ->
+                        val here = d.id in online
+                        if (i == 0 || (shown[i - 1].id in online) != here) item(key = "label-$here") {
+                            Text(
+                                if (here) "ONLINE NOW" else "AWAY", Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = colors.muted,
+                            )
+                        }
+                        item(key = d.id) { MemberRow(d, here, d.id in picked) { toggle(d.id) } }
+                    }
+                }
+            }
+
+            if (devices.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth().background(colors.panel).padding(horizontal = 16.dp, vertical = 12.dp).navigationBarsPadding()) {
+                    FilledAction("Next", Modifier.fillMaxWidth(), enabled = picked.isNotEmpty()) { details = true }
+                }
+            }
+        } else {
+            Header("Name and icon", back = { details = false })
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                // The group as it will look: its icon, popping when it changes, beside its name.
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AnimatedContent(icon, transitionSpec = { scaleIn(initialScale = 0.8f) + fadeIn() togetherWith fadeOut() }, label = "icon") {
+                        GroupIconArt(it, Modifier.size(84.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        SettingsField(name, { name = it.take(MAX_GROUP_NAME) }, fallback)
                         Text(
-                            "DEVICES · ${devices.size}", Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
-                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = colors.muted,
+                            "You and " + if (chosen.size == 1) chosen[0].name else "${chosen.size} devices",
+                            Modifier.padding(start = 4.dp, top = 6.dp), fontSize = 13.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    items(shown, key = { it.id }) { d -> MemberRow(d, d.id in online, d.id in picked) { toggle(d.id) } }
                 }
+                GroupLabel(if (chosenIcon == null && iconForName(finalName) != null) "Icon · suggested from the name" else "Icon")
+                Column(Modifier.padding(horizontal = 12.dp)) {
+                    for (row in GROUP_ICONS.chunked(5)) {
+                        Row(Modifier.fillMaxWidth()) {
+                            for (g in row) {
+                                val on = g.id == icon
+                                Column(
+                                    Modifier.weight(1f).clip(Squircle(16.dp)).background(if (on) colors.chipOn else Color.Transparent)
+                                        .clickable { chosenIcon = g.id }.padding(vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    GroupIconArt(g.id, Modifier.size(52.dp))
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(g.label, fontSize = 11.5.sp, color = if (on) colors.chipOnInk else colors.muted, maxLines = 1)
+                                }
+                            }
+                            repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
-        }
-
-        // Create, with how many: filled once there's a name and someone in it.
-        if (devices.isNotEmpty()) {
             Box(Modifier.fillMaxWidth().background(colors.panel).padding(horizontal = 16.dp, vertical = 12.dp).navigationBarsPadding()) {
-                FilledAction(
-                    if (picked.isEmpty()) "Create group" else "Create with ${picked.size}",
-                    Modifier.fillMaxWidth(), enabled = ready,
-                ) { onCreate(name.trim(), chosen) }
+                FilledAction("Create group", Modifier.fillMaxWidth()) { onCreate(finalName, icon, chosen) }
             }
         }
     }
+}
+
+/** "Sam and you", "Sam, Alex and you", "Sam, Alex and 3 more", as the laptops name an unnamed group. */
+private fun fallbackGroupName(names: List<String>): String {
+    val short = names.map { it.split(' ', '·').first() }
+    return when {
+        names.size > 2 -> "${short[0]}, ${short[1]} and ${names.size - 2} more"
+        short.isNotEmpty() -> short.joinToString(", ") + " and you"
+        else -> "New group"
+    }.take(MAX_GROUP_NAME)
 }
 
 /** A device to pick: its face, name and when it was last here, and a round tick that fills when it's in. */

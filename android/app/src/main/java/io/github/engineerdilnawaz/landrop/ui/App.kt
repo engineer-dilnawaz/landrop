@@ -209,7 +209,7 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
                     val toaster = LocalToaster.current
                     val devices = query(node, emptyList()) { node.store.paired().filter { !it.unpaired } }
                     val heard by node.discovery.heard.collectAsStateWithLifecycle()
-                    NewGroupScreen(devices, heard.keys, onFindDevices = { go.back(); go.tab(Tab.Devices) }, onDismiss = { go.back() }) { _, _ ->
+                    NewGroupScreen(devices, heard.keys, onFindDevices = { go.back(); go.tab(Tab.Devices) }, onDismiss = { go.back() }) { _, _, _ ->
                         toaster.show("Groups are coming soon")
                     }
                 }

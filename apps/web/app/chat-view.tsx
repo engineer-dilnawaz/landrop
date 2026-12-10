@@ -94,6 +94,8 @@ export interface OpenChat {
   id: string;
   title: string;
   kind: ChatKind;
+  /** A group's drawn icon, by id. */
+  icon?: string;
   online: boolean;
   /** Who is in it or online, or "online" / "last seen …" for a private chat. */
   subtitle: string;

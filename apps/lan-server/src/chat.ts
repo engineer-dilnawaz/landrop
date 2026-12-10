@@ -48,6 +48,8 @@ function setUpSchema(db: DatabaseSync): void {
   if (!deviceColumns.includes("platform")) db.exec("ALTER TABLE devices ADD COLUMN platform TEXT");
   if (!deviceColumns.includes("address")) db.exec("ALTER TABLE devices ADD COLUMN address TEXT");
   if (!deviceColumns.includes("machine_merged")) db.exec("ALTER TABLE devices ADD COLUMN machine_merged INTEGER");
+  const groupColumns = (db.prepare("PRAGMA table_info(groups)").all() as { name: string }[]).map((c) => c.name);
+  if (!groupColumns.includes("icon")) db.exec("ALTER TABLE groups ADD COLUMN icon TEXT");
   // Further secrets a device can join with, given when a fresh browser turned out to be on its machine.
   db.exec("CREATE TABLE IF NOT EXISTS device_keys (device_id TEXT NOT NULL, secret_hash TEXT NOT NULL)");
   // Face ID restore: each passkey's public key, for the device it gives back. The private half stays on the phone.
@@ -1163,11 +1165,11 @@ export class ChatStore {
     return ids.map((r) => this.group(r.group_id)!);
   }
 
-  createGroup(creatorId: string, name: string, memberIds: string[]): Group {
+  createGroup(creatorId: string, name: string, memberIds: string[], icon?: string): Group {
     const members = this.knownDevices([creatorId, ...memberIds]);
     if (members.length < 2) throw new HttpError(400, "Choose at least one other device");
     const id = `grp:${randomBytes(16).toString("hex")}`;
-    this.db.prepare("INSERT INTO groups (id, name, created_by, created_at) VALUES (?, ?, ?, ?)").run(id, name, creatorId, Date.now());
+    this.db.prepare("INSERT INTO groups (id, name, icon, created_by, created_at) VALUES (?, ?, ?, ?, ?)").run(id, name, icon ?? null, creatorId, Date.now());
     const add = this.db.prepare("INSERT INTO group_members (group_id, device_id) VALUES (?, ?)");
     for (const member of members) add.run(id, member);
     const group = this.group(id)!;
@@ -1175,11 +1177,12 @@ export class ChatStore {
     return group;
   }
 
-  /** Any member may rename a group or add devices. Added devices see the group's messages from now on, not its history. */
-  updateGroup(id: string, deviceId: string, change: { name?: string; addMembers?: string[] }): Group {
+  /** Any member may rename a group, change its icon or add devices. Added devices see the group's messages from now on, not its history. */
+  updateGroup(id: string, deviceId: string, change: { name?: string; icon?: string; addMembers?: string[] }): Group {
     const current = this.group(id);
     if (!current?.members.includes(deviceId)) throw new HttpError(404, "Group not found");
     if (change.name) this.db.prepare("UPDATE groups SET name = ? WHERE id = ?").run(change.name, id);
+    if (change.icon) this.db.prepare("UPDATE groups SET icon = ? WHERE id = ?").run(change.icon, id);
     const added = this.knownDevices(change.addMembers ?? []).filter((m) => !current.members.includes(m));
     if (current.members.length + added.length > MAX_GROUP_MEMBERS) throw new HttpError(400, `A group can have up to ${MAX_GROUP_MEMBERS} devices`);
     const add = this.db.prepare("INSERT INTO group_members (group_id, device_id) VALUES (?, ?)");
@@ -1222,12 +1225,13 @@ export class ChatStore {
   }
 
   private group(id: string): Group | undefined {
-    const row = this.db.prepare("SELECT id, name, created_by AS createdBy, created_at AS createdAt FROM groups WHERE id = ?").get(id) as
-      | Omit<Group, "members">
+    const row = this.db.prepare("SELECT id, name, icon, created_by AS createdBy, created_at AS createdAt FROM groups WHERE id = ?").get(id) as
+      | (Omit<Group, "members" | "icon"> & { icon: string | null })
       | undefined;
     if (!row) return undefined;
     const members = this.db.prepare("SELECT device_id FROM group_members WHERE group_id = ? ORDER BY device_id").all(id) as { device_id: string }[];
-    return { ...row, members: members.map((m) => m.device_id) };
+    const { icon, ...rest } = row;
+    return { ...rest, ...(icon ? { icon } : {}), members: members.map((m) => m.device_id) };
   }
 
   /** The ids that belong to devices that have joined, without repeats. */

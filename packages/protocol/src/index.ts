@@ -168,6 +168,8 @@ export const MAX_GROUP_MEMBERS = 32;
 export interface Group {
   id: string;
   name: string;
+  /** Its picture: one of the drawn group icons, by id. Unset, or one this version doesn't know, shows the default. */
+  icon?: string;
   /** Device ids, including whoever created it. */
   members: string[];
   createdBy: string;
@@ -176,18 +178,20 @@ export interface Group {
 
 const DeviceIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 const GroupNameSchema = z.string().trim().min(1).max(MAX_GROUP_NAME_LENGTH);
+const GroupIconSchema = z.string().regex(/^[a-z-]{1,32}$/);
 
 /** The creator joins automatically; `members` are the others. */
 export const CreateGroupRequestSchema = z.object({
   name: GroupNameSchema,
+  icon: GroupIconSchema.optional(),
   members: z.array(DeviceIdSchema).min(1).max(MAX_GROUP_MEMBERS - 1),
 });
 export type CreateGroupRequest = z.input<typeof CreateGroupRequestSchema>;
 
-/** Any member can rename a group or add devices to it. */
+/** Any member can rename a group, change its icon or add devices to it. */
 export const UpdateGroupRequestSchema = z
-  .object({ name: GroupNameSchema.optional(), addMembers: z.array(DeviceIdSchema).min(1).max(MAX_GROUP_MEMBERS).optional() })
-  .refine((r) => r.name !== undefined || r.addMembers !== undefined, "Nothing to change");
+  .object({ name: GroupNameSchema.optional(), icon: GroupIconSchema.optional(), addMembers: z.array(DeviceIdSchema).min(1).max(MAX_GROUP_MEMBERS).optional() })
+  .refine((r) => r.name !== undefined || r.icon !== undefined || r.addMembers !== undefined, "Nothing to change");
 export type UpdateGroupRequest = z.input<typeof UpdateGroupRequestSchema>;
 
 // ---------- Chat details everyone in a chat shares ----------

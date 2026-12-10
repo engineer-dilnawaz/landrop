@@ -1333,11 +1333,11 @@ export default function LanDrop() {
     }
   }
 
-  async function createGroup(deviceIds: string[], name: string) {
+  async function createGroup(deviceIds: string[], name: string, icon?: string) {
     // Your other browsers join too, so the group shows wherever you open LANDrop.
     const ownBrowsers = Object.values(state.devices).filter((d) => d.id !== selfId && selfMachine && d.machine === selfMachine);
     try {
-      const group = await api<Group>(routes.groups, "POST", { name, members: [...deviceIds, ...ownBrowsers.map((d) => d.id)] });
+      const group = await api<Group>(routes.groups, "POST", { name, icon, members: [...deviceIds, ...ownBrowsers.map((d) => d.id)] });
       dispatch({ type: "event", event: { type: "group:updated", group } });
       setGroupPicker(undefined);
       goTo("chats");
@@ -1347,7 +1347,7 @@ export default function LanDrop() {
     }
   }
 
-  async function updateGroup(id: string, change: { name?: string; addMembers?: string[] }) {
+  async function updateGroup(id: string, change: { name?: string; icon?: string; addMembers?: string[] }) {
     try {
       dispatch({ type: "event", event: { type: "group:updated", group: await api<Group>(routes.group(id), "PATCH", change) } });
       setGroupPicker(undefined);
@@ -1455,7 +1455,7 @@ export default function LanDrop() {
     const group = state.groups[chatId];
     if (group) {
       const names = group.members.filter((id) => id !== selfId).map((id) => nameOf(id, "Unknown device"));
-      return { id: chatId, chatIds: [chatId], title: group.name, kind: "group", online: false, subtitle: [...names, "You"].join(", ") };
+      return { id: chatId, chatIds: [chatId], title: group.name, kind: "group", icon: group.icon, online: false, subtitle: [...names, "You"].join(", ") };
     }
     if (isPairChat(chatId)) {
       const device = state.devices[chatId.slice("pair:".length)];
@@ -1540,7 +1540,7 @@ export default function LanDrop() {
   const chats: ChatSummary[] = selfId
     ? [
         summarize(GROUP_CHAT_ID, loungeName, "everyone", false),
-        ...Object.values(state.groups).map((g) => summarize(g.id, g.name, "group", false)),
+        ...Object.values(state.groups).map((g) => ({ ...summarize(g.id, g.name, "group", false), icon: g.icon })),
         ...people.map((p) => ({ ...summarize(p.id, p.name, "private", p.online, p.chatIds), device: "phone" as const })),
         ...pairedDevices.map((d) => ({
           ...summarize(pairChatId(d.id), d.name, "private", !!d.here && !d.unpaired),
@@ -2442,8 +2442,8 @@ export default function LanDrop() {
           <GroupMembersSheet
             mode={groupPicker}
             contacts={groupContacts}
-            onSubmit={(ids, name) =>
-              groupPicker === "create" ? createGroup(ids, name) : openGroup ? updateGroup(openGroup.id, { addMembers: ids }) : Promise.resolve()
+            onSubmit={(ids, name, icon) =>
+              groupPicker === "create" ? createGroup(ids, name, icon) : openGroup ? updateGroup(openGroup.id, { addMembers: ids }) : Promise.resolve()
             }
             onClose={() => setGroupPicker(undefined)}
           />
@@ -2456,6 +2456,7 @@ export default function LanDrop() {
             isOnline={isOnline}
             canAdd={people.some((p) => !p.deviceIds.some((id) => openGroup.members.includes(id)))}
             onRename={(name) => updateGroup(openGroup.id, { name })}
+            onIcon={(icon) => updateGroup(openGroup.id, { icon })}
             onAdd={() => setGroupPicker("add")}
             onLeave={() => setLeaving(openGroup)}
             onClose={() => setGroupInfo(false)}

@@ -1,7 +1,7 @@
 "use client";
 
 import { AvatarArt, defaultAvatar } from "./avatars";
-import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Driver, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickSquare, Trash, Video, Wifi } from "iconsax-react";
+import { Add, ArrowDown2, Edit2, User, ArrowLeft, Back, Camera, ClipboardText, Clock, Copy, Danger, Devices, DocumentDownload, Driver, Element3, DocumentText, EmojiHappy, Export, Eye, Folder2, Forward, Gallery, Import, InfoCircle, Lock1, MagicStar, Maximize4, MessageAdd1, Backward10Seconds, Forward10Seconds, VolumeHigh, VolumeSlash, Messages1, Mobile, Monitor, More, Radar2, Notification, Pause, People, Play, Refresh, RowVertical, Scan, SearchNormal1, Send2, Setting2, Sun1, TickSquare, Trash, Video, Wifi } from "iconsax-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MAX_DEVICE_NAME_LENGTH } from "@landrop/protocol";
@@ -442,13 +442,8 @@ export const ExpandAllIcon = ({ size = 24 }: IconProps) => (
 );
 
 /** Two chevrons closing together: fold everything. */
-/** A wand with a spark: the offer to repair JSON that doesn't parse. */
-export const WandIcon = ({ size = 24 }: IconProps) => (
-  <svg {...sized(size)}>
-    <path d="M14.5 4.5 19 9M4 20 16.5 7.5a1.5 1.5 0 0 1 2.1 0l1.9 1.9a1.5 1.5 0 0 1 0 2.1L8 24" />
-    <path d="M6 4v3M4.5 5.5h3M17 16v2.5M15.75 17.25h2.5" />
-  </svg>
-);
+/** A magic star: the offer to repair JSON that doesn't parse. */
+export const WandIcon = icon(MagicStar, 24);
 
 export const CollapseAllIcon = ({ size = 24 }: IconProps) => (
   <svg {...sized(size)}>

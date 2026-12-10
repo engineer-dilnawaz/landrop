@@ -1071,8 +1071,8 @@ export async function buildApp({
 
   app.post(routes.groups, async (request, reply) => {
     const { device } = authenticate(request);
-    const { name, members } = parse(CreateGroupRequestSchema, request.body);
-    return reply.code(201).send(store.createGroup(device.id, name, members));
+    const { name, members, icon } = parse(CreateGroupRequestSchema, request.body);
+    return reply.code(201).send(store.createGroup(device.id, name, members, icon));
   });
 
   // A device may send a few a day; that is plenty for feedback and stops a stuck button flooding the developer.
