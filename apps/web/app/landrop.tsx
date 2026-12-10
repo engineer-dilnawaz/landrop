@@ -21,6 +21,7 @@ import {
   type AppNotification,
   MAX_NOTIFICATIONS,
   MAX_SHARED_CLIPS,
+  MAX_TEXT_LENGTH,
   type SharedClip,
   type FolderListing,
   type Device,
@@ -37,6 +38,7 @@ import {
   type ServerEvent,
 } from "@landrop/protocol";
 import { ChatList, type ChatKind, type ChatSummary } from "./chat-list";
+import { parseJson } from "./json-viewer";
 import { ChatView, type OpenChat } from "./chat-view";
 import { guessDeviceName } from "./device-name";
 import { claimHandover, finishPasskey, moveToLocalName, passkeyLabel, shouldTryLocalName, startPasskey, takeArrival, type Arrival } from "./device-move";
@@ -78,7 +80,7 @@ import { groupAlbums, tileKind } from "./albums";
 import { Settings, SettingsDetail, liveTyping, uploadsUnderCap, type SettingsPage } from "./settings";
 import { TYPING_SHOWS_MS, typingLabel, useTypingSender, type Typist } from "./typing";
 import { Sidebar } from "./sidebar";
-import { ConnectionBar } from "./connection-bar";
+import { ConnectionBar, VpnBar } from "./connection-bar";
 import { WelcomeStats } from "./welcome-stats";
 import {
   AvatarPhotos,
@@ -104,6 +106,7 @@ import {
   formatBytes,
   formatDay,
   formatTime,
+  textAsFile,
 } from "./ui";
 
 const LAN_PORT = Number(process.env.NEXT_PUBLIC_LANDROP_PORT ?? DEFAULT_LAN_PORT);
@@ -158,6 +161,8 @@ interface State {
   self?: Device;
   token?: string;
   isHost: boolean;
+  /** The host machine is on a VPN: devices may stop finding each other while it is. */
+  vpn: boolean;
   online: Device[];
   /** Every known device by id with its current name, so renames apply to earlier messages too. */
   devices: Record<string, KnownDevice>;
@@ -205,11 +210,17 @@ type Action =
   | { type: "pairing"; requestId: string; patch?: Partial<Pairing> }
   | { type: "historyAnswered"; requestId: string };
 
-const initialState: State = { connection: "connecting", isHost: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {}, qrScans: 0, clips: [], typing: {}, notifications: [], pairings: {}, historyAsks: [], restoring: {} };
+const initialState: State = { connection: "connecting", isHost: false, vpn: false, online: [], devices: {}, messages: [], groups: {}, progress: {}, reads: {}, meta: {}, qrScans: 0, clips: [], typing: {}, notifications: [], pairings: {}, historyAsks: [], restoring: {} };
 
 function upsert(messages: Message[], message: Message): Message[] {
   const index = messages.findIndex((m) => m.id === message.id);
-  if (index === -1) return [...messages, message];
+  if (index === -1) {
+    // A new one goes where its time puts it, as the stored copy orders them: a paired device's words can arrive before
+    // the files they caption, and must still land after them to be drawn as the album's caption.
+    let at = messages.length;
+    while (at > 0 && messages[at - 1]!.createdAt > message.createdAt) at--;
+    return [...messages.slice(0, at), message, ...messages.slice(at)];
+  }
   const next = [...messages];
   next[index] = message;
   return next;
@@ -299,6 +310,8 @@ function reducer(state: State, action: Action): State {
         self: e.self,
         token: e.token,
         isHost: e.isHost,
+        // A host from before this was sent says nothing, which is the same as no VPN.
+        vpn: e.vpn ?? false,
         online: e.online,
         devices: withPresence(Object.fromEntries(e.directory.map((d) => [d.id, d])), [], e.online),
         messages: e.messages,
@@ -331,6 +344,8 @@ function reducer(state: State, action: Action): State {
       };
     case "qr:scanned":
       return { ...state, qrScans: e.scans };
+    case "vpn":
+      return { ...state, vpn: e.on };
     case "pong":
       // Handled with the connection check; nothing to show.
       return state;
@@ -378,10 +393,17 @@ function reducer(state: State, action: Action): State {
       }
       return { ...state, messages };
     }
+    // Deleted for this device only (the Lounge): it simply leaves this chat.
+    case "message:hidden":
+      return { ...state, messages: state.messages.filter((m) => m.id !== e.messageId) };
     case "message:deleted": {
       const progress = { ...state.progress };
       delete progress[e.messageId];
-      return { ...state, messages: state.messages.filter((m) => m.id !== e.messageId), progress };
+      // It stays where it was, emptied, as the server keeps it: "This message was deleted".
+      const messages = state.messages.map((m): Message =>
+        m.id === e.messageId ? { id: m.id, chatId: m.chatId, senderId: m.senderId, senderName: m.senderName, createdAt: m.createdAt, deleted: true } : m,
+      );
+      return { ...state, messages, progress };
     }
     case "stream:request":
       return state;
@@ -594,6 +616,14 @@ export default function LanDrop() {
     const timer = setTimeout(() => dispatch({ type: "notice" }), toastMs(notice));
     return () => clearTimeout(timer);
   }, [state.notice, state.noticeAt, state.noticeDone]);
+  /** The VPN bar was put away for this VPN; a new one brings it back. */
+  const [vpnSeen, setVpnSeen] = useState(false);
+  const onVpn = state.vpn;
+  useEffect(() => {
+    if (!onVpn) return setVpnSeen(false);
+    // Said once as it comes on, so it's noticed even while the app is somewhere the bar isn't being read.
+    dispatch({ type: "notice", notice: "A VPN came on. Devices may stop finding each other.", done: true });
+  }, [onVpn]);
   const noticeAt = state.noticeAt;
   const noticeToast: ToastNotice | undefined =
     state.notice === undefined
@@ -1147,6 +1177,11 @@ export default function LanDrop() {
     return !uploadsUnderCap();
   };
 
+  /**
+   * Words too long to be a message become a file instead, so a whole API response or log pasted in still goes,
+   * opens in the viewer and can be saved. JSON keeps its own name, so it opens as a tree.
+   */
+
   function chooseFiles(picked: File[]) {
     setFiles((current) => [...current, ...picked]);
     dispatch({ type: "notice", notice: undefined });
@@ -1160,8 +1195,14 @@ export default function LanDrop() {
     if (state.connection !== "online") {
       return dispatch({ type: "notice", notice: "Not connected to the LANDrop host yet. Reconnecting…" });
     }
-    const body = (drafts[chatId] ?? "").trim();
+    let body = (drafts[chatId] ?? "").trim();
     const toUpload = [...files, ...extra];
+    // A message has a limit; a file doesn't. A paste that long is asked about as it's pasted, so anything
+    // still over it here was built up in the box: it goes as a file too, without making a fuss about it.
+    if (body.length > MAX_TEXT_LENGTH) {
+      toUpload.push(textAsFile(body, parseJson(body) !== undefined));
+      body = "";
+    }
     if (!body && toUpload.length === 0) return;
     // The reply quote goes on the first message sent: the text, or else the first attachment.
     let replyToId = replyTo?.id;
@@ -1471,7 +1512,7 @@ export default function LanDrop() {
       title,
       kind,
       online,
-      preview: last && who + messagePreview(last),
+      preview: last && (last.deleted && last.senderId === selfId ? "🚫 You deleted this message" : last.deleted ? messagePreview(last) : who + messagePreview(last)),
       lastAt: last?.createdAt,
       unread: chatIds.reduce((sum, c) => sum + (unreadByChat.get(c) ?? 0), 0),
       typing: typingLabel(kind, typistsIn(chatIds)),
@@ -1533,7 +1574,9 @@ export default function LanDrop() {
   // ---------- Picking several messages ----------
 
   const picked = selection && activeChat?.id === selection.chatId ? chatMessages.filter((m) => selection.ids.includes(m.id)) : [];
-  const canRemoveMessage = (m: Message) => m.senderId === selfId || (state.isHost && m.chatId === GROUP_CHAT_ID);
+  // In the Lounge anyone deletes anything, for themselves only; elsewhere a sender removes their own for everyone.
+  const canRemoveMessage = (m: Message) => m.senderId === selfId || m.chatId === GROUP_CHAT_ID;
+  const removingForMe = picked.length > 0 && picked.every((m) => m.chatId === GROUP_CHAT_ID);
   /** Only files the host holds can be copied to another chat; live or still-uploading ones aren't there to copy. */
   const canForwardMessage = (m: Message) => !m.attachment || m.attachment.status === "ready";
   const canSaveMessage = (m: Message) => !!m.attachment && isAvailable(m.attachment);
@@ -1590,7 +1633,7 @@ export default function LanDrop() {
       ...(picked.some(canSaveMessage) ? [{ label: picked.filter(canSaveMessage).length === 1 ? "Save" : "Save all", icon: <SaveIcon size={22} />, onSelect: savePicked }] : []),
       ...(picked.some((m) => m.text) ? [{ label: "Copy", icon: <CopyIcon size={22} />, onSelect: copyPicked }] : []),
       ...(picked.length > 0 && picked.every(canRemoveMessage)
-        ? [{ label: "Remove for everyone", icon: <TrashIcon />, danger: true, onSelect: () => setConfirmingRemove(true) }]
+        ? [{ label: removingForMe ? "Delete for me" : "Remove for everyone", icon: <TrashIcon />, danger: true, onSelect: () => setConfirmingRemove(true) }]
         : []),
     ],
   };
@@ -1825,10 +1868,13 @@ export default function LanDrop() {
       >
         <UpdateBar />
         <ConnectionBar connection={state.connection} onRetry={() => reconnectRef.current()} />
+        <VpnBar on={state.vpn && !vpnSeen} onDismiss={() => setVpnSeen(true)} />
         <WhatsNew />
         <div className="relative flex min-h-0 flex-1">
         {/* Phone: one screen at a time. Wider screens: icon rail, list and open chat side by side, like WhatsApp Web. */}
         <Rail
+          vpnPutAway={state.vpn && vpnSeen}
+          onShowVpn={() => setVpnSeen(false)}
           panel={panel}
           unread={totalUnread}
           alerts={newAlerts}
@@ -2089,6 +2135,7 @@ export default function LanDrop() {
                 messages={state.messages}
                 selfId={selfId}
                 online={people.filter((p) => p.online).map((p) => ({ id: p.id, name: p.name }))}
+                vpn={state.vpn}
               />
               <p className="absolute bottom-8 flex items-center gap-1.5 text-[13px] text-muted">
                 <LockIcon />
@@ -2396,7 +2443,7 @@ export default function LanDrop() {
             }}
           />
         )}
-        {confirmingRemove && picked.length > 0 && <ConfirmRemoveSheet count={picked.length} onConfirm={() => void removePicked()} onClose={() => setConfirmingRemove(false)} />}
+        {confirmingRemove && picked.length > 0 && <ConfirmRemoveSheet count={picked.length} forMe={removingForMe} onConfirm={() => void removePicked()} onClose={() => setConfirmingRemove(false)} />}
         {infoMessage && (
           <MessageInfoSheet
             message={infoMessage}
@@ -2419,6 +2466,7 @@ export default function LanDrop() {
 
 /** One-line description of a message for the chat list. */
 function messagePreview(m: Message): string {
+  if (m.deleted) return "🚫 This message was deleted";
   if (m.text) return m.text.replace(/\s+/g, " ");
   const a = m.attachment!;
   const kind = previewKind(a);

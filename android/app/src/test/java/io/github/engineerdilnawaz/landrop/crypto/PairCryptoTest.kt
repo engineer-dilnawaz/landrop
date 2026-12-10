@@ -76,4 +76,28 @@ class PairCryptoTest {
         assertEquals(87, fresh.publicKey.length)
         assertEquals(fresh.id, C.Identity(fresh.privateKeyBytes, fresh.publicKey).id)
     }
+
+    /** A file a laptop sealed opens here, and one sealed here opens back; a changed or cut-short one never does. */
+    @Test
+    fun filesTravelSealedInTheLaptopsPieces() {
+        val key = C.sharedKey(b, a.publicKey)
+        val label = "landrop-file:${v["message"]!!.jsonObject.s("id")}"
+        val size = v["fileSize"]!!.jsonPrimitive.long
+        val plain = ByteArray(size.toInt()) { (it % 251).toByte() }
+        val fromLaptop = C.unb64(s("sealedFileByA"))
+        assertEquals(C.sealedSize(size), fromLaptop.size.toLong())
+        fun open(bytes: ByteArray) = java.io.ByteArrayOutputStream().also { C.openFile(key, label, size, bytes.inputStream(), it) }.toByteArray()
+        assertTrue(plain.contentEquals(open(fromLaptop)))
+
+        val sealed = java.io.ByteArrayOutputStream().also { C.sealFile(key, label, size, plain.inputStream(), it) }.toByteArray()
+        assertEquals(C.sealedSize(size), sealed.size.toLong())
+        assertTrue(plain.contentEquals(open(sealed)))
+
+        val changed = sealed.copyOf().also { it[100] = (it[100] + 1).toByte() }
+        assertTrue(runCatching { open(changed) }.isFailure)
+        assertTrue(runCatching { open(sealed.copyOf(sealed.size - 1)) }.isFailure)
+        assertTrue(runCatching { open(sealed + 0) }.isFailure)
+        // Under another message's label, the pieces can't be passed off as that file.
+        assertTrue(runCatching { C.openFile(key, "landrop-file:other", size, sealed.inputStream(), java.io.ByteArrayOutputStream()) }.isFailure)
+    }
 }

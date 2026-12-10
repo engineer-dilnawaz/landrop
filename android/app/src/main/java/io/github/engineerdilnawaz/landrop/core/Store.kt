@@ -35,16 +35,47 @@ data class Message(
     val replyTo: ReplyTo?,
     /** This phone's own: the other device has it (it left the outbox). */
     val delivered: Boolean,
+    val attachment: Attachment? = null,
+    /** Removed for everyone: what it said and carried is gone, and it shows as "This message was deleted". */
+    val deleted: Boolean = false,
 )
 
+/**
+ * A message's file, as the laptops keep one: "uploading" until its bytes are here and match `sha256` (this phone's
+ * own: until they're copied in), then "ready"; "failed" when this phone's own couldn't be read. `source` is where this
+ * phone's own came from, to try again; `ratio` and `seconds` are worked out here, for drawing it, and never sent.
+ */
+data class Attachment(
+    val name: String,
+    val size: Long,
+    val mimeType: String,
+    val sha256: String?,
+    val status: String,
+    val source: String? = null,
+    val ratio: Float? = null,
+    val seconds: Int? = null,
+) {
+    val ready get() = status == "ready"
+}
+
 data class Clip(val id: String, val text: String, val at: Long, val deviceId: String)
+
+/**
+ * A pairing starting or ending, or a request for chat history, as the chat shows it among the messages; the same kinds
+ * as the laptops' PairEvent. A history request is one event at the time it was asked, whose kind follows its answer.
+ */
+data class ChatEvent(val kind: String, val at: Long, val count: Int? = null)
 
 /**
  * Everything this phone keeps, in one SQLite database: its identity, its name and settings, paired devices and their
  * chats, the outbox of news still to deliver, and what's been read. The phone's own counterpart of a laptop's
  * contacts.db. Every change bumps `changes`, which the screens watch to read again.
  */
-class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1) {
+class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 4) {
+    /** Where the chats' files are kept, one per message, named by its id. */
+    val filesDir = java.io.File(context.filesDir, "chat-files").apply { mkdirs() }
+    fun file(messageId: String) = java.io.File(filesDir, messageId)
+
     private val _changes = MutableStateFlow(0L)
     val changes: StateFlow<Long> = _changes
     private fun changed() = _changes.value++
@@ -60,13 +91,38 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
                created_at INTEGER NOT NULL, text TEXT, reply_to TEXT, delivered INTEGER NOT NULL DEFAULT 0, vouch TEXT)""",
         )
         db.execSQL("CREATE INDEX messages_chat ON messages (chat_id, created_at)")
+        addAttachmentColumns(db)
+        addDeletedColumn(db)
+        addChatEvents(db)
         db.execSQL("CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, event TEXT NOT NULL, message_id TEXT)")
         db.execSQL("CREATE TABLE reads (chat_id TEXT NOT NULL, device_id TEXT NOT NULL, up_to INTEGER NOT NULL, PRIMARY KEY (chat_id, device_id))")
         db.execSQL("CREATE TABLE nonces (nonce TEXT PRIMARY KEY, at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE clips (id TEXT PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL, device_id TEXT NOT NULL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) addAttachmentColumns(db)
+        if (oldVersion < 3) addDeletedColumn(db)
+        if (oldVersion < 4) {
+            addChatEvents(db)
+            // Devices paired before the chat kept these get their pairing noted when it happened.
+            db.execSQL("INSERT INTO chat_events (id, device_id, kind, at) SELECT 'paired:' || id || ':' || paired_at, id, 'paired', paired_at FROM devices")
+        }
+    }
+
+    private fun addChatEvents(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE chat_events (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, count INTEGER)")
+        db.execSQL("CREATE INDEX chat_events_device ON chat_events (device_id, at)")
+    }
+
+    /** Removed for everyone: the row stays, emptied, so the chat can say a message was deleted and nothing brings it back. */
+    private fun addDeletedColumn(db: SQLiteDatabase) = db.execSQL("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+
+    private fun addAttachmentColumns(db: SQLiteDatabase) {
+        for (column in listOf("att_name TEXT", "att_size INTEGER", "att_mime TEXT", "att_sha256 TEXT", "att_status TEXT", "att_source TEXT", "att_ratio REAL", "att_seconds INTEGER")) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN $column")
+        }
+    }
 
     // ---------- Identity and settings ----------
 
@@ -119,6 +175,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
 
     /** Keeps a device both people confirmed; pairing again with the same device carries on the same chat. */
     fun add(id: String, name: String, publicKey: String, url: String) {
+        val now = System.currentTimeMillis()
+        if (byId(id)?.unpaired != false) chatEvent("paired:$id:$now", id, "paired")
         writableDatabase.insertWithOnConflict(
             "devices", null,
             ContentValues().apply {
@@ -142,19 +200,47 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
 
     /** Unpaired: history stays readable, nothing more is sent, and what was waiting is dropped. */
     fun unpair(id: String) {
+        if (byId(id)?.unpaired == false) chatEvent("unpaired:$id:${System.currentTimeMillis()}", id, "unpaired")
         writableDatabase.update("devices", ContentValues().apply { put("unpaired", 1) }, "id = ?", arrayOf(id))
         writableDatabase.delete("outbox", "device_id = ?", arrayOf(id))
         changed()
     }
+
+    /** Notes an event in a device's chat, or moves a history request's on to its answer, keeping when it was asked. */
+    fun chatEvent(id: String, deviceId: String, kind: String, count: Int? = null) {
+        val values = ContentValues().apply { put("kind", kind); if (count != null) put("count", count) else putNull("count") }
+        if (writableDatabase.update("chat_events", values, "id = ?", arrayOf(id)) == 0) {
+            values.put("id", id); values.put("device_id", deviceId); values.put("at", System.currentTimeMillis())
+            writableDatabase.insert("chat_events", null, values)
+        }
+        changed()
+    }
+
+    /** A device's chat events, oldest first. */
+    fun chatEvents(deviceId: String): List<ChatEvent> =
+        readableDatabase.rawQuery("SELECT kind, at, count FROM chat_events WHERE device_id = ? ORDER BY at", arrayOf(deviceId)).use { c ->
+            buildList { while (c.moveToNext()) add(ChatEvent(c.getString(0), c.getLong(1), if (c.isNull(2)) null else c.getInt(2))) }
+        }
 
     // ---------- Messages ----------
 
     private fun Cursor.message() = Message(
         id = getString(0), chatId = getString(1), senderId = getString(2), senderName = getString(3), createdAt = getLong(4),
         text = getString(5), replyTo = getString(6)?.let { wire.decodeFromString<ReplyTo>(it) }, delivered = getInt(7) == 1,
+        attachment = if (isNull(8)) null else Attachment(
+            name = getString(8), size = getLong(9), mimeType = getString(10), sha256 = getString(11), status = getString(12), source = getString(13),
+            ratio = if (isNull(14)) null else getFloat(14), seconds = if (isNull(15)) null else getInt(15),
+        ),
+        deleted = getInt(16) == 1,
     )
 
-    private val messageColumns = "id, chat_id, sender_id, sender_name, created_at, text, reply_to, delivered"
+    private val messageColumns = "id, chat_id, sender_id, sender_name, created_at, text, reply_to, delivered, " +
+        "att_name, att_size, att_mime, att_sha256, att_status, att_source, att_ratio, att_seconds, deleted"
+
+    private fun ContentValues.attachment(a: Attachment?) {
+        put("att_name", a?.name); put("att_size", a?.size); put("att_mime", a?.mimeType); put("att_sha256", a?.sha256)
+        put("att_status", a?.status); put("att_source", a?.source); put("att_ratio", a?.ratio); put("att_seconds", a?.seconds)
+    }
 
     fun messages(chatId: String): List<Message> =
         readableDatabase.rawQuery("SELECT $messageColumns FROM messages WHERE chat_id = ? ORDER BY created_at, rowid", arrayOf(chatId))
@@ -204,6 +290,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
             put("id", m.id); put("chat_id", m.chatId); put("sender_id", m.senderId); put("sender_name", m.senderName)
             put("created_at", m.createdAt); put("text", m.text); put("reply_to", m.replyTo?.let { wire.encodeToString(it) })
             put("delivered", if (m.delivered) 1 else 0); put("vouch", vouch)
+            attachment(m.attachment)
         }
         val added = writableDatabase.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
         if (added) changed()
@@ -215,14 +302,48 @@ class Store(context: Context) : SQLiteOpenHelper(context, "landrop.db", null, 1)
         readableDatabase.rawQuery("SELECT id, vouch FROM messages WHERE chat_id = ? AND vouch IS NOT NULL", arrayOf(chatId))
             .use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) } }
 
+    /** A message's file changed: its bytes arrived, it failed, or it's being tried again. */
+    fun setAttachment(id: String, a: Attachment) {
+        // A file that finishes after its message was deleted can't bring it back.
+        if (writableDatabase.update("messages", ContentValues().apply { attachment(a) }, "id = ? AND deleted = 0", arrayOf(id)) > 0) changed()
+    }
+
+    /** Files of a paired device that haven't arrived yet, and this phone's own still being copied in. */
+    fun waitingFiles(chatId: String): List<Message> =
+        readableDatabase.rawQuery("SELECT $messageColumns FROM messages WHERE chat_id = ? AND att_status = 'uploading' ORDER BY created_at", arrayOf(chatId))
+            .use { c -> buildList { while (c.moveToNext()) add(c.message()) } }
+
+    /** Where this phone's own unsent files are read from, so their permission is kept until they're copied. */
+    fun unsentSources(): Set<String> =
+        readableDatabase.rawQuery("SELECT att_source FROM messages WHERE sender_id = 'self' AND att_status IN ('uploading', 'failed') AND att_source IS NOT NULL", null)
+            .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+
+    /** Leaves only who sent it and when, so the chat can say it was deleted; its file goes. */
     fun deleteMessage(id: String) {
-        writableDatabase.delete("messages", "id = ?", arrayOf(id))
+        val emptied = ContentValues().apply { putNull("text"); putNull("reply_to"); putNull("vouch"); attachment(null); put("deleted", 1) }
+        writableDatabase.update("messages", emptied, "id = ?", arrayOf(id))
+        deleteFile(id)
         changed()
     }
 
-    /** Removes this chat's messages from this phone only; the other side keeps its copy. */
+    /** Removes a message from this phone alone, with its file: the Wi-Fi Lounge, where deleting is for the one deleting. */
+    fun forgetMessage(id: String) {
+        writableDatabase.delete("messages", "id = ?", arrayOf(id))
+        deleteFile(id)
+        changed()
+    }
+
+    private fun deleteFile(id: String) {
+        file(id).delete()
+        java.io.File(filesDir, "$id.part").delete()
+    }
+
+    /** Removes this chat's messages, and their files, from this phone only; the other side keeps its copy. */
     fun clearChat(chatId: String) {
+        val ids = readableDatabase.rawQuery("SELECT id FROM messages WHERE chat_id = ? AND att_name IS NOT NULL", arrayOf(chatId))
+            .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
         writableDatabase.delete("messages", "chat_id = ?", arrayOf(chatId))
+        ids.forEach(::deleteFile)
         changed()
     }
 

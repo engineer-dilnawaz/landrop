@@ -121,13 +121,16 @@ export class ContactsStore {
     return this.byId(id)!;
   }
 
-  private logPairEvent(id: string, kind: PairEvent["kind"]): void {
+  private logPairEvent(id: string, kind: "paired" | "unpaired"): void {
     this.db.prepare("INSERT INTO pair_events (device_id, kind, at) VALUES (?, ?, ?)").run(id, kind, Date.now());
   }
 
-  /** When this laptop paired and unpaired with a device, oldest first: the chat shows them in its history. */
+  /** When this laptop paired and unpaired with a device, and each history request between them, oldest first: the chat shows them in its history. */
   pairEvents(id: string): PairEvent[] {
-    return this.db.prepare("SELECT kind, at FROM pair_events WHERE device_id = ? ORDER BY rowid").all(id) as unknown as PairEvent[];
+    const pairings = this.db.prepare("SELECT kind, at FROM pair_events WHERE device_id = ? ORDER BY rowid").all(id) as unknown as PairEvent[];
+    const logs = (this.db.prepare("SELECT json FROM history_log WHERE json_extract(json, '$.deviceId') = ?").all(id) as { json: string }[])
+      .map((row) => JSON.parse(row.json) as HistoryLog);
+    return [...pairings, ...logs.map(historyEvent)].sort((a, b) => a.at - b.at);
   }
 
   /** It was heard from or announced itself: it's there now, perhaps at a new address. */
@@ -204,12 +207,17 @@ export class ContactsStore {
   }
 
   updateMessage(message: Message): void {
-    this.db.prepare("UPDATE messages SET json = ? WHERE id = ?").run(JSON.stringify(message), message.id);
+    // A file that finishes arriving after its message was deleted can't bring it back.
+    this.db.prepare("UPDATE messages SET json = ? WHERE id = ? AND id NOT IN (SELECT id FROM deleted)").run(JSON.stringify(message), message.id);
   }
 
+  /** Leaves only who sent it and when, so the chat can say it was deleted; the caller removes its file. */
   deleteMessage(id: string): Message | undefined {
     const message = this.message(id);
-    this.db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+    if (message) {
+      const { chatId, senderId, senderName, createdAt } = message;
+      this.db.prepare("UPDATE messages SET json = ? WHERE id = ?").run(JSON.stringify({ id, chatId, senderId, senderName, createdAt, deleted: true } satisfies Message), id);
+    }
     // Remembered, so news of it arriving late, twice, or in a history can't bring it back.
     this.db.prepare("INSERT INTO deleted (id) VALUES (?) ON CONFLICT (id) DO NOTHING").run(id);
     return message;
@@ -356,3 +364,16 @@ const toDevice = (r: Row): PairedDevice => ({
   ...(r.face && { face: r.face }),
   ...(r.photo_at && { photoAt: r.photo_at }),
 });
+
+/** Where a history request stands, as the chat shows it: one event at the time it was asked. */
+function historyEvent(log: HistoryLog): PairEvent {
+  const at = log.askedAt;
+  if (log.role === "gave") {
+    if (log.allowed === undefined) return { kind: "history-asked-by", at };
+    return log.allowed ? { kind: "history-sent", at, count: log.total ?? 0 } : { kind: "history-refused", at };
+  }
+  if (log.allowed === undefined) return { kind: "history-asked", at };
+  if (!log.allowed) return { kind: "history-declined", at };
+  if (!log.total) return { kind: "history-empty", at };
+  return log.doneAt ? { kind: "history-restored", at, count: log.restored ?? 0 } : { kind: "history-allowed", at };
+}

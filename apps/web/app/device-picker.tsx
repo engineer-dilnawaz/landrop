@@ -349,6 +349,7 @@ function DeviceRowPlaceholder() {
  * Shown when the scan found nothing at all, not even the router: macOS Local Network access is off,
  * or the Wi-Fi keeps devices apart. LANDrop then can't find other computers or list what's on the Wi-Fi.
  */
+
 function LocalNetworkNote() {
   return (
     <div className="mx-3 mt-3 rounded-2xl bg-banner px-4 py-3 text-banner-ink">

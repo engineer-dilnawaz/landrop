@@ -24,6 +24,7 @@ import {
   type ChatMeta,
   type Group,
   type KnownDevice,
+  type LoungeMessage,
   type Message,
   type MessageInfo,
   type SharedClip,
@@ -60,6 +61,8 @@ function setUpSchema(db: DatabaseSync): void {
   // Each device's Notifications tab, newest kept; a device that was away sees what it missed.
   db.exec("CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, excerpt TEXT, link TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0)");
   db.exec("CREATE INDEX IF NOT EXISTS notifications_device ON notifications (device_id, at)");
+  // Lounge messages a device deleted: for it alone, since the Lounge belongs to no one.
+  db.exec("CREATE TABLE IF NOT EXISTS message_hides (device_id TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY (device_id, message_id))");
 }
 
 /** What went wrong with the database file, if it's something outside LANDrop that it can recover from. */
@@ -196,6 +199,7 @@ interface MessageRow {
   reply_sender_id: string | null;
   reply_sender_name: string | null;
   reply_preview: string | null;
+  deleted: number | null;
 }
 
 interface Upload {
@@ -288,6 +292,8 @@ const ADDED_COLUMNS = [
   "chat_id TEXT NOT NULL DEFAULT 'group'",
   // How many files a shared folder holds; set only for folders.
   "att_folder_files INTEGER",
+  // Removed for everyone: the row stays, emptied, so the chat can say it was deleted.
+  "deleted INTEGER",
 ];
 
 /** The kinds of device counted in the anonymous usage totals. */
@@ -608,6 +614,20 @@ export class ChatStore {
     return notification;
   }
 
+  /**
+   * One notification per thing that changes, such as a pairing: the one with [link] is updated to [n] and moves to the
+   * top as new, or is added if there isn't one.
+   */
+  renotify(deviceId: string, link: string, n: Pick<AppNotification, "kind" | "deviceId" | "excerpt" | "link">): AppNotification {
+    const row = this.db.prepare("SELECT id FROM notifications WHERE device_id = ? AND link = ?").get(deviceId, link) as { id: string } | undefined;
+    if (!row) return this.notify(deviceId, n);
+    const notification: AppNotification = { id: row.id, at: Date.now(), ...n, read: false };
+    this.db
+      .prepare("UPDATE notifications SET at = ?, kind = ?, about = ?, excerpt = ?, link = ?, read = 0 WHERE id = ?")
+      .run(notification.at, n.kind, n.deviceId, n.excerpt ?? null, n.link, row.id);
+    return notification;
+  }
+
   /** One device's notifications, newest first. */
   notificationsFor(deviceId: string): AppNotification[] {
     const rows = this.db
@@ -652,9 +672,10 @@ export class ChatStore {
            FROM messages m WHERE (chat_id = 'group' OR chat_id LIKE ?
              OR chat_id IN (SELECT group_id FROM group_members WHERE device_id = ?))
              AND created_at > COALESCE((SELECT cleared_at FROM chat_clears c WHERE c.device_id = ? AND c.chat_id = m.chat_id), -1)
+             AND id NOT IN (SELECT message_id FROM message_hides WHERE device_id = ?)
          ) WHERE rank <= ? ORDER BY created_at, seq`,
       )
-      .all(`%${deviceId}%`, deviceId, deviceId, limit) as unknown as MessageRow[];
+      .all(`%${deviceId}%`, deviceId, deviceId, deviceId, limit) as unknown as MessageRow[];
     return rows.map(toMessage).filter((m) => this.canSee(m.chatId, deviceId));
   }
 
@@ -889,6 +910,50 @@ export class ChatStore {
     for (const { id } of rows) await this.fail(id);
   }
 
+  /** Deletes a Wi-Fi Lounge message for one device: it leaves that device's chat, and stays on everyone else's. */
+  hide(id: string, deviceId: string): void {
+    const message = this.get(id);
+    if (!message || message.chatId !== GROUP_CHAT_ID) throw new HttpError(404, "Message not found");
+    this.db.prepare("INSERT INTO message_hides (device_id, message_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(deviceId, id);
+  }
+
+  /** Whether a message is in the Wi-Fi Lounge, where deleting is for the one deleting only. */
+  inLounge(id: string): boolean {
+    return this.get(id)?.chatId === GROUP_CHAT_ID;
+  }
+
+  /** The Lounge texts kept here since `since`, the newest 200, oldest first: for another LANDrop catching up. */
+  loungeSince(since: number): LoungeMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (SELECT * FROM messages WHERE chat_id = ? AND text IS NOT NULL AND deleted IS NULL AND created_at > ?
+         ORDER BY created_at DESC LIMIT 200) ORDER BY created_at`,
+      )
+      .all(GROUP_CHAT_ID, since) as unknown as MessageRow[];
+    return rows.map(toMessage).map(loungeMessageOf);
+  }
+
+  /**
+   * Keeps a Lounge message another LANDrop handed over, once; returns it if it's new here. One claiming to be from a
+   * device on this computer is refused: only that device, signed in here, speaks for it.
+   */
+  receiveLounge(m: LoungeMessage): Message | undefined {
+    if (this.get(m.id) || this.hasDevice(m.senderId)) return undefined;
+    const message: Message = {
+      id: m.id,
+      chatId: GROUP_CHAT_ID,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      // Never in the future, whatever its clock says, so it can't sit below everything said after it.
+      createdAt: Math.min(m.createdAt, this.clock()),
+      text: m.text,
+      ...(m.replyTo && { replyTo: m.replyTo }),
+    };
+    this.insert(message);
+    this.broadcast({ type: "message:created", message }, GROUP_CHAT_ID);
+    return message;
+  }
+
   /**
    * Removes a message (and its file) for everyone. Senders may remove their own; the host may
    * also remove anyone's in the group, but never in private chats it isn't part of.
@@ -900,7 +965,12 @@ export class ChatStore {
     if (message.senderId !== deviceId && !moderating) throw new HttpError(403, "You can only remove your own messages");
     this.uploads.get(id)?.controller.abort();
     this.uploads.delete(id);
-    this.db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+    this.db
+      .prepare(
+        `UPDATE messages SET deleted = 1, text = NULL, att_name = NULL, att_size = NULL, att_mime = NULL, att_status = NULL, att_sha256 = NULL,
+         att_folder_files = NULL, reply_to_id = NULL, reply_sender_id = NULL, reply_sender_name = NULL, reply_preview = NULL WHERE id = ?`,
+      )
+      .run(id);
     await rm(this.filePath(id), { force: true });
     this.broadcast({ type: "message:deleted", messageId: id, chatId: message.chatId }, message.chatId);
     return message.chatId;
@@ -1222,6 +1292,7 @@ function toMessage(row: MessageRow): Message {
         preview: row.reply_preview!,
       },
     }),
+    ...(row.deleted && { deleted: true as const }),
   };
 }
 
@@ -1231,4 +1302,16 @@ export function imageType(data: Buffer): string | undefined {
   if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
   if (data.length >= 12 && data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WEBP") return "image/webp";
   return undefined;
+}
+
+/** A Lounge message as it goes to other LANDrops: its words and whom it answers, nothing of this computer's. */
+export function loungeMessageOf(m: Message): LoungeMessage {
+  return {
+    id: m.id,
+    senderId: m.senderId,
+    senderName: m.senderName,
+    createdAt: m.createdAt,
+    text: m.text!,
+    ...(m.replyTo && { replyTo: { ...m.replyTo, preview: m.replyTo.preview.slice(0, 200) } }),
+  };
 }

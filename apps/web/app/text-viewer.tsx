@@ -1,6 +1,7 @@
 "use client";
 
 import { EmptyState } from "./empty-state";
+import { JsonViewer, jsonProblem, parseJson } from "./json-viewer";
 import DOMPurify from "dompurify";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -132,6 +133,7 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, li
   const markdown = isMarkdown(name);
   const [showCode, setShowCode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [viewingJson, setViewingJson] = useState(false);
   useEscape(onClose);
 
   useEffect(() => {
@@ -151,7 +153,13 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, li
   }, [src, size]);
 
   const text = loaded && "text" in loaded ? loaded.text.replace(/\r\n?/g, "\n").replace(/\n$/, "") : undefined;
-  const language = languageOf(name);
+  // What a file holds decides this, not what it's called: a .txt or .log of JSON opens in the JSON viewer too.
+  // Only what's here: the rest of a file too big to show whole would make it unreadable JSON.
+  const truncated = !!loaded && "truncated" in loaded && loaded.truncated;
+  const json = useMemo(() => (text && !markdown && !truncated ? parseJson(text) : undefined), [text, markdown, truncated]);
+  // Text that looks like JSON but doesn't parse still reads best with JSON's colours, and is told where it breaks.
+  const broken = useMemo(() => (text && json === undefined && !truncated ? jsonProblem(text) : undefined), [text, json, truncated]);
+  const language = languageOf(name) ?? (json !== undefined || broken !== undefined ? "json" : undefined);
   const formatted = markdown && !showCode;
   // The plain text shows at once; colours, or the formatted README, follow when the worker has them.
   const codeRequest = useMemo<HighlightRequest | undefined>(() => (text && language ? { kind: "code", text, language } : undefined), [text, language]);
@@ -165,7 +173,6 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, li
     [markdownHtml, path],
   );
   const lines = text?.split("\n").length ?? 0;
-  const truncated = !!loaded && "truncated" in loaded && loaded.truncated;
 
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={name} className="fixed inset-0 z-50 flex flex-col bg-panel text-foreground">
@@ -180,6 +187,21 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, li
             {text && ` · ${lines.toLocaleString()} ${lines === 1 ? "line" : "lines"}${truncated ? " shown" : ""}`}
           </p>
         </div>
+        {broken !== undefined && (
+          <span className="mr-2 shrink-0 rounded-full bg-danger/15 px-2.5 py-1 text-[12.5px] font-semibold text-danger">Broken JSON · line {broken.line.toLocaleString()}</span>
+        )}
+        {(json !== undefined || broken !== undefined) && (
+          <button
+            onClick={() => setViewingJson(true)}
+            title="View JSON"
+            className="mr-1 flex shrink-0 items-center gap-1.5 rounded-full bg-field px-3 py-1.5 text-[13px] font-medium hover:bg-hover"
+          >
+            <span aria-hidden className="font-mono text-[13px] opacity-70">
+              {"{ }"}
+            </span>
+            View JSON
+          </button>
+        )}
         {markdown && (
           <div role="group" aria-label="Show as" className="mr-1 flex shrink-0 rounded-full bg-field p-0.5 text-[13px] font-medium">
             {(["Formatted", "Code"] as const).map((label) => (
@@ -252,6 +274,7 @@ export function TextViewer({ name, path, title, size, src, download, fileUrl, li
           </div>
         )}
       </div>
+      {viewingJson && (json !== undefined || broken) && <JsonViewer json={json} broken={broken} onClose={() => setViewingJson(false)} />}
     </div>,
     document.body,
   );

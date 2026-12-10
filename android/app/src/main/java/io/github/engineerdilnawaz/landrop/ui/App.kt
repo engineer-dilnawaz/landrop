@@ -1,5 +1,10 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -156,6 +161,12 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
     val browser = remember(linkContext, bar, dark) { InAppBrowser(linkContext, bar, dark) }
     CompositionLocalProvider(LocalToaster provides toaster, androidx.compose.ui.platform.LocalUriHandler provides browser) {
         Box(Modifier.fillMaxSize().background(colors.panel)) {
+          // There's nowhere on a phone for the warning to retreat to, so it stays up for as long as the VPN is on.
+          val banner by node.vpn.on.collectAsStateWithLifecycle()
+          Column(Modifier.fillMaxSize()) {
+            if (banner) VpnBanner()
+            // The banner has taken the top of the screen, so the screen under it doesn't leave room for it again.
+            Box(Modifier.weight(1f).then(if (banner) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
             NavHost(
                 nav, startDestination = "home",
                 enterTransition = { slideInHorizontally { it / 4 } + fadeIn() },
@@ -218,6 +229,8 @@ fun App(app: LanDropApp, route: MutableState<String?>) {
                     SettingsPage(node, page, go)
                 }
             }
+            }
+          }
 
             PairSheet(node, views.values.filter { it.stage != PairView.Stage.Incoming }, go::chat)
             ToastHost(toaster, Modifier.align(Alignment.BottomCenter))
@@ -298,3 +311,27 @@ private class InAppBrowser(private val context: android.content.Context, private
 }
 
 private fun androidx.compose.ui.graphics.Color.toArgb() = android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())
+
+/**
+ * Shown across the whole app, on every screen, while this phone is on a VPN: devices stop finding each other,
+ * because a VPN takes LANDrop's announcements down its tunnel instead of over the Wi-Fi.
+ */
+@Composable
+private fun VpnBanner() {
+    Row(
+        Modifier.fillMaxWidth().background(colors.banner).statusBarsPadding().padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The warning colours the Devices tab already uses for its own notice, so the two read as one voice.
+        Box(Modifier.padding(end = 12.dp).size(38.dp).clip(CircleShape).background(colors.bannerInk.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+            Icon(Ico.Wifi, null, Modifier.size(20.dp), tint = colors.bannerInk)
+        }
+        Column(Modifier.weight(1f)) {
+            Text("A VPN is on", color = colors.bannerInk, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Devices may stop finding each other: a VPN takes LANDrop's announcements down its tunnel. Turn it off, or add a device by its address.",
+                color = colors.bannerInk, fontSize = 13.sp, lineHeight = 18.sp,
+            )
+        }
+    }
+}

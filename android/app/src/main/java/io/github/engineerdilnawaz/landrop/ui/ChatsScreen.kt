@@ -41,6 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.engineerdilnawaz.landrop.core.LOUNGE_CHAT_ID
+import io.github.engineerdilnawaz.landrop.core.LOUNGE_NAME
 import io.github.engineerdilnawaz.landrop.core.Message
 import io.github.engineerdilnawaz.landrop.core.Node
 import io.github.engineerdilnawaz.landrop.core.PairView
@@ -48,7 +50,22 @@ import io.github.engineerdilnawaz.landrop.core.PairedDevice
 import io.github.engineerdilnawaz.landrop.core.pairChatId
 import kotlinx.coroutines.launch
 
-private data class ChatRow(val device: PairedDevice, val last: Message?, val unread: Int, val theyRead: Long)
+/**
+ * A chat in the list: a paired device's, or the Wi-Fi Lounge, which belongs to no device and is always there.
+ * `at` is where a chat with nothing said yet sits.
+ */
+private data class ChatRow(
+    val chatId: String,
+    val name: String,
+    val seed: String,
+    val device: PairedDevice?,
+    val last: Message?,
+    val unread: Int,
+    val theyRead: Long,
+    val at: Long,
+) {
+    val lounge get() = device == null
+}
 
 private enum class ChatFilter(val label: String) { All("All"), Unread("Unread"), Private("Private"), Groups("Groups") }
 
@@ -60,9 +77,14 @@ private const val MAX_PINS = 2
 fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier) {
     val rows = query(node, null as List<ChatRow>?) {
         val last = node.store.lastMessages()
-        node.store.paired().map { d ->
+        // The Lounge first while nothing has been said anywhere; after that it takes its turn by what was said last.
+        val lounge = ChatRow(
+            LOUNGE_CHAT_ID, LOUNGE_NAME, LOUNGE_CHAT_ID, null, last[LOUNGE_CHAT_ID],
+            node.store.unread(LOUNGE_CHAT_ID), 0L, at = Long.MAX_VALUE,
+        )
+        listOf(lounge) + node.store.paired().map { d ->
             val chatId = pairChatId(d.id)
-            ChatRow(d, last[chatId], node.store.unread(chatId), node.store.readUpTo(chatId, d.id))
+            ChatRow(chatId, d.name, d.face ?: d.id, d, last[chatId], node.store.unread(chatId), node.store.readUpTo(chatId, d.id), d.pairedAt)
         }
     }
     val pins = query(node, emptyList()) { node.store.list("pinned_chats") }
@@ -80,18 +102,26 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
     val found = query(node, emptyMap<String, Message>(), q) { if (q.isEmpty()) emptyMap() else node.store.newestMatches(q) }
     val shown = rows.orEmpty()
         .mapNotNull { row ->
-            val hit = found[pairChatId(row.device.id)]
+            val hit = found[row.chatId]
             when {
-                q.isEmpty() || row.device.name.lowercase().contains(q) -> row
+                q.isEmpty() || row.name.lowercase().contains(q) -> row
                 hit != null -> row.copy(last = hit)
                 else -> null
             }
         }
-        .filter { when (filter) { ChatFilter.Unread -> it.unread > 0; ChatFilter.Groups -> false; else -> true } }
+        .filter {
+            when (filter) {
+                ChatFilter.Unread -> it.unread > 0
+                // The Lounge is everyone on the Wi-Fi, so it's the one chat that isn't private.
+                ChatFilter.Private -> !it.lounge
+                ChatFilter.Groups -> it.lounge
+                else -> true
+            }
+        }
         // Newest message first; a chat with nothing said yet counts from when it was paired.
-        .sortedByDescending { it.last?.createdAt ?: it.device.pairedAt }
-    val pinned = shown.filter { pairChatId(it.device.id) in pins }.sortedBy { pins.indexOf(pairChatId(it.device.id)) }
-    val rest = shown.filter { pairChatId(it.device.id) !in pins }
+        .sortedByDescending { it.last?.createdAt ?: it.at }
+    val pinned = shown.filter { it.chatId in pins }.sortedBy { pins.indexOf(it.chatId) }
+    val rest = shown.filter { it.chatId !in pins }
     val unreadChats = rows.orEmpty().count { it.unread > 0 }
 
     fun togglePin(chatId: String) {
@@ -120,15 +150,16 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
             ToTopOnRetap(go, Tab.Chats) { list.animateScrollToItem(0) }
             LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = BarSpace)) {
                 items(incoming, key = { it.requestId }) { IncomingCard(node, it) }
-                if (rows != null && rows.isEmpty() && filter == ChatFilter.All && q.isEmpty()) {
-                    item {
-                        EmptyState(
-                            EmptyKind.Private, "No chats yet",
-                            "Pair with a laptop or phone running LANDrop on this Wi-Fi. Your chat with it stays here, even when it's away.",
-                            "Find devices",
-                        ) { go.tab(Tab.Devices) }
-                    }
-                } else if (rows != null && shown.isEmpty()) {
+                if (pinned.isNotEmpty()) item { Section("Pinned", top = 0.dp) }
+                itemsIndexed(pinned, key = { _, it -> "p" + it.chatId }) { i, row ->
+                    ChatListRow(row, row.device != null && heard.containsKey(row.device.id), row.chatId in typing, pinned = true, i < pinned.lastIndex, { go.chat(row.chatId) }) { actionsFor = row }
+                }
+                if (pinned.isNotEmpty() && rest.isNotEmpty()) item { Section("All chats", top = 12.dp) }
+                itemsIndexed(rest, key = { _, it -> it.chatId }) { i, row ->
+                    ChatListRow(row, row.device != null && heard.containsKey(row.device.id), row.chatId in typing, pinned = false, i < rest.lastIndex, { go.chat(row.chatId) }) { actionsFor = row }
+                }
+                // Nothing stands in for an empty list: the Lounge is always there, and Devices is a tap away.
+                if (rows != null && shown.isEmpty()) {
                     item {
                         when {
                             q.isNotEmpty() -> EmptyState(EmptyKind.Search, "No chats found", "Nothing matches “$search”. Try a different name or word.")
@@ -140,33 +171,29 @@ fun ChatsScreen(node: Node, incoming: List<PairView>, go: Go, modifier: Modifier
                         }
                     }
                 }
-                if (pinned.isNotEmpty()) item { Section("Pinned", top = 0.dp) }
-                itemsIndexed(pinned, key = { _, it -> "p" + it.device.id }) { i, row ->
-                    ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = true, i < pinned.lastIndex, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
-                }
-                if (pinned.isNotEmpty() && rest.isNotEmpty()) item { Section("All chats", top = 12.dp) }
-                itemsIndexed(rest, key = { _, it -> it.device.id }) { i, row ->
-                    ChatListRow(row, heard.containsKey(row.device.id), pairChatId(row.device.id) in typing, pinned = false, i < rest.lastIndex, { go.chat(pairChatId(row.device.id)) }) { actionsFor = row }
-                }
             }
         }
     }
 
     actionsFor?.let { row ->
-        val chatId = pairChatId(row.device.id)
+        val chatId = row.chatId
         val isPinned = chatId in pins
-        Sheet(onDismiss = { actionsFor = null }, title = row.device.name) {
+        Sheet(onDismiss = { actionsFor = null }, title = row.name) {
             SheetItem(if (isPinned) "Unpin from top" else "Pin to top", Ico.Pin) { actionsFor = null; togglePin(chatId) }
-            SheetItem("Delete chat", Ico.Trash, danger = true) { actionsFor = null; deleting = row }
+            SheetItem(if (row.lounge) "Clear chat" else "Delete chat", Ico.Trash, danger = true) { actionsFor = null; deleting = row }
             SheetItem("Cancel", Ico.Close) { actionsFor = null }
         }
     }
     deleting?.let { row ->
-        val name = row.device.name
-        Sheet(onDismiss = { deleting = null }, title = "Delete chat with $name?", subtitle = "All messages are removed from this device. $name keeps their copy.") {
-            SheetButtons("Delete chat", danger = true, onCancel = { deleting = null }) {
+        val name = row.name
+        val title = if (row.lounge) "Clear $name?" else "Delete chat with $name?"
+        val subtitle =
+            if (row.lounge) "All messages are removed from this phone. Everyone else on the Wi-Fi keeps theirs."
+            else "All messages are removed from this device. $name keeps their copy."
+        Sheet(onDismiss = { deleting = null }, title = title, subtitle = subtitle) {
+            SheetButtons(if (row.lounge) "Clear chat" else "Delete chat", danger = true, onCancel = { deleting = null }) {
                 deleting = null
-                node.scope.launch { node.store.clearChat(pairChatId(row.device.id)) }
+                node.scope.launch { node.store.clearChat(row.chatId) }
             }
         }
     }
@@ -189,14 +216,13 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OnlineAvatar(row.device.name, row.device.face ?: row.device.id, row.device.id, here)
+        if (row.lounge) LoungeMark() else OnlineAvatar(row.name, row.seed, row.device!!.id, here, away = !row.device.unpaired)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // The name takes all the room the time leaves; it's cut only when it doesn't fit.
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(row.device.name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (!row.device.unpaired) Text(if (here) " · Here" else " · Away", fontSize = 12.sp, color = if (here) colors.accent else colors.muted, maxLines = 1)
+                    Text(row.name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 }
                 row.last?.let {
                     Spacer(Modifier.width(8.dp))
@@ -207,10 +233,11 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val last = row.last
                 // Ticks go with your last message only; "Unpaired" stands alone, after its own mark.
-                if (row.device.unpaired && !typing) {
+                if (row.device?.unpaired == true && !typing) {
                     Icon(Ico.LinkOff, null, Modifier.size(15.dp), tint = colors.muted)
                     Spacer(Modifier.width(4.dp))
-                } else if (!typing && last?.senderId == "self") {
+                    // Nobody answers for the Lounge, so your own carry no ticks there.
+                } else if (!typing && !row.lounge && last?.senderId == "self") {
                     val read = row.theyRead >= last.createdAt
                     Icon(
                         when { read || last.delivered -> Ico.Ticks; else -> Ico.Clock },
@@ -221,8 +248,13 @@ private fun ChatListRow(row: ChatRow, here: Boolean, typing: Boolean, pinned: Bo
                 Text(
                     when {
                         typing -> "typing…"
-                        row.device.unpaired -> "Unpaired"
-                        else -> last?.text ?: "No messages yet"
+                        row.device?.unpaired == true -> "Unpaired"
+                        row.lounge && row.last == null -> "Everyone on this Wi-Fi"
+                        // In the Lounge anyone may have written: their name goes before their words, as on the laptops.
+                        else -> last?.let {
+                            val words = previewOf(it, attachOf(it, { id -> java.io.File(id) }, null, false))
+                            if (row.lounge) "${whoSent(it.senderId, it.senderName)}: $words" else words
+                        } ?: "No messages yet"
                     },
                     fontSize = 13.5.sp,
                     color = if (typing) colors.accent else colors.muted,

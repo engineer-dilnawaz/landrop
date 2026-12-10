@@ -25,6 +25,7 @@ class SignedRequest(val method: String, val path: String, val body: String, val 
  * every request is signed.
  */
 class Paired(
+    private val context: android.content.Context,
     private val store: Store,
     private val scope: CoroutineScope,
     private val selfName: () -> String,
@@ -32,8 +33,14 @@ class Paired(
     private val onClip: (Clip) -> Unit,
     private val onUnreachable: (String) -> Unit,
     private val onHistoryAsk: (PairedDevice) -> Unit,
+    private val onHistoryAnswer: (PairedDevice, String) -> Unit,
+    /** The other device unpaired, rather than this phone's person. */
+    private val onUnpaired: (PairedDevice) -> Unit,
+    private val log: NoteLog,
 ) {
     private val self get() = store.identity
+    /** The one thread the store's news is handled on, as the laptops' server handles it. */
+    private val loop get() = scope.coroutineContext[kotlin.coroutines.ContinuationInterceptor]!!
     private val keys = mutableMapOf<String, ByteArray>()
     private fun keyFor(device: PairedDevice) = keys.getOrPut(device.publicKey) { PairCrypto.sharedKey(self, device.publicKey) }
     private fun sealedBody(device: PairedDevice, event: PeerEvent) =
@@ -93,21 +100,26 @@ class Paired(
         while (isActive) {
             delay(RETRY_MS)
             for (id in store.withNews()) launch { flush(id) }
+            // Files still to come, from devices this phone knows where to reach.
+            for (d in store.paired()) if (!d.unpaired && d.url != null) fetchWaiting(d)
         }
     }
 
     /** A paired device was heard, or was just paired: send it what's waiting. */
-    fun reachable(id: String) = scope.launch { flush(id) }
+    fun reachable(id: String) = scope.launch {
+        store.byId(id)?.let(::fetchWaiting)
+        flush(id)
+    }
 
     private fun device(chatId: String): PairedDevice =
         store.byId(chatId.removePrefix("pair:")) ?: throw PeerError(404, "Unknown chat")
 
-    fun sendText(chatId: String, text: String, replyToId: String? = null) = scope.launch {
+    fun sendText(chatId: String, text: String, replyToId: String? = null, at: Long = System.currentTimeMillis()) = scope.launch {
         val device = device(chatId)
         if (device.unpaired) return@launch
         val original = replyToId?.let(store::message)?.takeIf { it.chatId == chatId }
         val replyTo = original?.let { ReplyTo(it.id, it.senderId, it.senderName, (it.text ?: "📄 Attachment").take(120)) }
-        val message = Message(UUID.randomUUID().toString(), chatId, "self", selfName(), System.currentTimeMillis(), text, replyTo, delivered = false)
+        val message = Message(UUID.randomUUID().toString(), chatId, "self", selfName(), at, text, replyTo, delivered = false)
         store.addMessage(message)
         // On the wire, "self" is this phone's long-term id, which is who the other device knows.
         val wireReply = replyTo?.let { if (it.senderId == "self") it.copy(senderId = self.id) else it }
@@ -171,6 +183,192 @@ class Paired(
         tell(device.id, PeerEvent.ClipCopied(clip.id, System.currentTimeMillis()))
     }
 
+    // ---------- Files ----------
+
+    private val _progress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    /** Files on their way, by message id: how much is copied in, sent to the other device, or fetched from it, 0 to 1. */
+    val progress: StateFlow<Map<String, Float>> = _progress
+    private fun moved(id: String, fraction: Float?) = _progress.update { if (fraction == null) it - id else it + (id to fraction) }
+
+    /** Calls `on` with each 1% step of `total` bytes, so screens redraw a hundred times at most. */
+    private class Meter(private val total: Long, private val on: (Float) -> Unit) {
+        private var done = 0L
+        private var shown = -1
+        fun add(n: Int) {
+            done += n
+            val step = if (total <= 0) 100 else (done * 100 / total).toInt()
+            if (step != shown) { shown = step; on(step / 100f) }
+        }
+    }
+
+    /** A file picked to send: where it is on this phone, and what it is. */
+    data class Pick(val uri: String, val name: String, val size: Long, val mimeType: String, val ratio: Float?, val seconds: Int?)
+
+    /**
+     * Sends picked files, one message each as the laptops do, then the words typed with them as a message of their
+     * own (drawn as the album's caption when it follows pictures). Each file is copied in first, so it can be fetched
+     * whenever the other device is here; it goes to them once it's all here, with its checksum.
+     */
+    fun sendFiles(chatId: String, picks: List<Pick>, caption: String) = scope.launch {
+        val device = device(chatId)
+        if (device.unpaired) return@launch
+        val now = System.currentTimeMillis()
+        val copies = picks.mapIndexed { i, p ->
+            // A picked file's permission ends with the app, so it's kept until the copy is made: a retry after a restart still reads it.
+            runCatching { context.contentResolver.takePersistableUriPermission(android.net.Uri.parse(p.uri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val attachment = Attachment(shortName(p.name), p.size, p.mimeType.take(255), null, "uploading", p.uri, p.ratio, p.seconds)
+            val message = Message(UUID.randomUUID().toString(), chatId, "self", selfName(), now + i, null, null, delivered = false, attachment = attachment)
+            store.addMessage(message)
+            copyIn(message)
+        }
+        // The words go once the files have, so the other side hears them in the order they're drawn.
+        copies.forEach { it?.join() }
+        if (caption.isNotBlank()) sendText(chatId, caption.trim(), at = now + picks.size).join()
+    }
+
+    /** A file that couldn't be read is tried again from where it was picked. */
+    fun retryFile(messageId: String) = scope.launch {
+        val message = store.message(messageId)?.takeIf { it.senderId == "self" && it.attachment?.status == "failed" } ?: return@launch
+        val retried = message.copy(attachment = message.attachment!!.copy(status = "uploading"))
+        store.setAttachment(messageId, retried.attachment!!)
+        copyIn(retried)?.join()
+    }
+
+    private val copying = mutableSetOf<String>()
+
+    /** Copies this phone's own file in, checksumming it on the way, then tells the other device about it. */
+    private fun copyIn(message: Message): Job? {
+        val a = message.attachment ?: return null
+        if (!copying.add(message.id)) return null
+        return scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val part = java.io.File(store.filesDir, "${message.id}.part")
+            val result = runCatching {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                var size = 0L
+                val meter = Meter(a.size) { moved(message.id, it) }
+                val input = context.contentResolver.openInputStream(android.net.Uri.parse(a.source)) ?: error("unreadable")
+                input.use { inp ->
+                    part.outputStream().use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = inp.read(buffer)
+                            if (n < 0) break
+                            size += n
+                            if (size > MAX_FILE_BYTES) error("too big")
+                            digest.update(buffer, 0, n)
+                            out.write(buffer, 0, n)
+                            meter.add(n)
+                        }
+                    }
+                }
+                if (!part.renameTo(store.file(message.id))) error("couldn't keep it")
+                size to PairCrypto.hex(digest.digest())
+            }
+            moved(message.id, null)
+            kotlinx.coroutines.withContext(loop) {
+                copying.remove(message.id)
+                // Deleted while it was copying: nothing to send.
+                store.message(message.id)?.takeIf { !it.deleted } ?: return@withContext run { store.file(message.id).delete(); Unit }
+                val (size, sha256) = result.getOrElse {
+                    part.delete()
+                    return@withContext store.setAttachment(message.id, a.copy(status = "failed"))
+                }
+                val ready = a.copy(size = size, sha256 = sha256, status = "ready")
+                store.setAttachment(message.id, ready)
+                letGo()
+                val device = device(message.chatId)
+                if (device.unpaired) return@withContext
+                tell(
+                    device.id,
+                    PeerEvent.Message(
+                        PeerMessage(
+                            id = message.id, chatId = pairChatId(self.id), createdAt = message.createdAt,
+                            attachment = WireAttachment(ready.name, size, ready.mimeType, sha256),
+                            vouch = PairCrypto.vouch(self.ownMessageKey, message.id, message.createdAt, null, sha256),
+                        ),
+                    ),
+                    message.id,
+                )
+            }
+        }
+    }
+
+    private val fetching = mutableSetOf<String>()
+
+    /** Fetches a file a paired device sent, keeping it only if it matches the checksum it gave; tried again whenever it's here. */
+    private fun fetchFile(device: PairedDevice, message: Message) {
+        val a = message.attachment ?: return
+        val url = device.url ?: return
+        if (a.sha256 == null || a.status != "uploading" || !fetching.add(message.id)) return
+        val path = Routes.peerFile(message.id)
+        val headers = signed("GET", path, "")
+        val key = keyFor(device)
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val part = java.io.File(store.filesDir, "${message.id}.part")
+            val sha256 = runCatching {
+                Net.getStream(url, path, headers) { input ->
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    val meter = Meter(a.size) { moved(message.id, it) }
+                    java.security.DigestOutputStream(part.outputStream().buffered(), digest).use { out ->
+                        PairCrypto.openFile(key, "landrop-file:${message.id}", a.size, input, out, meter::add)
+                    }
+                    PairCrypto.hex(digest.digest())
+                }
+            }.getOrNull()
+            moved(message.id, null)
+            val kept = sha256 == a.sha256 && part.renameTo(store.file(message.id))
+            if (!kept) part.delete()
+            val measured = if (kept) measure(context, android.net.Uri.fromFile(store.file(message.id)), a.mimeType) else null
+            kotlinx.coroutines.withContext(loop) {
+                fetching.remove(message.id)
+                if (!kept) return@withContext
+                // Deleted while it was coming: don't keep it.
+                if (store.message(message.id)?.deleted != false) return@withContext run { store.file(message.id).delete(); Unit }
+                store.setAttachment(message.id, a.copy(status = "ready", ratio = measured?.ratio, seconds = measured?.seconds))
+            }
+        }
+    }
+
+    /** Files from a paired device that haven't arrived yet: tried again whenever it's here. */
+    private fun fetchWaiting(device: PairedDevice) {
+        for (m in store.waitingFiles(pairChatId(device.id))) if (m.senderId == device.id) fetchFile(device, m)
+    }
+
+    /** This phone's own files whose copying was cut short when the app last ended: copied again from where they were picked. */
+    fun resumeFiles() = scope.launch {
+        letGo()
+        for (d in store.paired()) for (m in store.waitingFiles(pairChatId(d.id))) if (m.senderId == "self") copyIn(m)
+    }
+
+    /** Gives back the read permission of every picked file that's been copied or deleted (Android keeps only so many). */
+    private fun letGo() {
+        val needed = store.unsentSources()
+        for (held in context.contentResolver.persistedUriPermissions) {
+            if (held.uri.toString() !in needed) runCatching { context.contentResolver.releasePersistableUriPermission(held.uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+    }
+
+    /** A file this phone keeps for the paired device asking, signed by it: its bytes, sealed, and how many there will be. */
+    fun servedFile(r: SignedRequest, id: String): ServedFile {
+        val device = fromPaired(r)
+        val message = store.message(id)
+        // Any file of the chat between the two of them, once it's all here.
+        if (message == null || message.chatId != pairChatId(device.id) || message.attachment?.ready != true) throw PeerError(404, "No such file")
+        val a = message.attachment
+        val file = store.file(id)
+        val mine = message.senderId == "self"
+        return ServedFile(PairCrypto.sealedSize(a.size)) { out ->
+            val meter = Meter(a.size) { if (mine) moved(id, it) }
+            try {
+                file.inputStream().buffered().use { PairCrypto.sealFile(keyFor(device), "landrop-file:$id", a.size, it, out, meter::add) }
+            } finally {
+                if (mine) moved(id, null)
+            }
+        }
+    }
+
+    class ServedFile(val length: Long, val write: (java.io.OutputStream) -> Unit)
+
     /** Deleted for both: only this phone's own. */
     fun deleteForBoth(messageId: String) = scope.launch {
         val message = store.message(messageId) ?: return@launch
@@ -187,10 +385,10 @@ class Paired(
     // ---------- History ----------
 
     /** This phone's own request for a paired device's copy of the chat, kept so a restart mid-way carries on. */
-    @Serializable data class Asked(val requestId: String, val got: Int = 0, val total: Int? = null, val restored: Int = 0)
+    @Serializable data class Asked(val requestId: String, val got: Int = 0, val total: Int? = null, val restored: Int = 0, val wantFiles: Boolean = false)
 
     /** A paired device asking for this phone's copy of the chat, waiting for this phone's person to allow it. */
-    @Serializable data class HistoryAsk(val requestId: String, val deviceId: String, val name: String, val total: Int, val at: Long)
+    @Serializable data class HistoryAsk(val requestId: String, val deviceId: String, val name: String, val total: Int, val at: Long, val wantFiles: Boolean = false)
 
     /** How this phone's own request ended, for a toast. */
     data class HistoryNews(val text: String, val alert: Boolean)
@@ -209,6 +407,7 @@ class Paired(
         _asks.value = store.setting("history_asks")?.let { runCatching { wire.decodeFromString<List<HistoryAsk>>(it) }.getOrNull() }.orEmpty().associateBy { it.deviceId }
     }
 
+
     private val _historyNews = MutableSharedFlow<HistoryNews>(extraBufferCapacity = 8)
     val historyNews: SharedFlow<HistoryNews> = _historyNews
 
@@ -221,45 +420,68 @@ class Paired(
         else store.setSetting("history_asked:$deviceId", wire.encodeToString(Asked.serializer(), asked))
     }
 
-    /**
-     * This phone's person asks a paired device for its copy of the chat; one request at a time. Messages only: files
-     * between devices aren't built on this phone yet, so it never asks for them (and never gives them).
-     */
-    fun askHistory(chatId: String) = scope.launch {
+    /** A history request's step: an entry in Notifications, and the request's note in the chat moved on to it. */
+    private fun history(requestId: String, kind: NoteKind, deviceId: String, name: String, count: Int? = null) {
+        log.add(requestId, kind, deviceId, name, count)
+        val chatKind = when (kind) {
+            NoteKind.HistoryAsked -> "history-asked"
+            NoteKind.HistoryAllowed -> "history-allowed"
+            NoteKind.HistoryRestored -> "history-restored"
+            NoteKind.HistoryEmpty -> "history-empty"
+            NoteKind.HistoryDeclined -> "history-declined"
+            NoteKind.HistoryRequest -> "history-asked-by"
+            NoteKind.HistorySent -> "history-sent"
+            NoteKind.HistoryRefused -> "history-refused"
+            else -> return
+        }
+        store.chatEvent("history:$requestId", deviceId, chatKind, count.takeIf { kind == NoteKind.HistoryRestored || kind == NoteKind.HistorySent })
+    }
+
+    /** This phone's person asks a paired device for its copy of the chat, with its files or without; one request at a time. */
+    fun askHistory(chatId: String, wantFiles: Boolean) = scope.launch {
         val device = device(chatId)
         if (device.unpaired) return@launch
         val requestId = UUID.randomUUID().toString()
-        setAsked(device.id, Asked(requestId))
-        tell(device.id, PeerEvent.HistoryRequest(requestId, wantFiles = false))
+        setAsked(device.id, Asked(requestId, wantFiles = wantFiles))
+        history(requestId, NoteKind.HistoryAsked, device.id, device.name)
+        tell(device.id, PeerEvent.HistoryRequest(requestId, wantFiles = wantFiles))
     }
 
     /** Stops waiting for a history this phone asked for; anything that still comes for that request is ignored. */
     fun stopWaiting(chatId: String) = scope.launch { setAsked(device(chatId).id, null) }
 
     /** What a history gives: the chat's text messages as the other side will store them. */
-    private fun givable(device: PairedDevice): List<HistoryMessage> {
+    /** What a history gives: the chat's messages as the other side will store them; ready files only if they were asked for. */
+    private fun givable(device: PairedDevice, wantFiles: Boolean): List<HistoryMessage> {
         val chatId = pairChatId(device.id)
         val vouches = store.vouches(chatId)
         val theirId = { id: String? -> if (id == "self") self.id else id }
         return store.messages(chatId).mapNotNull { m ->
-            val text = m.text?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT_LENGTH } ?: return@mapNotNull null
+            val text = m.text?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT_LENGTH }
+            val file = m.attachment?.takeIf { wantFiles && it.ready && it.sha256 != null }
+            if (text == null && file == null) return@mapNotNull null
+            // Their own messages go back with their word that they sent them; it covers a file even when it's left out.
+            val theirVouch = if (m.senderId == device.id) vouches[m.id] else null
             HistoryMessage(
                 id = m.id, senderId = theirId(m.senderId)!!, createdAt = m.createdAt, text = text,
+                attachment = file?.let { WireAttachment(it.name, it.size, it.mimeType, it.sha256) },
                 replyTo = m.replyTo?.let { it.copy(senderId = theirId(it.senderId)) },
-                // Their own messages go back with their word that they sent them.
-                vouch = if (m.senderId == device.id) vouches[m.id] else null,
+                vouch = theirVouch,
+                fileSha256 = m.attachment?.sha256.takeIf { file == null && theirVouch != null },
             )
         }
     }
 
     /** This phone's person allowed or declined a paired device's request; allowed, the chat goes in parts, oldest first. */
     fun answerHistory(deviceId: String, requestId: String, allowed: Boolean) = scope.launch {
-        if (_asks.value[deviceId]?.requestId != requestId) return@launch
+        val ask = _asks.value[deviceId]?.takeIf { it.requestId == requestId } ?: return@launch
         keepAsks(_asks.value - deviceId)
+        history(requestId, if (allowed) NoteKind.HistorySent else NoteKind.HistoryRefused, deviceId, ask.name, ask.total)
         val device = store.byId(deviceId)?.takeIf { !it.unpaired } ?: return@launch
         if (!allowed) return@launch tell(device.id, PeerEvent.HistoryAnswer(requestId, allowed = false))
-        val messages = givable(device)
-        tell(device.id, PeerEvent.HistoryAnswer(requestId, allowed = true, total = messages.size, bytes = 0, files = 0))
+        val messages = givable(device, ask.wantFiles)
+        val files = messages.mapNotNull { it.attachment }
+        tell(device.id, PeerEvent.HistoryAnswer(requestId, allowed = true, total = messages.size, bytes = files.sumOf { it.size }, files = files.size))
         // Each part waits in the outbox, so a restart on either side carries on where it stopped. Measured in bytes,
         // the way the laptops limit what they take in.
         var batch = mutableListOf<HistoryMessage>()
@@ -283,7 +505,7 @@ class Paired(
     }
 
     /** Merges part of a history by id: what's already here stays as it is, so asking twice doubles nothing. */
-    private fun merge(device: PairedDevice, messages: List<HistoryMessage>): Int {
+    private fun merge(device: PairedDevice, messages: List<HistoryMessage>, wantFiles: Boolean): Int {
         val chatId = pairChatId(device.id)
         val ours = { id: String? -> if (id == self.id) "self" else id }
         var restored = 0
@@ -291,19 +513,35 @@ class Paired(
             val senderId = ours(m.senderId)
             // Only the two of them talk in this chat.
             if (senderId != "self" && senderId != device.id) continue
-            // Files come in the next version; a message with only a file has nothing to show yet.
-            val text = m.text?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT_LENGTH } ?: continue
+            val text = m.text?.takeIf { it.isNotEmpty() && it.length <= MAX_TEXT_LENGTH }
+            // A file only when files were asked for; it's fetched next and kept if its checksum matches.
+            val attachment = if (wantFiles) incoming(m.attachment) else null
+            if (text == null && attachment == null) continue
             if (!UUID_PATTERN.matches(m.id) || m.createdAt < 0) continue
             // Given back as this phone's own: only if this phone's word that it sent it checks.
             if (senderId == "self" && m.vouch != PairCrypto.vouch(self.ownMessageKey, m.id, m.createdAt, text, m.attachment?.sha256 ?: m.fileSha256)) continue
             val replyTo = m.replyTo?.let { it.copy(senderId = ours(it.senderId)) }
-            val message = Message(m.id, chatId, senderId, if (senderId == "self") selfName() else device.name, m.createdAt, text, replyTo, delivered = true)
-            if (store.addMessage(message, m.vouch.takeIf { senderId != "self" })) restored++
+            val message = Message(m.id, chatId, senderId, if (senderId == "self") selfName() else device.name, m.createdAt, text, replyTo, delivered = true, attachment = attachment)
+            if (store.addMessage(message, m.vouch.takeIf { senderId != "self" })) {
+                restored++
+                fetchFile(device, message)
+            }
         }
         return restored
     }
 
+    /** A file announced by a paired device, as this phone keeps it until its bytes arrive: only stored files, with a checksum. */
+    private fun incoming(a: WireAttachment?): Attachment? =
+        a?.takeIf { it.sha256 != null && SHA256.matches(it.sha256) && it.size in 0..MAX_FILE_BYTES && it.name.isNotEmpty() }
+            ?.let { Attachment(shortName(it.name), it.size, it.mimeType.take(255), it.sha256, "uploading") }
+
     private fun historyNews(text: String, alert: Boolean = false) = _historyNews.tryEmit(HistoryNews(text, alert))
+
+    /** The answer to this phone's own request: a toast in the app and a notification, as it may come while away. */
+    private fun historyAnswered(device: PairedDevice, text: String, alert: Boolean = false) {
+        historyNews(text, alert)
+        onHistoryAnswer(device, text)
+    }
 
     // ---------- Receiving ----------
 
@@ -338,13 +576,15 @@ class Paired(
         when (event) {
             is PeerEvent.Message -> {
                 val m = event.message
-                // Files come in the next version; a message with only a file has nothing to show yet.
-                if (m.text == null) return
+                // Only stored files travel between paired devices; it's fetched next and kept if its checksum matches.
+                val attachment = incoming(m.attachment)
+                if (m.text == null && attachment == null) return
                 val replyTo = m.replyTo?.let { if (it.senderId == self.id) it.copy(senderId = "self") else it }
-                val message = Message(m.id, chatId, device.id, device.name, m.createdAt, m.text, replyTo, delivered = true)
+                val message = Message(m.id, chatId, device.id, device.name, m.createdAt, m.text, replyTo, delivered = true, attachment = attachment)
                 if (store.addMessage(message, m.vouch)) {
                     heardTyping(chatId, null)
                     onMessage(message, device)
+                    fetchFile(device, message)
                 }
             }
             is PeerEvent.Delete -> store.message(event.messageId)?.takeIf { it.chatId == chatId && it.senderId == device.id }?.let { store.deleteMessage(it.id) }
@@ -354,29 +594,37 @@ class Paired(
             is PeerEvent.ClipShare -> Clip(event.clip.id, event.clip.text, event.clip.at, device.id).let { if (store.addClip(it)) onClip(it) }
             is PeerEvent.ClipUnshare -> store.removeClip(event.id, device.id)
             is PeerEvent.ClipCopied -> _copies.update { it + (event.id to (it[event.id].orEmpty() + (device.id to event.at))) }
-            PeerEvent.Unpair -> store.unpair(device.id)
+            PeerEvent.Unpair -> {
+                store.unpair(device.id)
+                log.add("unpaired:${device.id}:${System.currentTimeMillis()}", NoteKind.Unpaired, device.id, device.name)
+                onUnpaired(device)
+            }
             // Nothing is sent until this phone's person allows it, from Notifications.
             is PeerEvent.HistoryRequest -> {
-                keepAsks(_asks.value + (device.id to HistoryAsk(event.requestId, device.id, device.name, givable(device).size, System.currentTimeMillis())))
+                val total = givable(device, event.wantFiles).size
+                keepAsks(_asks.value + (device.id to HistoryAsk(event.requestId, device.id, device.name, total, System.currentTimeMillis(), event.wantFiles)))
+                history(event.requestId, NoteKind.HistoryRequest, device.id, device.name, total)
                 onHistoryAsk(device)
             }
             // Only answers and parts of the request this phone is waiting on from that device count.
             is PeerEvent.HistoryAnswer -> {
                 val asked = asked(device.id)?.takeIf { it.requestId == event.requestId } ?: return
                 val total = event.total ?: 0
+                history(event.requestId, when { !event.allowed -> NoteKind.HistoryDeclined; total == 0 -> NoteKind.HistoryEmpty; else -> NoteKind.HistoryAllowed }, device.id, device.name)
                 if (!event.allowed || total == 0) {
                     setAsked(device.id, null)
-                    if (event.allowed) historyNews("${device.name} has no history to send")
-                    else historyNews("${device.name} declined to send your history", alert = true)
+                    if (event.allowed) historyAnswered(device, "${device.name} has no history to send")
+                    else historyAnswered(device, "${device.name} declined to send your history", alert = true)
                 } else setAsked(device.id, asked.copy(total = total))
             }
             is PeerEvent.HistoryBatch -> {
                 val asked = asked(device.id)?.takeIf { it.requestId == event.requestId } ?: return
                 if (event.messages.size > HISTORY_BATCH) return
-                val restored = asked.restored + merge(device, event.messages)
+                val restored = asked.restored + merge(device, event.messages, asked.wantFiles)
                 if (event.done) {
                     setAsked(device.id, null)
-                    historyNews(if (restored > 0) "${count(restored)} restored" else "Nothing was missing here, so nothing new was added")
+                    history(event.requestId, NoteKind.HistoryRestored, device.id, device.name, restored)
+                    historyAnswered(device, if (restored > 0) "${count(restored)} restored" else "Nothing was missing here, so nothing new was added")
                 } else setAsked(device.id, asked.copy(got = asked.got + event.messages.size, restored = restored))
             }
         }
@@ -394,9 +642,16 @@ class Paired(
         /** A history goes in parts of at most this many messages and about this many bytes, as on the laptops. */
         private const val HISTORY_BATCH = 200
         private const val HISTORY_BATCH_BYTES = 512 * 1024
-        /** The laptops' MAX_TEXT_LENGTH: a longer message would be refused there. */
-        private const val MAX_TEXT_LENGTH = 64 * 1024
         private val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
         private fun count(n: Int) = if (n == 1) "1 message" else "$n messages"
+        /** The laptops' MAX_FOLDER_UPLOAD_BYTES: the most a file may be. */
+        const val MAX_FILE_BYTES = 2L * 1024 * 1024 * 1024
+        private val SHA256 = Regex("^[0-9a-f]{64}$")
+        /** The laptops' MAX_FILE_NAME_LENGTH, kept by cutting the name rather than its extension. */
+        private fun shortName(name: String): String {
+            if (name.length <= 255) return name
+            val ext = name.substringAfterLast('.', "").takeIf { it.length in 1..16 }?.let { ".$it" }.orEmpty()
+            return name.take(255 - ext.length) + ext
+        }
     }
 }

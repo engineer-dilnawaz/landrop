@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { BackIcon, ChevronIcon, CloseIcon, CollapseAllIcon, CopyIcon, ExpandAllIcon, SearchIcon, TickIcon, copyText, useEscape } from "./ui";
+import { BackIcon, ChevronIcon, CloseIcon, CollapseAllIcon, CopyIcon, ExpandAllIcon, SearchIcon, TickIcon, WandIcon, copyText, useEscape } from "./ui";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -14,6 +14,139 @@ export function parseJson(text: string): Json | undefined {
     return JSON.parse(trimmed) as Json;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Where text that looks like JSON stops being JSON, as a line number; undefined when it parses, or when it
+ * was never JSON-shaped. A response logged with its quotes unescaped is the common case.
+ */
+/**
+ * A go at making broken JSON parse, for the common mechanical faults: a quote left unescaped inside a value,
+ * comments, a comma before a closing brace, single quotes, bare keys, NaN. It never guesses at missing data —
+ * if the result still doesn't parse, nothing is offered.
+ */
+export function repairJson(text: string): { json: Json; fixes: string[] } | undefined {
+  const out: string[] = [];
+  const counts = { quotes: 0, commas: 0, comments: 0, singles: 0, keys: 0, words: 0 };
+  let i = 0;
+  const src = text.trim();
+  const nextReal = (from: number) => {
+    let k = from;
+    while (k < src.length && /\s/.test(src[k]!)) k++;
+    return src[k] ?? "";
+  };
+  while (i < src.length) {
+    const c = src[i]!;
+    // A comment, which JSON has no room for.
+    if (c === "/" && (src[i + 1] === "/" || src[i + 1] === "*")) {
+      const end = src[i + 1] === "/" ? src.indexOf("\n", i) : src.indexOf("*/", i) + 2;
+      i = end <= 1 ? src.length : end;
+      counts.comments++;
+      continue;
+    }
+    // A string, in either kind of quote: inside it, a quote that isn't followed by a comma, a colon or a
+    // closing bracket is a quote the writer meant literally, so it's escaped rather than ending the string.
+    if (c === '"' || c === "'") {
+      const single = c === "'";
+      if (single) counts.singles++;
+      out.push('"');
+      i++;
+      while (i < src.length) {
+        const ch = src[i]!;
+        if (ch === "\\") {
+          out.push(src.slice(i, i + 2));
+          i += 2;
+          continue;
+        }
+        if (ch === "\n") {
+          // A real newline can't sit inside a JSON string.
+          out.push("\\n");
+          i++;
+          continue;
+        }
+        if (ch === (single ? "'" : '"')) {
+          if (single || [",", ":", "}", "]", ""].includes(nextReal(i + 1))) break;
+          out.push('\\"');
+          counts.quotes++;
+          i++;
+          continue;
+        }
+        if (ch === '"' && single) {
+          out.push('\\"');
+          i++;
+          continue;
+        }
+        out.push(ch);
+        i++;
+      }
+      out.push('"');
+      i++;
+      continue;
+    }
+    // A comma with nothing after it but a closing brace or bracket.
+    if (c === "," && ["}", "]"].includes(nextReal(i + 1))) {
+      counts.commas++;
+      i++;
+      continue;
+    }
+    // A bare word: a key without quotes, or a value JSON doesn't know.
+    const word = /^[A-Za-z_$][\w$]*/.exec(src.slice(i))?.[0];
+    if (word) {
+      i += word.length;
+      if (["true", "false", "null"].includes(word)) out.push(word);
+      else if (["NaN", "Infinity", "undefined"].includes(word)) {
+        out.push("null");
+        counts.words++;
+      } else if (nextReal(i) === ":") {
+        out.push(`"${word}"`);
+        counts.keys++;
+      } else {
+        out.push(`"${word}"`);
+        counts.words++;
+      }
+      continue;
+    }
+    out.push(c);
+    i++;
+  }
+  let json: Json;
+  try {
+    json = JSON.parse(out.join(""));
+  } catch {
+    return undefined;
+  }
+  const fixes: string[] = [];
+  const say = (n: number, one: string, many: string) => n && fixes.push(n === 1 ? one : `${n} ${many}`);
+  say(counts.quotes, "a quote inside a value escaped", "quotes inside values escaped");
+  say(counts.singles, "a single-quoted string", "single-quoted strings requoted");
+  say(counts.keys, "a key given its quotes", "keys given their quotes");
+  say(counts.commas, "a stray comma dropped", "stray commas dropped");
+  say(counts.comments, "a comment dropped", "comments dropped");
+  say(counts.words, "a bare word quoted", "bare words quoted");
+  return { json, fixes: fixes.length ? fixes : ["tidied up"] };
+}
+
+/** Text that looks like JSON but isn't: where it stops being JSON, and what the parser said. */
+export interface Broken {
+  line: number;
+  detail: string;
+  text: string;
+}
+
+export function jsonProblem(text: string): Broken | undefined {
+  const trimmed = text.trim();
+  if (!/^[[{]/.test(trimmed)) return undefined;
+  try {
+    JSON.parse(trimmed);
+    return undefined;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    const at = /position (\d+)/.exec(message)?.[1];
+    const line = Number(/line (\d+)/.exec(message)?.[1] ?? (at ? trimmed.slice(0, Number(at)).split("\n").length : 1));
+    // The parser's own words, without the position it already shows in the header.
+    const detail = message.replace(/\s*(in JSON )?at position \d+.*$/, "").replace(/^JSON\.parse: /, "") || "This isn't valid JSON";
+    return { line, detail: `${detail}. Shown as it came — search still works, folding can't.`, text: trimmed };
   }
 }
 
@@ -267,6 +400,30 @@ function Cell({ row, line, tint, query, current, onToggle }: {
 }
 
 /** Copies one JSON, formatted, from the top right corner of its pane; `side="left"` is the left half of a comparison. */
+/**
+ * The offer to repair broken JSON: a wand floating over the page, out of the header's crowd. Pressed again it
+ * puts the text back as it came, so nothing is hidden behind the fix.
+ */
+function Wand({ repair, fixed, onToggle }: { repair?: { fixes: string[] }; fixed: boolean; onToggle: () => void }) {
+  if (!repair) return null;
+  const label = fixed ? "Show it as it came" : "Fix it up";
+  return (
+    <div className="group absolute bottom-4 right-4 z-20 flex items-center gap-2 pb-[env(safe-area-inset-bottom)]">
+      <span className="pointer-events-none rounded-full bg-panel px-3 py-1.5 text-[13px] font-medium opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+        {label}
+      </span>
+      <button
+        onClick={onToggle}
+        aria-pressed={fixed}
+        aria-label={label}
+        className={`flex size-11 items-center justify-center rounded-full transition-colors ${fixed ? "bg-panel text-muted hover:text-foreground" : ON}`}
+      >
+        <WandIcon size={20} />
+      </button>
+    </div>
+  );
+}
+
 function CopyCorner({ json, label, side }: { json: Json; label: string; side?: "left" }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -294,8 +451,28 @@ const ON = "bg-accent-fill text-white hover:brightness-90";
 const HEADER_BUTTON = `${PILL} flex shrink-0 items-center gap-1.5 bg-field disabled:hover:bg-field`;
 
 /** JSON pasted into a message, full screen: a tree that folds, and a side-by-side compare with other JSON. */
-export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void }) {
-  const [folded, setFolded] = useState<Set<string>>(() => startFolded(json, json));
+export function JsonViewer({ json, broken, onClose }: { json?: Json; broken?: Broken; onClose: () => void }) {
+  // Text that looks like JSON but isn't opens here too, as it came: searchable, with the rest turned off.
+  // A go at the common mechanical faults, so a broken file can still be read as a tree. Nothing is written back.
+  const repair = useMemo(() => (broken ? repairJson(broken.text) : undefined), [broken]);
+  const [fixed, setFixed] = useState(false);
+  const data: Json = (fixed ? repair?.json : json) ?? {};
+  const lines = useMemo(() => (broken && !fixed ? broken.text.split("\n") : []), [broken, fixed]);
+  /** Showing the text as it came, rather than a tree: the folding and comparing can't work on it. */
+  const raw = !!broken && !fixed;
+  /** Bumped to take the reader to the fault and flash it; the count restarts the animation each time. */
+  const [flashes, setFlashes] = useState(0);
+  const toggleFix = () => {
+    setFixed(!fixed);
+    setQuery("");
+    setHit(0);
+    setFolded(fixed ? new Set() : startFolded(repair!.json, repair!.json));
+  };
+  const goToFault = () => {
+    setFlashes((n) => n + 1);
+    document.querySelector(`[data-row="${broken ? broken.line - 1 : 0}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+  const [folded, setFolded] = useState<Set<string>>(() => startFolded(data, data));
   /** Compare mode: what's typed in the right-hand box, and the JSON it was read as once "Compare" is pressed. */
   const [comparing, setComparing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -308,11 +485,17 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
   useEscape(onClose);
 
   const showingDiff = comparing && other !== undefined;
-  const right = showingDiff ? other : json;
-  const rows = useMemo(() => buildRows(json, right, folded), [json, right, folded]);
-  const allRows = useMemo(() => buildRows(json, right, new Set()), [json, right]);
+  const right = showingDiff ? other : data;
+  const rows = useMemo(() => buildRows(data, right, folded), [data, right, folded]);
+  const allRows = useMemo(() => buildRows(data, right, new Set()), [data, right]);
   const search = query.trim().toLowerCase();
-  const matches = useMemo(() => matchIds(allRows, search), [allRows, search]);
+  const matches = useMemo(
+    () =>
+      raw
+        ? lines.map((line, i) => [line, i] as const).filter(([line]) => search && line.toLowerCase().includes(search)).map(([, i]) => String(i))
+        : matchIds(allRows, search),
+    [raw, lines, allRows, search],
+  );
   const current = matches.length ? matches[Math.min(hit, matches.length - 1)] : undefined;
   // Brings the current match into view once its row is drawn.
   useEffect(() => {
@@ -321,15 +504,15 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
   const onSearch = (value: string) => {
     setQuery(value);
     setHit(0);
-    setFolded((f) => unfoldAround(f, matchIds(allRows, value.trim().toLowerCase())));
+    if (!raw) setFolded((f) => unfoldAround(f, matchIds(allRows, value.trim().toLowerCase())));
   };
   const step = (by: number) => {
     if (!matches.length) return;
     const next = (Math.min(hit, matches.length - 1) + by + matches.length) % matches.length;
     setHit(next);
-    setFolded((f) => unfoldAround(f, [matches[next]]));
+    if (!raw) setFolded((f) => unfoldAround(f, [matches[next]]));
   };
-  const diff = useMemo(() => (showingDiff ? countDiff(json, other) : undefined), [showingDiff, json, other]);
+  const diff = useMemo(() => (showingDiff ? countDiff(data, other) : undefined), [showingDiff, data, other]);
   const toggle = (id: string) =>
     setFolded((current) => {
       const next = new Set(current);
@@ -342,7 +525,7 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
       const parsed = JSON.parse(draft) as Json;
       setDraftError(undefined);
       setOther(parsed);
-      setFolded(startFolded(json, parsed));
+      setFolded(startFolded(data, parsed));
     } catch (err) {
       setDraftError(err instanceof SyntaxError ? err.message : "That isn't valid JSON.");
     }
@@ -384,9 +567,25 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
           <BackIcon />
         </button>
         <div className="min-w-0 flex-1 px-1">
-          <p className="truncate text-[17px] font-medium">{comparing ? "Compare JSON" : "JSON"}</p>
+          <p className="flex items-center gap-2 truncate text-[17px] font-medium">
+            {comparing ? "Compare JSON" : "JSON"}
+            {broken && fixed && <span className="shrink-0 rounded-full bg-chip-on px-2.5 py-0.5 text-[12.5px] font-semibold text-chip-on-ink">Fixed up</span>}
+            {broken && !fixed && (
+              <button
+                onClick={goToFault}
+                title="Go to the line it breaks on"
+                className="shrink-0 rounded-full bg-danger/15 px-2.5 py-0.5 text-[12.5px] font-semibold text-danger hover:bg-danger/25"
+              >
+                Broken at line {broken.line.toLocaleString()}
+              </button>
+            )}
+          </p>
           <p className="truncate text-[13px] text-muted">
-            {diff
+            {broken && fixed
+              ? `${repair!.fixes.join(", ")} — this copy only; your file is untouched`
+              : broken
+                ? broken.detail
+                : diff
               ? diff.changed + diff.added + diff.removed === 0
                 ? "No differences"
                 : `${diff.changed} changed · ${diff.added} added · ${diff.removed} removed`
@@ -395,11 +594,11 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
                 : "Use the arrows to fold objects and lists"}
           </p>
         </div>
-        <button onClick={() => setFolded(new Set())} disabled={folded.size === 0} aria-label="Expand all" title="Expand all" className={HEADER_BUTTON}>
+        <button onClick={() => setFolded(new Set())} disabled={raw || folded.size === 0} aria-label="Expand all" title="Expand all" className={HEADER_BUTTON}>
           <ExpandAllIcon size={16} />
           <span className="hidden sm:inline">Expand all</span>
         </button>
-        <button onClick={() => setFolded(new Set(foldableIds(json, right)))} aria-label="Collapse all" title="Collapse all" className={HEADER_BUTTON}>
+        <button onClick={() => setFolded(new Set(foldableIds(data, right)))} disabled={raw} aria-label="Collapse all" title="Collapse all" className={HEADER_BUTTON}>
           <CollapseAllIcon size={16} />
           <span className="hidden sm:inline">Collapse all</span>
         </button>
@@ -411,8 +610,9 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
         )}
         <button
           onClick={() => setComparing(!comparing)}
+          disabled={raw}
           aria-pressed={comparing}
-          className={`shrink-0 rounded-full px-3 py-1.5 text-[13px] font-medium ${comparing ? ON : "bg-field hover:bg-hover"}`}
+          className={`shrink-0 rounded-full px-3 py-1.5 text-[13px] font-medium disabled:opacity-40 ${comparing ? ON : "bg-field hover:bg-hover"}`}
         >
           Compare
         </button>
@@ -484,11 +684,38 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
           )}
         </div>
       </div>
-      {comparing && !showingDiff ? (
+      {raw && broken ? (
+        <div className="relative min-h-0 flex-1">
+          <Wand repair={repair} fixed={fixed} onToggle={toggleFix} />
+          <div className="h-full select-text overflow-auto py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-2 md:pl-4">
+            <div className="code-colours grid min-w-0 grid-cols-[auto_1fr] gap-x-3 font-mono text-[12.5px] leading-[1.6] md:text-[13px]">
+              {lines.map((line, i) => (
+                <div key={i + 1 === broken.line ? `${i}:${flashes}` : i} className="contents">
+                  <span className={`select-none text-right tabular-nums ${i + 1 === broken.line ? "font-semibold text-danger" : "text-muted opacity-60"}`}>{i + 1}</span>
+                  <div
+                    data-row={String(i)}
+                    className={`whitespace-pre-wrap break-all pr-3 ${
+                      i + 1 === broken.line
+                        ? `fault-line ${flashes ? "fault-flash" : ""}`
+                        : search && line.toLowerCase().includes(search)
+                          ? String(i) === current
+                            ? CURRENT_MATCH
+                            : OTHER_MATCH
+                          : ""
+                    }`}
+                  >
+                    {line || " "}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : comparing && !showingDiff ? (
         <div className="grid min-h-0 flex-1 grid-cols-2">
           <div className="relative min-h-0">
             <div className="h-full select-text overflow-auto py-2">{tree("left")}</div>
-            <CopyCorner json={json} label="Copy this JSON" />
+            <CopyCorner json={data} label="Copy this JSON" />
           </div>
           <div className="flex min-h-0 flex-col gap-2 p-3">
             <textarea
@@ -508,14 +735,15 @@ export function JsonViewer({ json, onClose }: { json: Json; onClose: () => void 
       ) : (
         // The copy buttons sit outside the scrolling area, so they stay in the corners.
         <div className="relative min-h-0 flex-1">
+          {broken && <Wand repair={repair} fixed={fixed} onToggle={toggleFix} />}
           <div className="h-full select-text overflow-auto py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">{tree(showingDiff ? "both" : "left")}</div>
           {showingDiff ? (
             <>
-              <CopyCorner json={json} label="Copy the original JSON" side="left" />
+              <CopyCorner json={data} label="Copy the original JSON" side="left" />
               <CopyCorner json={other} label="Copy the new JSON" />
             </>
           ) : (
-            <CopyCorner json={json} label="Copy the formatted JSON" />
+            <CopyCorner json={data} label="Copy the formatted JSON" />
           )}
         </div>
       )}

@@ -43,17 +43,21 @@ import {
   MAX_ZIP_ITEMS,
   previewKind,
   privateChatId,
+  pairChatId,
   isPairChat,
   routes,
   type Attachment,
   type Device,
   type FolderFile,
   type KnownDevice,
+  type LoungeMessage,
+  LoungeMessagesSchema,
+  LOUNGE_CATCH_UP_MS,
   type Message,
   type NetworkDevice,
   type ServerEvent,
 } from "@landrop/protocol";
-import { ChatStore, HttpError, imageType, platformOf, type GuestPlatform, type StorageProblem } from "./chat.js";
+import { ChatStore, HttpError, imageType, loungeMessageOf, platformOf, type GuestPlatform, type StorageProblem } from "./chat.js";
 export type { StorageProblem } from "./chat.js";
 import { LiveFiles, type TabKey } from "./live.js";
 import { hardwareAddressOf, inSubnet, neighboursReadable as hostNeighboursReadable, routerAddress, scanNetwork as scanHostNetwork, type ScannedDevice } from "./network.js";
@@ -260,7 +264,19 @@ export async function buildApp({
   app.addHook("preClose", async () => {
     shuttingDown = true;
   });
+  // Being on a VPN isn't a one-off fact: it's checked as it changes, so the app can say so while it lasts.
+  let onVpn = !!vpnAdapter();
+  const vpnWatch = setInterval(() => {
+    const tunnel = vpnAdapter();
+    if (!!tunnel === onVpn) return;
+    onVpn = !!tunnel;
+    app.log.info(onVpn ? `LANDrop sees a VPN (${tunnel}); other devices may not find this computer` : "LANDrop no longer sees a VPN");
+    broadcast({ type: "vpn", on: onVpn });
+  }, 4_000);
+  vpnWatch.unref();
+
   app.addHook("onClose", async () => {
+    clearInterval(vpnWatch);
     live.close();
     store.close();
   });
@@ -330,8 +346,9 @@ export async function buildApp({
     host: hostname(),
     ...(appVersion && { version: appVersion }),
     ...(networkId && { network: networkId }),
-    // Lets a network scan recognise a paired laptop when Bonjour can't be heard on this Wi-Fi.
-    ...(paired && { id: paired.contacts.identity().id }),
+    // Lets a network scan recognise a paired laptop when Bonjour can't be heard on this Wi-Fi, and show it as
+    // Bonjour would: its name, the id its default face is drawn from, and when its photo last changed.
+    ...(paired && { id: paired.contacts.identity().id, ...announcedFace() }),
   }));
 
   // ---------- Paired devices ----------
@@ -358,11 +375,21 @@ export async function buildApp({
     ...((heard.has(d.id) ? heard.get(d.id)!.a : d.photoAt) && { avatarAt: heard.has(d.id) ? heard.get(d.id)!.a : d.photoAt }),
     ...((heard.get(d.id)?.f ?? d.face) && { face: heard.get(d.id)?.f ?? d.face }),
   });
+  /** A paired device's chat changed what it shows between the messages (a history request, say): the window redraws it. */
+  const tellPaired = (id: string) => {
+    const device = paired!.contacts.byId(id);
+    if (device) tellWindow({ type: "device:updated", device: listed(device) });
+  };
   /** This laptop's own face, as its window shows itself: other LANDrops show the same. */
   const selfFace = () => {
     const id = [...sessions.values()].find((s) => s.host)?.device.id ?? store.hostDevice();
     return id ? { id, avatarAt: store.directory().find((d) => d.id === id)?.avatarAt } : undefined;
   };
+  /** What this laptop tells other LANDrops about itself besides its id: as Bonjour announces it, and on routes.health. */
+  function announcedFace() {
+    const face = selfFace();
+    return { name: selfName(), ...(face && { face: face.id }), ...(face?.avatarAt && { avatarAt: face.avatarAt }) };
+  }
   const announce = () => {
     const face = selfFace();
     if (paired && app.server.listening)
@@ -413,6 +440,14 @@ export async function buildApp({
       onIncoming: ({ requestId, fromId, name }) => {
         for (const id of hostDeviceIds) notifyDevice(id, { kind: "pair-request", deviceId: fromId, excerpt: name, link: `#/pair/${requestId}` });
       },
+      // The pairing's one notification says how it went; once paired, it opens the chat.
+      onPairNews: ({ requestId, kind, deviceId, name }) => {
+        const link = kind === "pair-done" ? `#/chat/${encodeURIComponent(pairChatId(deviceId))}` : `#/pair/${requestId}`;
+        for (const id of hostDeviceIds) {
+          const notification = store.renotify(id, `#/pair/${requestId}`, { kind, deviceId, excerpt: name, link });
+          sendToDevice(id, { type: "notification:created", notification });
+        }
+      },
       listed,
     });
   let lastFallbackScan = 0;
@@ -431,14 +466,18 @@ export async function buildApp({
       onMessage: (message) => onMessage?.({ message }),
       onHistoryNews: (kind, device, requestId) => {
         for (const id of hostDeviceIds) notifyDevice(id, { kind, deviceId: device.id, excerpt: device.name, link: `#/history/${encodeURIComponent(requestId)}` });
+        tellWindow({ type: "device:updated", device: listed(device) });
       },
       onClipCopied: (id, device) => {
         const clip = store.sharedClip(id);
         if (clip && hostDeviceIds.has(clip.deviceId)) notifyDevice(clip.deviceId, { kind: "clip-copied", deviceId: device.id, excerpt: excerptOf(clip.text), link: "#/clipboard" });
       },
-      onUnpaired: (id) => {
+      onUnpaired: (id, byThem) => {
         const device = paired!.contacts.byId(id);
         if (device) tellWindow({ type: "device:updated", device: listed(device) });
+        if (device && byThem) {
+          for (const host of hostDeviceIds) notifyDevice(host, { kind: "pair-unpaired", deviceId: id, excerpt: device.name, link: `#/chat/${encodeURIComponent(pairChatId(id))}` });
+        }
       },
       onUnreachable: (id) => {
         // Bonjour finds it wherever it is when it can be heard; a scan is the fallback, at most once a minute.
@@ -466,12 +505,14 @@ export async function buildApp({
   app.post<{ Params: { id: string } }>(routes.historyAsk(":id"), async (request, reply) => {
     const { chat } = windowSession(request);
     chat.askHistory(request.params.id, parse(HistoryAskRequestSchema, request.body).wantFiles);
+    tellPaired(request.params.id);
     return reply.code(204).send();
   });
   app.post<{ Params: { id: string } }>(routes.historyAnswer(":id"), async (request, reply) => {
     const { chat } = windowSession(request);
     const { requestId, allowed } = parse(HistoryAnswerRequestSchema, request.body);
     chat.answerHistory(request.params.id, requestId, allowed);
+    tellPaired(request.params.id);
     return reply.code(204).send();
   });
   app.get(routes.historyLog(":requestId"), async (request) => {
@@ -516,6 +557,7 @@ export async function buildApp({
       const wasHere = !!was;
       if (d.gone) heard.delete(d.id);
       else heard.set(d.id, d);
+      if (!d.gone && was?.url !== d.url) void catchUpLounge(d.url);
       // The Devices list may have changed: the window fetches it again if it's showing it.
       tellWindow({ type: "network:changed" });
       const device = paired.contacts.byId(d.id);
@@ -719,6 +761,7 @@ export async function buildApp({
             reads: [...store.readsFor(session.device.id), ...(session.host && pairedChat ? pairedChat.reads(session.device) : [])],
             chatMeta: store.metaFor(session.device.id),
             isHost: isHost(request.socket.remoteAddress),
+            vpn: onVpn,
             qrScans,
             clips: session.background
               ? []
@@ -872,6 +915,74 @@ export async function buildApp({
       onMessage({ ...event, groupName: store.groupName(event.message.chatId) });
     }
   };
+  // ---------- The Wi-Fi Lounge between LANDrops ----------
+
+  /** The other LANDrops found on this Wi-Fi, which each keep the Lounge too. */
+  function loungePeers() {
+    return [...heard.values()];
+  }
+  /** LANDrops that can't be reached back follow the Lounge here instead: each is sent what this one learns. */
+  const loungeFollowers = new Set<(m: LoungeMessage) => void>();
+  /** A Lounge message learned here, to everyone following this LANDrop. */
+  function toFollowers(message: Message) {
+    const m = loungeMessageOf(message);
+    for (const send of loungeFollowers) send(m);
+  }
+  /** A text said in the Lounge here goes to every other LANDrop found on this Wi-Fi, which keeps its own copy. */
+  function toLounge(message: Message) {
+    if (message.chatId !== GROUP_CHAT_ID || !message.text || message.attachment) return;
+    toFollowers(message);
+    const body = JSON.stringify({ messages: [loungeMessageOf(message)] });
+    for (const d of loungePeers()) {
+      void fetch(d.url + routes.lounge, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(5000) }).catch(() => {});
+    }
+  }
+  /** Keeps what another LANDrop handed over or had kept; each new one shows here like any Lounge message. */
+  function fromLounge(messages: LoungeMessage[]) {
+    for (const m of messages) {
+      const message = store.receiveLounge(m);
+      if (!message) continue;
+      tellHostOf({ message }, false);
+      // On to whoever follows this LANDrop: they may not have been handed it themselves.
+      toFollowers(message);
+    }
+  }
+  /** Catches up on what a LANDrop just found kept in the Lounge while this one wasn't there to hear it. */
+  // Declared, not assigned, so a LANDrop heard while the app is still being built can already be caught up with.
+  async function catchUpLounge(url: string) {
+    try {
+      const res = await fetch(`${url}${routes.lounge}?since=${Date.now() - LOUNGE_CATCH_UP_MS}`, { signal: AbortSignal.timeout(10_000) });
+      if (res.ok) fromLounge(parse(LoungeMessagesSchema, await res.json()).messages);
+    } catch {
+      // Not there after all, or not a LANDrop that has the Lounge yet: it hands over what's said from now on.
+    }
+  }
+  // Open to anyone on the Wi-Fi, as the Lounge itself is: only texts, each checked, and none speaking for a device here.
+  app.post(routes.lounge, { bodyLimit: 1024 * 1024 }, async (request, reply) => {
+    fromLounge(parse(LoungeMessagesSchema, request.body).messages);
+    return reply.code(204).send();
+  });
+  // A LANDrop that can't be reached back follows the Lounge here: everything this one learns, as it happens.
+  app.get(routes.loungeLive, async (request, reply) => {
+    reply.hijack();
+    reply.raw.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    reply.raw.write(": following\n\n");
+    const send = (m: LoungeMessage) => reply.raw.write(`data: ${JSON.stringify(m)}\n\n`);
+    loungeFollowers.add(send);
+    // A quiet Lounge still says something now and then, so a connection nothing passes through isn't dropped.
+    const beat = setInterval(() => reply.raw.write(": still here\n\n"), 25_000);
+    const stop = () => {
+      clearInterval(beat);
+      loungeFollowers.delete(send);
+    };
+    request.raw.on("close", stop);
+    request.raw.on("error", stop);
+  });
+  app.get<{ Querystring: { since?: string } }>(routes.lounge, async (request) => {
+    const since = Math.max(Number(request.query.since) || 0, Date.now() - LOUNGE_CATCH_UP_MS);
+    return { messages: store.loungeSince(since) };
+  });
+
   /** A streamed file that went offline is shared again: whoever it's with hears so. */
   const sharedAgain = (message: Message, fromHostMachine: boolean) => {
     tellHostOf({ message, again: true }, fromHostMachine);
@@ -895,6 +1006,7 @@ export async function buildApp({
     // Indexed now, while its list is in hand, so the first person to open it doesn't wait.
     if ("attachment" in body && body.attachment.folder) indexOf(message.id, body.attachment.folder.files);
     tellHost(message, request);
+    toLounge(message);
     return reply.code(201).send(message);
   });
 
@@ -903,6 +1015,7 @@ export async function buildApp({
     const body = parse(ForwardMessageRequestSchema, request.body);
     const message = await store.forward(device, body.messageId, body.chatId);
     tellHost(message, request);
+    toLounge(message);
     return reply.code(201).send(message);
   });
 
@@ -912,6 +1025,12 @@ export async function buildApp({
       return reply.code(204).send();
     }
     const { device } = authenticate(request);
+    // The Wi-Fi Lounge belongs to no one: deleting there is for this device alone, whoever sent it.
+    if (store.inLounge(request.params.id)) {
+      store.hide(request.params.id, device.id);
+      sendToDevice(device.id, { type: "message:hidden", messageId: request.params.id, chatId: GROUP_CHAT_ID });
+      return reply.code(204).send();
+    }
     await store.remove(request.params.id, device.id, isHost(request.socket.remoteAddress));
     return reply.code(204).send();
   });
@@ -1407,6 +1526,21 @@ const machineId = (key: string) => createHash("sha256").update(key).digest("hex"
 export function joinUrls(port: number): string[] {
   return orderJoinAddresses(networkInterfaces(), routerAddress()).map((address) => `http://${address}:${port}`);
 }
+
+/**
+ * The VPN tunnel this machine is on, if there is one, by its adapter's name. A Mac keeps utun0–3 up for other
+ * services at all times, so a tunnel only counts once it carries an IPv4 address, which is what a VPN gives it.
+ */
+export function vpnAdapter(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces()): string | undefined {
+  return Object.entries(interfaces).find(
+    ([name, nets]) =>
+      VPN_ADAPTER.test(name) &&
+      (nets ?? []).some((net) => net.family === "IPv4" && !net.internal && !net.address.startsWith("169.254.")),
+  )?.[0];
+}
+
+/** Tunnels a VPN brings up. Narrower than the list below: a container or virtual machine is not a VPN. */
+const VPN_ADAPTER = /^utun|^tun\d|^ppp|^wg\d|^tap\d|ipsec|wireguard|tailscale|zerotier|nordlynx|proton|mullvad|openvpn|anyconnect|globalprotect|forticlient|vpn/i;
 
 /** Adapters other devices can't reach: virtual machines, containers, VPN tunnels, hotspots for nearby Apple devices. */
 const VIRTUAL_ADAPTER = /vethernet|hyper-v|wsl|virtualbox|vboxnet|vmware|vmnet|docker|bridge|utun|tun\d|tap|ppp|ipsec|zerotier|tailscale|wireguard|vpn|bluetooth|awdl|llw|anpi/i;

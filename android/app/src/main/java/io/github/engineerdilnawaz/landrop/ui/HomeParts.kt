@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,15 +79,25 @@ fun ago(at: Long): String {
 
 /** A device's face with a green dot when it's on this Wi-Fi now. */
 @Composable
-fun OnlineAvatar(name: String, seed: String, deviceId: String, online: Boolean, size: Dp = 49.dp) {
+fun OnlineAvatar(name: String, seed: String, deviceId: String, online: Boolean, size: Dp = 49.dp, away: Boolean = false) {
     Box {
         Avatar(name, seed, size, deviceId = deviceId)
-        if (online) {
+        // Green while it's here, grey when `away` asks for it: a dot says it without words.
+        if (online || away) {
             Box(
                 Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape).background(colors.panel).padding(3.dp)
-                    .clip(CircleShape).background(colors.accent),
+                    .clip(CircleShape).background(if (online) colors.accent else colors.muted)
+                    .semantics { contentDescription = if (online) "Here" else "Away" },
             )
         }
+    }
+}
+
+/** The Wi-Fi Lounge belongs to no device, so it wears the channel mark in place of a face. */
+@Composable
+fun LoungeMark(size: Dp = 49.dp) {
+    Box(Modifier.size(size).clip(CircleShape).background(colors.chipOn), contentAlignment = Alignment.Center) {
+        Icon(Ico.People, null, Modifier.size(size / 2), tint = colors.chipOnInk)
     }
 }
 

@@ -319,6 +319,75 @@ body {
   }
 }
 
+/* The VPN banner's Wi-Fi mark: the same signal, lighting up from the dot outwards. */
+.wifi-animated .logo-arc {
+  animation: logo-signal 2.4s ease-in-out infinite;
+}
+.wifi-animated .logo-arc-inner {
+  animation-delay: 0.2s;
+}
+.wifi-animated .logo-arc-outer {
+  animation-delay: 0.4s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wifi-animated .logo-arc {
+    animation: none;
+  }
+}
+
+/* The mark carrying a VPN warning: a shiver every few seconds, so it keeps catching the eye without nagging. */
+@keyframes logo-shake {
+  0%,
+  10%,
+  100% {
+    transform: translateX(0);
+  }
+  2%,
+  6% {
+    transform: translateX(-2.5px) rotate(-4deg);
+  }
+  4%,
+  8% {
+    transform: translateX(2.5px) rotate(4deg);
+  }
+}
+.logo-warning {
+  animation: logo-shake 4.5s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .logo-warning {
+    animation: none;
+  }
+}
+
+/* The line where JSON stops being JSON: always marked, and flashed when its header mark is pressed. */
+@keyframes fault-flash {
+  0%,
+  100% {
+    background-color: color-mix(in srgb, var(--danger) 15%, transparent);
+  }
+  20%,
+  60% {
+    background-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  }
+  40%,
+  80% {
+    background-color: color-mix(in srgb, var(--danger) 15%, transparent);
+  }
+}
+.fault-line {
+  background-color: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+.fault-flash {
+  animation: fault-flash 1.5s ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fault-flash {
+    animation: none;
+  }
+}
+
 /* Bottom sheets slide up over a fading backdrop. */
 @keyframes sheet-in {
   from {

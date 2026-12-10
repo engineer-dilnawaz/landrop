@@ -2,6 +2,7 @@ package io.github.engineerdilnawaz.landrop.ui
 
 import android.content.Context
 import android.net.Uri
+import io.github.engineerdilnawaz.landrop.core.Paired
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -152,15 +153,63 @@ private fun readText(input: InputStream): String = input.use {
 private fun textSnippet(name: String, text: String): Snippet {
     val ext = name.substringAfterLast('.', "").lowercase()
     val t = text.replace("\r\n", "\n")
+    // What a file holds decides this, not what it's called: a .txt or .log of JSON opens as its tree too. A file
+    // too big to show whole ends mid-document, so it won't parse and falls back to its words.
+    if (ext != "md" && ext != "markdown") jsonSnippet(name, t)?.let { return it }
     return when (ext) {
-        "json" -> runCatching {
-            val s = t.trim()
-            Snippet(SnippetKind.Json, "JSON", name, (if (s.startsWith("[")) org.json.JSONArray(s).toString(2) else org.json.JSONObject(s).toString(2)).replace("\\/", "/"), "json")
-        }.getOrElse { Snippet(SnippetKind.Code, "JSON", name, t, "json") }
+        "json" -> Snippet(SnippetKind.Code, "JSON", name, t, "json")
         "md", "markdown" -> Snippet(SnippetKind.Markdown, "Markdown", name, t, "markdown")
-        "txt", "log", "env", "conf", "ini", "properties" -> Snippet(SnippetKind.Code, "Text", name, t, null)
+        // Text that looks like JSON but doesn't parse still reads best with JSON's colours.
+        "txt", "log", "env", "conf", "ini", "properties" ->
+            Snippet(SnippetKind.Code, "Text", name, t, "json".takeIf { t.trimStart().firstOrNull() in setOf('{', '[') })
         else -> Snippet(SnippetKind.Code, ext.uppercase(), name, t, ext)
     }
+}
+
+/**
+ * Words too long to be a message, written to a file so they can go as one instead: a whole API response or log
+ * pasted in still arrives, opens in the viewer and can be saved. JSON is named so, so it opens as its tree.
+ */
+suspend fun textAsFile(context: Context, text: String): Paired.Pick = withContext(Dispatchers.IO) {
+    val json = jsonSnippet("", text) != null
+    // Its own short name: a stamp in it only makes a bubble unreadable, and the chat already shows the time.
+    // The copy it is sent from is kept apart, so a second paste doesn't land on the first still going out.
+    val name = "Pasted text.${if (json) "json" else "txt"}"
+    val file = File(context.cacheDir, "pasted-${System.currentTimeMillis()}-$name").apply { writeText(text) }
+    Paired.Pick(Uri.fromFile(file).toString(), name, file.length(), if (json) "application/json" else "text/plain", null, null)
+}
+
+/**
+ * Puts a picture from a chat on the clipboard, to paste into any app. A chat file is kept under its message's id,
+ * which tells another app nothing about it, so a copy under a proper name goes in the cache for that app to read.
+ */
+suspend fun copyPicture(context: Context, id: String, uri: String, mime: String?, name: String?): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val type = mime?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+        val ext = when (type) {
+            "image/png" -> "png"
+            "image/gif" -> "gif"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+        val dir = File(File(context.cacheDir, "share"), id).apply { mkdirs() }
+        val file = File(dir, "${name?.substringBeforeLast('.')?.ifBlank { null } ?: "Picture"}.$ext")
+        context.contentResolver.openInputStream(Uri.parse(uri))!!.use { from -> file.outputStream().use { from.copyTo(it) } }
+        val shared = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        val clips = context.getSystemService(android.content.ClipboardManager::class.java)!!
+        clips.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, file.name, shared))
+        true
+    }.getOrDefault(false)
+}
+
+/** The file read as JSON, laid out for its tree; null when it isn't JSON after all. */
+private fun jsonSnippet(name: String, text: String): Snippet? {
+    val s = text.trim()
+    if (!s.startsWith("{") && !s.startsWith("[")) return null
+    return runCatching {
+        val laid = (if (s.startsWith("[")) org.json.JSONArray(s).toString(2) else org.json.JSONObject(s).toString(2)).replace("\\/", "/")
+        Snippet(SnippetKind.Json, "JSON", name, laid, "json")
+    }.getOrNull()
 }
 
 // ---------- Tables (CSV, TSV) ----------

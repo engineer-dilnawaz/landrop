@@ -1,0 +1,97 @@
+package io.github.engineerdilnawaz.landrop.ui
+
+import android.net.Uri
+import io.github.engineerdilnawaz.landrop.core.Message
+
+/**
+ * How the chat draws a message's file, from what's stored: a photo or video once its picture is on this phone (this
+ * phone's own from where it was picked, until it's copied in), audio to play, else its card, saying how far it's got.
+ * `progress` is how far it's copied in, sent or fetched now; `here` is whether its sender is on this Wi-Fi now.
+ */
+fun attachOf(m: Message, file: (String) -> java.io.File, progress: Float?, here: Boolean): Attach? {
+    val a = m.attachment ?: return null
+    val mine = m.senderId == "self"
+    val uri = when {
+        a.ready -> Uri.fromFile(file(m.id)).toString()
+        mine -> a.source
+        else -> null
+    }
+    val state = when {
+        a.status == "failed" -> FileState.Failed
+        progress != null -> FileState.Sending
+        a.ready -> FileState.Ready
+        mine || here -> FileState.Sending
+        else -> FileState.Offline
+    }
+    val mime = a.mimeType.lowercase()
+    val seed = m.id.hashCode()
+    return when {
+        uri != null && state != FileState.Failed && mime.startsWith("image/") -> Attach.Photo(seed, a.ratio ?: (4f / 3f), mime == "image/gif", uri)
+        uri != null && state != FileState.Failed && mime.startsWith("video/") -> Attach.Video(seed, a.seconds ?: 0, uri, a.ratio ?: (16f / 10f))
+        a.ready && mime.startsWith("audio/") -> Attach.Audio(a.name, a.seconds ?: 0, a.size, uri)
+        else -> Attach.File(a.name, a.size, state, progress ?: 0f, uri.takeIf { a.ready })
+    }
+}
+
+/** A chat's messages as drawn: albums folded into their first message, with what each message's file looks like. */
+class Folded(
+    val messages: List<Message>,
+    val attachments: Map<String, Attach>,
+    /** For each album, by the id it shows under: every message it stands for, its caption too. */
+    val members: Map<String, List<String>>,
+) {
+    /** The messages `ids` stand for, albums opened up. */
+    fun expand(ids: Collection<String>): List<String> = ids.flatMap { members[it] ?: listOf(it) }
+
+    companion object { val EMPTY = Folded(emptyList(), emptyMap(), emptyMap()) }
+}
+
+/** Photos, videos and files sent within this long of the previous one join its album, as on the laptops. */
+private const val ALBUM_GAP_MS = 60_000L
+/** Words sent within this long of an album's last item are drawn as its caption. */
+private const val CAPTION_GAP_MS = 10_000L
+
+/**
+ * Groups runs of two or more photos, videos and files from the same sender, each within a minute of the one before, on
+ * the same day, with at least one photo or video among them, as the laptops' groupAlbums does (apps/web/app/albums.ts).
+ * Words sent moments after an album become its caption. `messages` is oldest first.
+ */
+fun fold(messages: List<Message>, attachOf: (Message) -> Attach?): Folded {
+    val attachments = HashMap<String, Attach>()
+    for (m in messages) attachOf(m)?.let { attachments[m.id] = it }
+    fun albumMedia(m: Message) = m.text == null && m.attachment != null && !m.attachment.mimeType.startsWith("audio/")
+    fun picture(m: Message) = albumMedia(m) && m.attachment!!.mimeType.let { it.startsWith("image/") || it.startsWith("video/") }
+    fun joins(prev: Message, next: Message) = albumMedia(next) && next.replyTo == null && next.senderId == prev.senderId &&
+        next.createdAt - prev.createdAt <= ALBUM_GAP_MS && chatSameDay(prev.createdAt, next.createdAt)
+    fun caption(last: Message, next: Message) = next.text != null && next.attachment == null && next.replyTo == null &&
+        next.senderId == last.senderId && next.createdAt - last.createdAt <= CAPTION_GAP_MS && chatSameDay(last.createdAt, next.createdAt)
+
+    val shown = ArrayList<Message>(messages.size)
+    val members = HashMap<String, List<String>>()
+    var i = 0
+    while (i < messages.size) {
+        var end = i + 1
+        if (albumMedia(messages[i])) while (end < messages.size && joins(messages[end - 1], messages[end])) end++
+        val run = messages.subList(i, end)
+        if (run.size < 2 || run.none(::picture)) { shown += messages[i]; i++; continue }
+        val words = messages.getOrNull(end)?.takeIf { caption(run.last(), it) }
+        val head = run.first()
+        val tiles = run.map { m ->
+            val kind = attachments[m.id]
+            when {
+                picture(m) -> Tile(m.id.hashCode(), (kind as? Attach.Video)?.seconds ?: if (m.attachment!!.mimeType.startsWith("video/")) m.attachment.seconds ?: 0 else null,
+                    uri = (kind as? Attach.Photo)?.uri ?: (kind as? Attach.Video)?.uri)
+                else -> Tile(m.id.hashCode(), file = m.attachment!!.name)
+            }
+        }
+        // While any of it is on its way, one ring shows how far the whole album has got.
+        val moving = run.map { (attachments[it.id] as? Attach.File)?.takeIf { f -> f.state == FileState.Sending }?.progress }
+        val sending = if (moving.any { it != null }) run.indices.sumOf { (moving[it] ?: if (run[it].attachment!!.ready) 1f else 0f).toDouble() }.toFloat() / run.size else null
+        attachments[head.id] = Attach.Album(tiles, sending)
+        members[head.id] = run.map { it.id } + listOfNotNull(words?.id)
+        // The album sits where its last part arrived, with the caption's words.
+        shown += head.copy(text = words?.text, createdAt = (words ?: run.last()).createdAt, delivered = run.all { it.delivered })
+        i = if (words != null) end + 1 else end
+    }
+    return Folded(shown, attachments, members)
+}

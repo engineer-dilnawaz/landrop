@@ -2,7 +2,7 @@
 // Run after changing an avatar: npx tsx scripts/android-avatars.mts
 import { mkdirSync } from "node:fs";
 import sharp from "sharp";
-import { AVATARS } from "../app/avatars.tsx";
+import { AVATARS } from "../app/avatars";
 
 const out = new URL("../../../android/app/src/main/res/drawable-nodpi/", import.meta.url);
 mkdirSync(out, { recursive: true });

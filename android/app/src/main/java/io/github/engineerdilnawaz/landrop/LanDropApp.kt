@@ -9,8 +9,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import io.github.engineerdilnawaz.landrop.core.LOUNGE_NAME
 import io.github.engineerdilnawaz.landrop.core.Message
 import io.github.engineerdilnawaz.landrop.core.Node
+import io.github.engineerdilnawaz.landrop.core.NoteKind
 import io.github.engineerdilnawaz.landrop.core.Notifier
 import io.github.engineerdilnawaz.landrop.core.PairView
 import io.github.engineerdilnawaz.landrop.core.PairedDevice
@@ -27,8 +29,9 @@ class LanDropApp : Application(), Notifier {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(ON, "LANDrop is on", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
         manager.createNotificationChannel(NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH))
-        manager.createNotificationChannel(NotificationChannel(PAIRING, "Pairing requests", NotificationManager.IMPORTANCE_HIGH))
-        manager.createNotificationChannel(NotificationChannel(HISTORY, "Chat history requests", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(PAIRING, "Pairing", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(HISTORY, "Chat history", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(NETWORK, "Network", NotificationManager.IMPORTANCE_DEFAULT))
         node = Node(this, this)
     }
 
@@ -43,7 +46,12 @@ class LanDropApp : Application(), Notifier {
         NotificationManagerCompat.from(this).notify(id, notification)
     }
 
-    override fun message(message: Message, from: PairedDevice) {
+    override fun message(message: Message, from: PairedDevice) = said(message, from.name)
+
+    override fun loungeMessage(message: Message) = said(message, "$LOUNGE_NAME · ${message.senderName}")
+
+    /** A message arrived in a chat that isn't the one on screen: who wrote, and their words unless they're kept back. */
+    private fun said(message: Message, title: String) {
         // Settings → Notifications: none at all, or only who wrote.
         if (openChat == message.chatId || !node.store.switch("notify", true)) return
         val text = if (node.store.switch("notify_text", true)) message.text else "New message"
@@ -51,7 +59,7 @@ class LanDropApp : Application(), Notifier {
             message.chatId.hashCode(),
             NotificationCompat.Builder(this, MESSAGES)
                 .setSmallIcon(R.drawable.ic_notify)
-                .setContentTitle(from.name)
+                .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -67,10 +75,30 @@ class LanDropApp : Application(), Notifier {
             NotificationCompat.Builder(this, PAIRING)
                 .setSmallIcon(R.drawable.ic_notify)
                 .setContentTitle("${view.name} wants to pair")
-                .setContentText("Open LANDrop to allow or decline.")
+                .setContentText("Waiting for your answer. Open LANDrop to allow or decline.")
                 .setContentIntent(open("devices"))
                 .setAutoCancel(true)
                 .setTimeoutAfter(10 * 60 * 1000L)
+                .build(),
+        )
+    }
+
+    override fun pairAnswered(requestId: String, name: String, kind: NoteKind) {
+        val (title, text) = when (kind) {
+            NoteKind.Paired -> "Paired with $name" to "You can chat now."
+            NoteKind.PairDeclined -> "You declined $name" to "Not paired. Nothing was shared."
+            else -> "$name's pairing request ended" to "It was cancelled or ran out of time. Not paired."
+        }
+        // Same id as the request's notification, so it's replaced rather than added; quietly.
+        post(
+            requestId.hashCode(),
+            NotificationCompat.Builder(this, PAIRING)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(open("notifications"))
+                .setSilent(true)
+                .setAutoCancel(true)
                 .build(),
         )
     }
@@ -89,10 +117,58 @@ class LanDropApp : Application(), Notifier {
         )
     }
 
+    override fun historyAnswer(from: PairedDevice, text: String) {
+        if (openChat == "pair:${from.id}" || !node.store.switch("notify", true)) return
+        post(
+            "history-answer:${from.id}".hashCode(),
+            NotificationCompat.Builder(this, HISTORY)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle("Chat history from ${from.name}")
+                .setContentText(text)
+                .setContentIntent(open("chat/pair:${from.id}"))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    override fun unpaired(from: PairedDevice) {
+        if (!node.store.switch("notify", true)) return
+        post(
+            "unpaired:${from.id}".hashCode(),
+            NotificationCompat.Builder(this, PAIRING)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle("${from.name} unpaired")
+                .setContentText("Your chat stays to read. Pair again to keep talking.")
+                .setContentIntent(open("chat/pair:${from.id}"))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    /**
+     * A VPN came on. It's told whether or not notifications are wanted for messages: devices quietly failing to
+     * find each other is the kind of thing nobody works out on their own. One notification, replaced if it comes
+     * on again, and it goes to Devices, where a device can still be added by its address.
+     */
+    override fun vpnOn() {
+        post(
+            "vpn".hashCode(),
+            NotificationCompat.Builder(this, NETWORK)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle("A VPN is on")
+                .setContentText("Devices may stop finding each other. Turn it off, or add one by its address.")
+                .setStyle(NotificationCompat.BigTextStyle().bigText("Devices may stop finding each other while a VPN is on: it takes LANDrop's announcements down its tunnel instead of over your Wi-Fi. Turn it off, or add a device by its address."))
+                .setContentIntent(open("devices"))
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
     companion object {
         const val ON = "on"
         const val MESSAGES = "messages"
         const val PAIRING = "pairing"
         const val HISTORY = "history"
+        const val NETWORK = "network"
     }
 }

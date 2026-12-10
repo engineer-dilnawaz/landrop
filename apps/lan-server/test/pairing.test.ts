@@ -304,6 +304,33 @@ describe("a request to pair in Alerts", () => {
     const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id }));
     const { notification } = await john.window.waitFor("notification:created", (e) => e.notification.kind === "pair-request");
     expect(notification).toMatchObject({ deviceId: me.id, excerpt: "Sayyam's Mac", link: `#/pair/${requestId}` });
-    expect(me.window.events.some((e) => e.type === "notification:created")).toBe(false);
+    // The asking laptop keeps one too, saying it waits for the other side.
+    const asked = await me.window.waitFor("notification:created", (e) => e.notification.kind === "pair-asked");
+    expect(asked.notification).toMatchObject({ deviceId: john.id, link: `#/pair/${requestId}` });
+  });
+
+  // Each pairing keeps one notification per side for reference, and it changes to say how it ended.
+  it("updates each side's notification in place when the request is declined", async () => {
+    const { me, john } = await two();
+    const { requestId } = await json<{ requestId: string }>(me.window.api("POST", routes.pairStart, { deviceId: john.id }));
+    const incoming = (await john.window.waitFor("notification:created", (e) => e.notification.kind === "pair-request")).notification;
+    const asked = (await me.window.waitFor("notification:created", (e) => e.notification.kind === "pair-asked")).notification;
+    await john.window.api("POST", routes.pairAnswer, { requestId, allow: false });
+    const declined = (await john.window.waitFor("notification:created", (e) => e.notification.kind === "pair-declined")).notification;
+    const refused = (await me.window.waitFor("notification:created", (e) => e.notification.kind === "pair-refused")).notification;
+    expect(declined.id).toBe(incoming.id);
+    expect(refused.id).toBe(asked.id);
+    // Still one row each, not one per step: every update carries the same id.
+    const ids = john.window.events.flatMap((e) => (e.type === "notification:created" && e.notification.link === `#/pair/${requestId}` ? [e.notification.id] : []));
+    expect(new Set(ids)).toEqual(new Set([incoming.id]));
+  });
+
+  it("points a paired request's notification at the new chat", async () => {
+    const { me, john } = await two();
+    const { requestId } = await untilDigits(me, john, "compare");
+    await json(me.window.api("POST", routes.pairAnswer, { requestId, match: true }));
+    await json(john.window.api("POST", routes.pairAnswer, { requestId, match: true }));
+    const done = (await me.window.waitFor("notification:created", (e) => e.notification.kind === "pair-done")).notification;
+    expect(done.link).toBe(`#/chat/${encodeURIComponent(pairChatId(john.id))}`);
   });
 });

@@ -7,6 +7,10 @@ import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.utils.io.jvm.javaio.toInputStream
+import io.ktor.utils.io.readUTF8Line
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -43,6 +47,29 @@ object Net {
         return if (answer == null || res.status.value == 204) null else wire.decodeFromString(answer, res.bodyAsText())
     }
 
+    /** GETs `path` and reads the answer; throws PeerError when refused. */
+    suspend fun <T> get(url: String, path: String, answer: KSerializer<T>, timeoutMs: Long = 8_000): T {
+        val res = client.get(url + path) {
+            timeout { requestTimeoutMillis = timeoutMs; connectTimeoutMillis = timeoutMs }
+        }
+        if (!res.status.isSuccess()) failed(res)
+        return wire.decodeFromString(answer, res.bodyAsText())
+    }
+
+    /**
+     * Follows a stream of server-sent events, giving `onLine` each line as it comes, until the other side ends it
+     * or the caller stops. Never times out: a quiet stream is still open.
+     */
+    suspend fun follow(url: String, path: String, onLine: suspend (String) -> Unit) {
+        client.prepareGet(url + path) {
+            timeout { connectTimeoutMillis = 8_000; socketTimeoutMillis = Long.MAX_VALUE; requestTimeoutMillis = Long.MAX_VALUE }
+        }.execute { res ->
+            if (!res.status.isSuccess()) throw PeerError(res.status.value, "Refused")
+            val channel = res.bodyAsChannel()
+            while (!channel.isClosedForRead) onLine(channel.readUTF8Line() ?: break)
+        }
+    }
+
     /** A signed POST of a paired device's news; returns the status. */
     suspend fun postSigned(url: String, path: String, body: String, signed: Map<String, String>, timeoutMs: Long): Int =
         client.post(url + path) {
@@ -50,6 +77,16 @@ object Net {
             headers { signed.forEach { (k, v) -> append(k, v) } }
             setBody(body(body, PEER_CONTENT_TYPE))
         }.status.value
+
+    /** A signed GET whose answer is read as a stream by `read`, off the main thread; throws when refused. */
+    suspend fun <T> getStream(url: String, path: String, signed: Map<String, String>, read: (java.io.InputStream) -> T): T =
+        client.prepareGet(url + path) {
+            timeout { connectTimeoutMillis = 8_000; socketTimeoutMillis = 30_000; requestTimeoutMillis = Long.MAX_VALUE }
+            headers { signed.forEach { (k, v) -> append(k, v) } }
+        }.execute { res ->
+            if (!res.status.isSuccess()) throw PeerError(res.status.value, "Refused")
+            res.bodyAsChannel().toInputStream().use(read)
+        }
 
     /** Whether the LANDrop at `url` still answers, as `id`. */
     suspend fun answersAs(url: String, id: String, timeoutMs: Long = 2_000): Boolean = health(url, timeoutMs)?.id == id

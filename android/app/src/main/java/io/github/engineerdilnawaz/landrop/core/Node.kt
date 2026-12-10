@@ -24,6 +24,8 @@ class Node(private val context: Context, private val notify: Notifier) {
     val store = Store(context)
     val discovery = Discovery(context)
     val avatars = Avatars(context)
+    /** On a VPN, devices stop finding each other: the app says so, wherever you are in it. */
+    val vpn = VpnWatch(context)
     private val _port = MutableStateFlow(0)
     val port: StateFlow<Int> = _port
 
@@ -32,6 +34,9 @@ class Node(private val context: Context, private val notify: Notifier) {
         ?: Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
         ?: Build.MODEL
 
+    /** What happened, for the Notifications list: kept across restarts. */
+    val notes = NoteLog(store)
+
     val pairing = Pairing(
         store, scope,
         heard = { discovery.heard.value[it] },
@@ -39,9 +44,11 @@ class Node(private val context: Context, private val notify: Notifier) {
         port = { _port.value },
         onPaired = { paired.reachable(it.id) },
         onIncoming = notify::pairRequest,
+        log = notes,
+        onAnswered = notify::pairAnswered,
     )
     val paired = Paired(
-        store, scope,
+        context, store, scope,
         selfName = ::selfName,
         onMessage = notify::message,
         // What a paired device shares lands on this phone's clipboard, ready to paste.
@@ -53,10 +60,20 @@ class Node(private val context: Context, private val notify: Notifier) {
         },
         onUnreachable = {},
         onHistoryAsk = notify::historyRequest,
+        onHistoryAnswer = notify::historyAnswer,
+        onUnpaired = notify::unpaired,
+        log = notes,
+    )
+    /** The Wi-Fi Lounge: the public channel this phone shares with every LANDrop on this Wi-Fi. */
+    val lounge = Lounge(
+        store, scope,
+        selfName = ::selfName,
+        peers = { discovery.heard.value.values },
+        onMessage = notify::loungeMessage,
     )
     private val server = PeerServer(
-        loop, pairing, paired,
-        health = { Health(ok = true, protocolVersion = PROTOCOL_VERSION, host = selfName(), id = store.identity.id) },
+        loop, pairing, paired, lounge,
+        health = { Health(ok = true, protocolVersion = PROTOCOL_VERSION, host = selfName(), id = store.identity.id, name = selfName(), face = store.identity.id, avatarAt = photoVersion()) },
         photo = { avatars.served(store.setting("avatar")) },
     )
 
@@ -73,13 +90,47 @@ class Node(private val context: Context, private val notify: Notifier) {
             discovery.start()
             pairing.watch()
             paired.retry()
+            paired.resumeFiles()
+        }
+        vpn.start()
+        // A VPN coming on is the usual reason devices stop finding each other, so it's worth saying out loud.
+        scope.launch { vpn.on.collect { if (it) notify.vpnOn() } }
+        // Bonjour isn't heard on every Wi-Fi (nor in the emulator): a paired device that answers at its last address is here too.
+        scope.launch {
+            val probed = mutableSetOf<String>()
+            while (true) {
+                for (d in store.paired()) {
+                    if (d.unpaired) continue
+                    val heard = discovery.heard.value[d.id]
+                    // Heard over Bonjour: Bonjour says when it's gone, and what it looks like.
+                    if (heard != null && d.id !in probed) continue
+                    val url = heard?.url ?: d.url ?: continue
+                    launch {
+                        val health = Net.health(url, 3_000)
+                        if (health?.id == d.id) {
+                            // Its name and face from its answer, as Bonjour would have told them, so it looks the same here as on its own screen.
+                            val seen = Seen(d.id, health.name ?: d.name, url, health.protocolVersion, health.face, health.avatarAt)
+                            val now = discovery.heard.value[d.id]
+                            if (now == null || (d.id in probed && now != seen)) {
+                                probed += d.id
+                                discovery.hear(seen)
+                            }
+                        } else if (probed.remove(d.id)) discovery.gone(d.id)
+                    }
+                }
+                kotlinx.coroutines.delay(15_000)
+            }
         }
         // A paired device heard (again, or somewhere new): keep where it is, and send it what's waiting.
         scope.launch {
             var before = emptyMap<String, Seen>()
             discovery.heard.collect { now ->
+                // Every LANDrop here is followed, so its Lounge reaches this phone even when it can't reach back.
+                lounge.follow(now)
                 for ((id, seen) in now) {
                     if (before[id] == seen) continue
+                    // A LANDrop just found, or found somewhere new: catch up on what the Lounge said while it wasn't heard.
+                    if (before[id]?.url != seen.url) lounge.catchUp(seen.url)
                     // Its photo, fetched once per version it announces. Heard over Bonjour (whose TXT always
                     // carries a face seed) without one: it went back to its default face.
                     if (seen.photo != null) scope.launch { avatars.fetch(id, seen.url, seen.photo) }
@@ -167,7 +218,17 @@ class Node(private val context: Context, private val notify: Notifier) {
 
 /** How this phone tells its person about news while they're elsewhere. */
 interface Notifier {
+    /** A VPN came on: devices may stop finding each other while it is. */
+    fun vpnOn()
     fun message(message: Message, from: PairedDevice)
+    /** Someone said something in the Wi-Fi Lounge, which belongs to no device. */
+    fun loungeMessage(message: Message)
     fun pairRequest(view: PairView)
+    /** A pairing request to this phone was answered or ended: its notification says how. */
+    fun pairAnswered(requestId: String, name: String, kind: NoteKind)
     fun historyRequest(from: PairedDevice)
+    /** A device answered the history this phone asked for: declined, had none, or finished sending. */
+    fun historyAnswer(from: PairedDevice, text: String)
+    /** A paired device unpaired from this phone. */
+    fun unpaired(from: PairedDevice)
 }

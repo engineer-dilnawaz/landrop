@@ -4,4 +4,6 @@
     <cache-path name="camera" path="camera/" />
     <!-- Pictures from the Clipboard tab's Copied list, put back on the clipboard. -->
     <files-path name="copied" path="copied/" />
+    <!-- A chat's picture under its own name, for the clipboard: a chat file is kept under its id, which says nothing. -->
+    <cache-path name="pictures" path="share/" />
 </paths>

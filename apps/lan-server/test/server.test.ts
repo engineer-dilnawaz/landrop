@@ -74,6 +74,8 @@ const newIdentity = (): Identity => ({
 interface Client {
   token: string;
   socket: WebSocket;
+  /** Everything the server sent it so far. */
+  events: ServerEvent[];
   welcome: Extract<ServerEvent, { type: "session:welcome" }>;
   waitFor<T extends ServerEvent["type"]>(
     type: T,
@@ -109,14 +111,14 @@ function open(identity: Identity, name: string, tabId = randomBytes(16).toString
   const ready = new Promise<void>((r) => socket.once("open", () => r())).then(() =>
     socket.send(JSON.stringify({ type: "hello", protocolVersion: PROTOCOL_VERSION, name, tabId, ...identity })),
   );
-  return { socket, waitFor, ready };
+  return { socket, waitFor, ready, events };
 }
 
 async function join_(name: string, identity = newIdentity(), tabId?: string, userAgent?: string): Promise<Client> {
-  const { socket, waitFor, ready } = open(identity, name, tabId, userAgent);
+  const { socket, waitFor, ready, events } = open(identity, name, tabId, userAgent);
   await ready;
   const welcome = await waitFor("session:welcome");
-  return { token: welcome.token, socket, welcome, waitFor };
+  return { token: welcome.token, socket, welcome, waitFor, events };
 }
 
 function api(client: Client, method: string, path: string, body?: unknown) {
@@ -442,7 +444,9 @@ describe("group chat", () => {
     expect(code).toBe(1008);
   });
 
-  it("lets a sender remove their own message for everyone, including its file", async () => {
+  // The Lounge belongs to no one, so deleting there takes a message out of your own chat only: its sender
+  // can't take back what everyone was given, and neither can the laptop it's kept on.
+  it("deletes a Lounge message only for the device that deletes it, file and all kept for the rest", async () => {
     const mac = await join_("Mac");
     const phone = await join_("iPhone");
     const data = randomBytes(1000);
@@ -451,12 +455,13 @@ describe("group chat", () => {
     await api(mac, "POST", routes.attachmentChecksum(message.id), { sha256: sha256(data) });
 
     expect((await api(mac, "DELETE", routes.message(message.id))).status).toBe(204);
-    expect((await phone.waitFor("message:deleted")).messageId).toBe(message.id);
-    expect((await download(phone, message.id)).status).toBe(404);
-    expect((await join_("Later")).welcome.messages).toEqual([]);
+    expect((await mac.waitFor("message:hidden")).messageId).toBe(message.id);
+    expect((await download(phone, message.id)).status).toBe(200);
+    expect(phone.events.some((e) => e.type === "message:deleted" || e.type === "message:hidden")).toBe(false);
+    expect((await join_("Later")).welcome.messages.map((m) => m.id)).toContain(message.id);
   });
 
-  it("stops devices removing other people's messages, but lets the host moderate", async () => {
+  it("lets anyone delete any Lounge message for themselves, the host included, and no one for the others", async () => {
     await app.close();
     let hostAddressCheck = false;
     await start(() => hostAddressCheck);
@@ -465,9 +470,10 @@ describe("group chat", () => {
     const res = await api(phone, "POST", routes.messages, { chatId: GROUP_CHAT_ID, text: "phone's message" });
     const { id } = (await res.json()) as Message;
 
-    expect((await api(laptop, "DELETE", routes.message(id))).status).toBe(403);
+    expect((await api(laptop, "DELETE", routes.message(id))).status).toBe(204);
     hostAddressCheck = true; // the same request, now coming from the host machine
     expect((await api(laptop, "DELETE", routes.message(id))).status).toBe(204);
+    expect(phone.events.some((e) => e.type === "message:deleted" || e.type === "message:hidden")).toBe(false);
   });
 
   it("keeps a reply's quote of the original, even after the original is removed", async () => {
@@ -482,7 +488,7 @@ describe("group chat", () => {
     });
 
     await api(mac, "DELETE", routes.message(original.id));
-    const [reply] = (await join_("Later")).welcome.messages;
+    const [, reply] = (await join_("Later")).welcome.messages;
     expect(reply).toMatchObject({ text: "Yes", replyTo: { preview: "Lunch at 1?" } });
   });
 

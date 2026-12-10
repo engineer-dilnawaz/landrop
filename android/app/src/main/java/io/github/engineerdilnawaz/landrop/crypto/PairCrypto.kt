@@ -205,4 +205,55 @@ object PairCrypto {
         }
         return cipher.doFinal(bytes, 12, bytes.size - 12)
     }
+
+    // ---------- Files: sealed in 64 KB pieces, so they stream without being held in memory ----------
+
+    private const val PIECE = 64 * 1024
+    private const val TAG = 16
+    private fun pieces(size: Long) = maxOf(1L, (size + PIECE - 1) / PIECE)
+    private fun pieceIv(start: ByteArray, i: Long) = ByteArray(12).also {
+        start.copyInto(it)
+        for (b in 0 until 4) it[8 + b] = (i shr (24 - 8 * b)).toByte()
+    }
+    private fun pieceCipher(mode: Int, key: ByteArray, start: ByteArray, label: String, i: Long, last: Boolean) =
+        Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, pieceIv(start, i)))
+            updateAAD("$label:$i:${if (last) 1 else 0}".toByteArray())
+        }
+
+    /** How many bytes a file of `size` bytes is once sealed. */
+    fun sealedSize(size: Long): Long = 8 + size + TAG * pieces(size)
+
+    /**
+     * Seals the `size` bytes of `input` into `output` as the laptops' sealStream does: a random 8-byte start, then each
+     * piece with the IV start‖piece number and the label "<label>:<piece>:<1 if last, else 0>". `onBytes` hears each
+     * piece's plain length as it goes.
+     */
+    fun sealFile(key: ByteArray, label: String, size: Long, input: java.io.InputStream, output: java.io.OutputStream, onBytes: (Int) -> Unit = {}) {
+        val start = ByteArray(8).also(random::nextBytes)
+        output.write(start)
+        val count = pieces(size)
+        val buffer = ByteArray(PIECE)
+        for (i in 0 until count) {
+            val length = if (i == count - 1) (size - (count - 1) * PIECE).toInt() else PIECE
+            java.io.DataInputStream(input).readFully(buffer, 0, length)
+            output.write(pieceCipher(Cipher.ENCRYPT_MODE, key, start, label, i, i == count - 1).doFinal(buffer, 0, length))
+            onBytes(length)
+        }
+    }
+
+    /** Opens what sealFile (or a laptop's sealStream) made for a file of `size` bytes; throws if anything is missing, extra or changed. */
+    fun openFile(key: ByteArray, label: String, size: Long, input: java.io.InputStream, output: java.io.OutputStream, onBytes: (Int) -> Unit = {}) {
+        val data = java.io.DataInputStream(input)
+        val start = ByteArray(8).also(data::readFully)
+        val count = pieces(size)
+        val buffer = ByteArray(PIECE + TAG)
+        for (i in 0 until count) {
+            val length = (if (i == count - 1) (size - (count - 1) * PIECE).toInt() else PIECE) + TAG
+            data.readFully(buffer, 0, length)
+            output.write(pieceCipher(Cipher.DECRYPT_MODE, key, start, label, i, i == count - 1).doFinal(buffer, 0, length))
+            onBytes(length - TAG)
+        }
+        if (data.read() != -1) throw java.io.IOException("More bytes than the file has")
+    }
 }

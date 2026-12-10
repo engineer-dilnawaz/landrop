@@ -63,6 +63,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
@@ -230,10 +231,17 @@ fun ChatBubble(
     onRetry: () -> Unit = {},
     copyable: Boolean = true,
     onSave: () -> Unit = {},
+    /** Given for a picture that's here: puts it on the clipboard. */
+    onCopyPicture: (() -> Unit)? = null,
     attach: Attach? = null,
     onSoon: (String) -> Unit = {},
     onOpen: () -> Unit = {},
     onSnippet: (Snippet) -> Unit = {},
+    avatar: (@Composable () -> Unit)? = null,
+    /** Shown above the first bubble of a run that isn't this phone's own, where several people write (the Lounge). */
+    sender: String? = null,
+    /** Whether this phone's own carry ticks: in the Lounge, where nobody answers for the others, they don't. */
+    ticks: Boolean = true,
 ) {
     val mine = m.senderId == "self"
     var choose by remember { mutableStateOf(false) }
@@ -298,8 +306,9 @@ fun ChatBubble(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BoxWithConstraints(Modifier.weight(1f)) {
-                // Room beside the bubble for its copy button.
-                val widest = minOf(maxWidth * 0.85f, maxWidth - 44.dp)
+                // Room beside the bubble for its copy button, and for their picture's column (32 + 8) when it has one.
+                val beside = if (!mine && avatar != null) 40.dp else 0.dp
+                val widest = minOf(maxWidth * 0.85f, maxWidth - 44.dp) - beside
                 // Pulled right, the reply arrow fades in behind it; pulled left, the actions mark does.
                 Icon(
                     Ico.Reply, null,
@@ -331,25 +340,37 @@ fun ChatBubble(
                         else if (!picking && copyable) {
                             // Beside the bubble: copy for words, save for what came with it, and a quick choice when it has both.
                             val saves = attach?.let { saveLabel(it) }
+                            // A picture can be copied as well as saved, so it gets the same choice words do.
+                            val copiesPicture = onCopyPicture != null && attach is Attach.Photo
                             when {
-                                saves != null && text.isNotEmpty() -> SideButton(Ico.Save, "Save or copy") { choose = true }
+                                saves != null && (text.isNotEmpty() || copiesPicture) -> SideButton(Ico.Save, "Save or copy") { choose = true }
                                 saves != null -> SideButton(Ico.Save, saves, onSave)
                                 text.isNotEmpty() -> CopyButton(text)
                             }
                             if (choose && saves != null) Sheet({ choose = false }) {
                                 SheetItem(saves, Ico.Save) { choose = false; onSave() }
-                                SheetItem("Copy text", Ico.Copy) { choose = false; clipboard.setText(AnnotatedString(text)); toaster.show("Copied") }
+                                if (copiesPicture) SheetItem("Copy picture", Ico.Copy) { choose = false; onCopyPicture?.invoke() }
+                                if (text.isNotEmpty()) SheetItem("Copy text", Ico.Copy) { choose = false; clipboard.setText(AnnotatedString(text)); toaster.show("Copied") }
                             }
                         }
                     }
                     if (mine) copy()
+                    // Like the laptop: their picture beside the first message of their run, the rest lined up under it.
+                    if (!mine && avatar != null) {
+                        Box(Modifier.size(32.dp).align(Alignment.Top)) { if (first) avatar() }
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Column(
                         Modifier.widthIn(min = 76.dp, max = widest)
                             .clip(shape)
                             .background(if (emoji > 0) Color.Transparent else if (mine) colors.bubbleOut else colors.bubbleIn)
                             .padding(if (media) PaddingValues(4.dp) else PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)),
                     ) {
-                        val meta = @Composable { tint: Color -> BubbleMeta(m, theyRead, pinned, mine, failed, tint) }
+                        val meta = @Composable { tint: Color -> BubbleMeta(m, theyRead, pinned, mine && ticks, failed, tint) }
+                        // Who wrote, over their first bubble, in the colour their name keeps everywhere.
+                        if (sender != null && !mine && first) {
+                            Text(sender, color = nameColour(m.senderId), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         m.replyTo?.let { r ->
                             Box(if (media) Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp) else Modifier) {
                                 ChatQuote(r.senderId, r.senderName, r.preview, mine) { onQuote(r.id) }
@@ -519,7 +540,65 @@ fun DayChip(at: Long, top: Dp = 16.dp) {
     }
 }
 
-/** At the top of the chat: who can read it, and the way to get earlier history back. */
+/** A pairing, unpairing or history request among the messages, said as the laptops say it; [name] is the other device. */
+@Composable
+fun EventChip(e: io.github.engineerdilnawaz.landrop.core.ChatEvent, name: String) {
+    val messages = { n: Int? -> "${n ?: 0} message${if (n == 1) "" else "s"}" }
+    val text = when (e.kind) {
+        "paired" -> "Paired with $name"
+        "unpaired" -> "Unpaired"
+        "history-asked" -> "You asked $name for your chat history"
+        "history-allowed" -> "$name is sending your chat history"
+        "history-restored" -> "$name sent your chat history · ${if ((e.count ?: 0) > 0) "${messages(e.count)} new" else "nothing new"}"
+        "history-empty" -> "$name had no chat history to send"
+        "history-declined" -> "$name declined to send your chat history"
+        "history-asked-by" -> "$name asked for your chat history"
+        "history-sent" -> "You sent your chat history to $name · ${messages(e.count)}"
+        "history-refused" -> "You declined $name's history request"
+        else -> return
+    }
+    val icon = when {
+        e.kind.startsWith("history") -> Ico.History
+        e.kind == "paired" -> Ico.Link
+        else -> Ico.LinkOff
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.clip(Pill).background(colors.panel.copy(alpha = 0.85f)).padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, Modifier.size(13.dp), tint = colors.muted)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                modifier = Modifier.weight(1f, fill = false),
+                text = "$text · ${chatDay(e.at)}, ${chatTime(e.at)}",
+                fontSize = 12.sp, lineHeight = 16.sp, color = colors.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** At the top of the Lounge: who can read it, and that deleting there is for the one deleting. */
+@Composable
+fun LoungeScopeCard() {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
+            .clip(Squircle(22.dp)).background(colors.panel.copy(alpha = 0.94f)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconTile(Ico.People, background = colors.chipOn, tint = colors.chipOnInk, size = 40)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Everyone on this Wi-Fi", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+            Text(
+                "The Lounge belongs to no one. Anything said here is open to every LANDrop on this Wi-Fi, and isn't sealed. Deleting is for you alone.",
+                fontSize = 13.sp, lineHeight = 18.sp, color = colors.muted,
+            )
+        }
+    }
+}
+
+/** At the top of a paired chat: who can read it, and the way to get earlier history back. */
 @Composable
 fun ScopeCard(name: String, waiting: Boolean, canAsk: Boolean, onAsk: () -> Unit, onStop: () -> Unit) {
     Column(
@@ -546,6 +625,40 @@ fun ScopeCard(name: String, waiting: Boolean, canAsk: Boolean, onAsk: () -> Unit
                 Icon(if (waiting) Ico.Close else Ico.History, null, Modifier.size(16.dp), tint = ink)
                 Spacer(Modifier.width(8.dp))
                 Text(if (waiting) "Stop asking" else "Ask for your earlier messages", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ink)
+            }
+        }
+    }
+}
+
+/** A message removed for everyone: only that it was there stays, in its place, with nothing to reply to, copy or open. */
+@Composable
+fun DeletedBubble(m: Message, first: Boolean, avatar: (@Composable () -> Unit)? = null) {
+    val mine = m.senderId == "self"
+    val tail = 6.dp
+    val round = 20.dp
+    val shape = if (mine) Squircle(round, if (first) tail else round, round, round) else Squircle(if (first) tail else round, round, round, round)
+    val ink = if (mine) colors.bubbleOutInk else colors.foreground
+    Row(
+        Modifier.fillMaxWidth().padding(top = if (first) 12.dp else 2.dp).padding(horizontal = 10.dp),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+    ) {
+        if (!mine && avatar != null) {
+            Box(Modifier.size(32.dp)) { if (first) avatar() }
+            Spacer(Modifier.width(8.dp))
+        }
+        // The time sits where every bubble's does: bottom right, just below the words' line, with its room kept after them.
+        val time = chatTime(m.createdAt)
+        val room = with(LocalDensity.current) { rememberTextMeasurer().measure(time, TextStyle(fontSize = 11.sp)).size.width.toDp() + 12.dp }
+        Box(
+            Modifier.widthIn(max = 320.dp).clip(shape).background(if (mine) colors.bubbleOut else colors.bubbleIn)
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+        ) {
+            Text(
+                if (mine) "You deleted this message" else "This message was deleted", Modifier.padding(end = room),
+                style = chatText, fontStyle = FontStyle.Italic, color = ink,
+            )
+            Box(Modifier.align(Alignment.BottomEnd).offset(y = 2.dp)) {
+                Text(time, fontSize = 11.sp, color = if (mine) ink else ink.copy(alpha = 0.6f))
             }
         }
     }

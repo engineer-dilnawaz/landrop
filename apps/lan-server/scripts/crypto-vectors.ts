@@ -3,7 +3,7 @@
 // Run: npx tsx scripts/crypto-vectors.ts
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commit, deviceIdOf, digits, exportPrivateKey, newIdentity, ownMessageKey, passkeyCommit, seal, sharedKey, sign, vouch } from "../src/pair-crypto.js";
+import { commit, deviceIdOf, digits, exportPrivateKey, newIdentity, ownMessageKey, passkeyCommit, seal, sealStream, sharedKey, sign, vouch } from "../src/pair-crypto.js";
 
 const a = newIdentity();
 const b = newIdentity();
@@ -11,6 +11,13 @@ const [nonceA, nonceB] = ["q83vEjRWeJCrze8SNFZ4kA", "AAECAwQFBgcICQoLDA0ODw"];
 const requestId = "6f1c2a4e-8b3d-4f5a-9c7e-1d2b3a4c5e6f";
 const message = { id: "0b6e1f2a-3c4d-4e5f-8a9b-0c1d2e3f4a5b", createdAt: 1796486853010, text: "Hi from the laptop — ünïcode 👋" };
 const request = { method: "POST", path: "/api/v1/peer/events", body: '{"sealed":"abc"}', at: 1796486853010, nonce: nonceA };
+// A file just over one 64 KB piece, so the piece numbering and the last-piece label are both covered.
+const file = Buffer.from(Array.from({ length: 64 * 1024 + 5 }, (_, i) => i % 251));
+const sealer = sealStream(sharedKey(a, b.publicKey), `landrop-file:${message.id}`);
+const sealedFile: Buffer[] = [];
+sealer.on("data", (chunk: Buffer) => sealedFile.push(chunk));
+sealer.end(file);
+await new Promise((resolve) => sealer.on("end", resolve));
 const event = JSON.stringify({ type: "message", message: { ...message, chatId: `pair:${a.id}` } });
 
 const vectors = {
@@ -31,5 +38,8 @@ const vectors = {
   sharedKey: sharedKey(a, b.publicKey).toString("hex"),
   event,
   sealedByA: seal(sharedKey(a, b.publicKey), event, `landrop-event:${a.id}`),
+  /** Bytes i % 251 for i below fileSize, sealed by A with the label "landrop-file:<message id>". */
+  fileSize: file.length,
+  sealedFileByA: Buffer.concat(sealedFile).toString("base64url"),
 };
 writeFileSync(join(import.meta.dirname, "../../../packages/protocol/fixtures/crypto-vectors.json"), JSON.stringify(vectors, null, 2) + "\n");

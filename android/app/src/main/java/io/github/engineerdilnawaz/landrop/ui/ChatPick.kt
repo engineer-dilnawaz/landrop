@@ -135,26 +135,8 @@ private fun describeFile(context: Context, uri: Uri): Picked? = runCatching {
         }
     }
     val mime = resolver.getType(uri) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
-    var ratio = 4f / 3f
-    var seconds = 0
-    when {
-        mime.startsWith("image/") -> resolver.openInputStream(uri)?.use { input ->
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeStream(input, null, bounds)
-            if (bounds.outWidth > 0 && bounds.outHeight > 0) ratio = bounds.outWidth.toFloat() / bounds.outHeight
-        }
-        mime.startsWith("video/") || mime.startsWith("audio/") -> android.media.MediaMetadataRetriever().apply {
-            try {
-                setDataSource(context, uri)
-                seconds = ((extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000).toInt()
-                val w = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull()
-                val h = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull()
-                val turned = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.let { it % 180 != 0 } == true
-                if (w != null && h != null && w > 0 && h > 0) ratio = if (turned) h / w else w / h
-            } finally { release() }
-        }
-    }
-    Picked(uri.toString(), name, size, mime, ratio, seconds)
+    val measured = io.github.engineerdilnawaz.landrop.core.measure(context, uri, mime)
+    Picked(uri.toString(), name, size, mime, measured.ratio ?: 4f / 3f, measured.seconds ?: 0)
 }.getOrNull()
 
 /** A folder: its name, and how many files it holds and how big they are, counted through it (up to 10,000). */
@@ -236,45 +218,6 @@ private fun PickedCard(p: Picked, onRemove: () -> Unit) {
             fontSize = 11.5.sp, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
-}
-
-/** The id prefix of messages shown on this phone only, never saved or sent. */
-const val LOCAL = "local-"
-
-fun isLocal(id: String) = id.startsWith(LOCAL)
-
-/**
- * What a send of picked things becomes in the chat, as the laptop does it: photos and videos together are one album
- * (one alone is itself), with the words as their caption; audio, files and folders each their own bubble. Kept on this
- * phone only until sending files is built; their ids start with [LOCAL] so nothing tries to send them.
- */
-fun pickedMessages(picked: List<Picked>, caption: String, chatId: String, now: Long): List<Pair<Message, Attach>> {
-    var n = 0
-    fun message(text: String?) = Message(
-        id = "$LOCAL$now-${n++}", chatId = chatId, senderId = "self", senderName = "You",
-        createdAt = now + n, text = text?.ifBlank { null }, replyTo = null, delivered = false,
-    )
-    val pictures = picked.filter { it.picture }
-    val rest = picked.filterNot { it.picture }
-    val out = mutableListOf<Pair<Message, Attach>>()
-    // Words go with the pictures; with no pictures, they go on the last file.
-    val captionOn = if (pictures.isNotEmpty()) "pictures" else if (rest.isNotEmpty()) "last" else ""
-    when (pictures.size) {
-        0 -> {}
-        1 -> pictures[0].let { p ->
-            out += message(caption) to (if (p.video) Attach.Video(0, p.seconds, p.uri, p.ratio) else Attach.Photo(0, p.ratio, p.mime == "image/gif", p.uri))
-        }
-        else -> out += message(caption) to Attach.Album(pictures.map { Tile(0, if (it.video) it.seconds else null, uri = it.uri) })
-    }
-    rest.forEachIndexed { i, p ->
-        val words = if (captionOn == "last" && i == rest.lastIndex) caption else null
-        out += message(words) to when {
-            p.folderFiles != null -> Attach.Folder(p.name, p.folderFiles, p.size, p.uri)
-            p.audio -> Attach.Audio(p.name, p.seconds, p.size, p.uri)
-            else -> Attach.File(p.name, p.size, FileState.Sending, 0f, p.uri)
-        }
-    }
-    return out
 }
 
 /** Opens something on this phone in the app that handles its kind, or says nothing can. */

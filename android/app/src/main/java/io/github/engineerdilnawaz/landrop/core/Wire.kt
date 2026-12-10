@@ -12,6 +12,8 @@ const val PROTOCOL_VERSION = 11
 const val API = "/api/v1"
 const val PASSKEY_ROUNDS = 20
 const val PEER_CONTENT_TYPE = "application/landrop-peer+json"
+/** The longest a message may be, as the laptops' MAX_TEXT_LENGTH: a longer one would be refused there. */
+const val MAX_TEXT_LENGTH = 64 * 1024
 const val OUTDATED = "That device needs the latest LANDrop. Update it there, then try again."
 
 object Routes {
@@ -25,6 +27,10 @@ object Routes {
     const val PAIR_CANCEL = "$API/pair/cancel"
     const val PEER_EVENTS = "$API/peer/events"
     const val PEER_AVATAR = "$API/peer/avatar"
+    /** The Wi-Fi Lounge between LANDrops: POST hands over messages, GET (?since=) gives the ones kept here. */
+    const val LOUNGE = "$API/lounge"
+    /** The Lounge as it happens, for a LANDrop this phone can reach but which can't reach back. */
+    const val LOUNGE_LIVE = "$API/lounge/live"
     fun peerFile(id: String) = "$API/peer/files/$id"
 }
 
@@ -46,7 +52,11 @@ val wire = Json {
 @Serializable data class PasskeyReveal(val requestId: String, val round: Int, val nonce: String)
 /** The showing side's answer to a reveal: its value if the bit matched, or that the code was wrong. */
 @Serializable data class PasskeyAnswer(val nonce: String? = null, val wrong: Boolean? = null, val triesLeft: Int? = null)
-@Serializable data class Health(val ok: Boolean, val protocolVersion: Int = 0, val host: String = "", val id: String? = null)
+/** A LANDrop's answer to routes.health; [name], [face] (its default face's seed) and [avatarAt] stand in for Bonjour's TXT. */
+@Serializable data class Health(
+    val ok: Boolean, val protocolVersion: Int = 0, val host: String = "", val id: String? = null,
+    val name: String? = null, val face: String? = null, val avatarAt: Long? = null,
+)
 @Serializable data class ErrorBody(val message: String)
 @Serializable data class Sealed(val sealed: String)
 

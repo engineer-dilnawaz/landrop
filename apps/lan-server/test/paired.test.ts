@@ -104,7 +104,12 @@ describe("talking to a paired laptop", () => {
     await until(() => texts(john, me).length === 1);
     expect((await me.window.api("DELETE", routes.message(sent.id))).status).toBe(204);
     await john.window.waitFor("message:deleted", (e) => e.messageId === sent.id);
-    expect(texts(john, me)).toEqual([]);
+    // What it said is gone on both sides; only a stub stays, so each chat can say a message was deleted there.
+    for (const [l, other] of [[me, john], [john, me]] as const) {
+      expect(l.contacts.messages(pairChatId(other.id))).toEqual([
+        { id: sent.id, chatId: pairChatId(other.id), senderId: expect.any(String), senderName: expect.any(String), createdAt: sent.createdAt, deleted: true },
+      ]);
+    }
   });
 
   // A deleted message must stay deleted, however late or often the news of it arrives again.
@@ -113,10 +118,11 @@ describe("talking to a paired laptop", () => {
     const gone = await say(john, me, "oops");
     await until(() => texts(me, john).length === 1);
     expect((await john.window.api("DELETE", routes.message(gone.id))).status).toBe(204);
-    await until(() => texts(me, john).length === 0);
+    await until(() => me.contacts.message(gone.id)?.deleted === true);
     const again = { type: "message", message: { id: gone.id, chatId: pairChatId(me.id), createdAt: gone.createdAt, text: "oops" } };
     expect((await forge(john, me, again)).status).toBe(204);
-    expect(texts(me, john)).toEqual([]);
+    expect(me.contacts.message(gone.id)).toMatchObject({ deleted: true });
+    expect(texts(me, john)).toEqual([undefined]);
   });
 
   // Another paired laptop can end up at John's old address; what it can't read must wait for John, not be dropped.
@@ -505,6 +511,10 @@ describe("talking to a paired laptop", () => {
       const johns = (await (await john.window.api("GET", routes.historyLog(asked.requestId))).json()) as HistoryLog;
       expect(johns).toMatchObject({ deviceId: me.id, role: "gave", allowed: true, total: 4, files: 1 });
       expect(johns.doneAt).toBeGreaterThanOrEqual(johns.answeredAt!);
+      // Each chat keeps a note of it where it was asked, saying how it ended.
+      const note = (l: Laptop, other: Laptop) => l.contacts.pairEvents(other.id).find((e) => e.kind.startsWith("history"));
+      expect(note(me, john)).toEqual({ kind: "history-restored", at: mine.askedAt, count: 4 });
+      expect(note(john, me)).toEqual({ kind: "history-sent", at: johns.askedAt, count: 4 });
     });
 
     it("records a declined request, and tells the asker", async () => {
@@ -515,6 +525,8 @@ describe("talking to a paired laptop", () => {
       await me.window.waitFor("notification:created", (e) => e.notification.kind === "history-declined");
       const mine = (await (await me.window.api("GET", routes.historyLog(asked.requestId))).json()) as HistoryLog;
       expect(mine).toMatchObject({ role: "asked", allowed: false, restored: 0 });
+      expect(me.contacts.pairEvents(john.id).map((e) => e.kind)).toEqual(["paired", "history-declined"]);
+      expect(john.contacts.pairEvents(me.id).map((e) => e.kind)).toEqual(["paired", "history-refused"]);
       // Nobody else's records: a guest on the Wi-Fi can't read it.
       expect((await john.window.api("GET", routes.historyLog("not-a-request"))).status).toBe(404);
     });
@@ -580,7 +592,7 @@ describe("talking to a paired laptop", () => {
       await say(john, me, "still here");
       await until(() => texts(me, john).length === 2 && texts(ana, john).length === 1);
       expect((await john.window.api("DELETE", routes.message(gone.id))).status).toBe(204);
-      await until(() => texts(me, john).length === 1);
+      await until(() => me.contacts.message(gone.id)?.deleted === true);
       me.contacts.clearChat(pairChatId(john.id));
       await ask(me, john);
       await me.window.waitFor("history:progress", (e) => e.got === e.total);

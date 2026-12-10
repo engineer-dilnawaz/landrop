@@ -18,20 +18,31 @@ interface NavProps {
 }
 
 /** The narrow icon strip on the far left of WhatsApp Web. Computers only. */
-export function Rail({ panel, unread, alerts, selfName, selfId, inviting, onPanel, onInvite, onHome }: NavProps & {
+export function Rail({ panel, unread, alerts, selfName, selfId, inviting, onPanel, onInvite, onHome, vpnPutAway, onShowVpn }: NavProps & {
   /** The QR code screen is open. */
   inviting: boolean;
   /** The mark: from anywhere, back to the welcome screen with Chats selected. */
   onHome: () => void;
+  /** A VPN is on and its banner has been put away: the mark carries the warning instead. */
+  vpnPutAway?: boolean;
+  /** Pressing the warning mark brings the banner back. */
+  onShowVpn?: () => void;
 }) {
   return (
     <nav
       aria-label="LANDrop"
       className="hidden w-[72px] shrink-0 flex-col items-center gap-2 bg-bar py-4 md:flex"
     >
-      {/* The mark, so the app is recognisable at a glance. Pressing it goes home: the welcome screen, Chats selected. */}
-      <button onClick={onHome} aria-label="Home" title="LANDrop" className="mb-3 flex size-11 items-center justify-center text-accent">
-        <Logo size={34} />
+      {/* The mark, so the app is recognisable at a glance. Pressing it goes home: the welcome screen, Chats selected.
+          While a VPN is on and its banner has been put away, the mark turns red and shakes now and then instead,
+          and pressing it brings the banner back rather than going home. */}
+      <button
+        onClick={vpnPutAway ? onShowVpn : onHome}
+        aria-label={vpnPutAway ? "A VPN is on" : "Home"}
+        title={vpnPutAway ? "A VPN is on — devices may not find each other" : "LANDrop"}
+        className={`mb-3 flex size-11 items-center justify-center ${vpnPutAway ? "logo-warning text-danger" : "text-accent"}`}
+      >
+        <Logo size={34} animated={vpnPutAway} />
       </button>
       <RailButton label="Chats" active={!inviting && panel === "chats"} onClick={() => onPanel("chats")} badge={unread}>
         <ChatsIcon bold={panel === "chats"} />

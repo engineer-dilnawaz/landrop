@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Spinner, TEXT_BUTTON, WifiIcon } from "./ui";
+import { Spinner, TEXT_BUTTON, WifiIcon, WifiSignal } from "./ui";
 
 /** Android Chrome says whether the phone is on Wi-Fi or mobile data; other browsers don't. */
 type NetworkInfo = EventTarget & { type?: string };
@@ -78,6 +78,42 @@ export function ConnectionBar({ connection, onRetry }: { connection: "connecting
           Try again
         </button>
       )}
+    </div>
+  );
+}
+
+/**
+ * Shown across the whole app, on every screen, while this computer is on a VPN: devices stop finding each
+ * other, because a VPN takes LANDrop's announcements down its tunnel instead of out over the Wi-Fi. It can be
+ * put away — it comes back if the VPN goes off and on again.
+ */
+export function VpnBar({ on, onDismiss }: { on: boolean; onDismiss: () => void }) {
+  if (!on) return null;
+  return (
+    // The warning colours the Devices tab already uses for its own notice, so the two read as one voice.
+    <div
+      role="status"
+      aria-live="polite"
+      className="page-in flex shrink-0 items-center gap-3 bg-banner px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] text-banner-ink md:px-4"
+    >
+      {/* The round mark a device wears in the Devices list, with the signal going out of it. */}
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-banner-ink/15 text-banner-ink">
+        <WifiSignal size={20} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[14px] font-semibold leading-5">A VPN is on</p>
+        <p className="text-[13px] leading-[18px]">
+          Devices may stop finding each other while it is: a VPN sends LANDrop&rsquo;s announcements down its tunnel instead of over your Wi-Fi. Turn
+          it off, or add a device by its address from Devices.
+        </p>
+      </div>
+      {/* Only where the mark can take it on: on a phone there's no rail, so the banner stays until the VPN goes. */}
+      <button
+        onClick={onDismiss}
+        className="hidden shrink-0 rounded-lg bg-banner-ink px-3 py-1.5 text-[13.5px] font-medium text-banner transition-[filter] hover:brightness-110 active:scale-95 md:block"
+      >
+        Got it
+      </button>
     </div>
   );
 }

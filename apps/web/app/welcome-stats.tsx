@@ -62,7 +62,7 @@ function Stat({ label, value, format, delay }: { label: string; value: number; f
 }
 
 /** The welcome pane's live numbers: what this device has sent, and who is connected right now. */
-export function WelcomeStats({ messages, selfId, online }: { messages: Message[]; selfId?: string; online: OnlinePerson[] }) {
+export function WelcomeStats({ messages, selfId, online, vpn }: { messages: Message[]; selfId?: string; online: OnlinePerson[]; vpn?: boolean }) {
   const mine = selfId ? messages.filter((m) => m.senderId === selfId) : [];
   const sent = mine.filter((m) => m.text && !m.attachment).length;
   const files = mine.filter((m) => m.attachment);
@@ -97,6 +97,9 @@ export function WelcomeStats({ messages, selfId, online }: { messages: Message[]
               </li>
             ))}
           </ul>
+        ) : vpn ? (
+          // Said here too, not only in Devices: this is the screen someone looks at when nothing turns up.
+          <p className="text-[13px] text-muted">A VPN is on, so devices may not find each other. Turn it off, or add one from Devices.</p>
         ) : (
           <p className="text-[13px] text-muted">Open LANDrop on another device on this Wi-Fi and it appears here.</p>
         )}

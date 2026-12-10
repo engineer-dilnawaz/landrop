@@ -53,6 +53,9 @@ class Pairing(
     private val port: () -> Int,
     private val onPaired: (PairedDevice) -> Unit,
     private val onIncoming: (PairView) -> Unit,
+    private val log: NoteLog,
+    /** A request to this phone moved on (paired, declined, ended): its notification says so. */
+    private val onAnswered: (requestId: String, name: String, kind: NoteKind) -> Unit,
 ) {
     private class P(
         val requestId: String,
@@ -95,7 +98,14 @@ class Pairing(
 
     private suspend fun post(url: String, path: String, body: String) { Net.post<Unit>(url, path, body, null) }
 
+    /** Notifications keeps one entry per request, updated as it goes; a request to this phone updates its notification too. */
+    private fun noted(p: P, kind: NoteKind) {
+        log.add(p.requestId, kind, p.otherId, p.otherName)
+        if (!p.asker && kind != NoteKind.PairRequest) onAnswered(p.requestId, p.otherName, kind)
+    }
+
     private fun end(p: P, reason: String?, tellOther: Boolean) {
+        if (reason != null) noted(p, if (reason == "declined" && p.asker) NoteKind.PairRefused else NoteKind.PairEnded)
         p.expires.cancel()
         pairings.remove(p.requestId)
         if (reason != null) show(p, PairView.Stage.Failed(reason)) else _views.update { it - p.requestId }
@@ -170,6 +180,7 @@ class Pairing(
         if (!p.confirmedHere || !p.confirmedThere || !pairings.containsKey(p.requestId)) return
         end(p, null, false)
         store.add(p.otherId, p.otherName, p.otherKey!!, p.otherUrl)
+        noted(p, NoteKind.Paired)
         show(p, PairView.Stage.Done(p.otherId))
         onPaired(store.byId(p.otherId)!!)
     }
@@ -218,9 +229,11 @@ class Pairing(
         if (other.v < PROTOCOL_VERSION) throw PeerError(426, OUTDATED)
         val p = begin(P(UUID.randomUUID().toString(), true, mode, other.id, other.name, other.url, null, PairCrypto.nonce()))
         show(p, PairView.Stage.Waiting)
+        noted(p, NoteKind.PairAsked)
         try {
             post(other.url, Routes.PAIR_INCOMING, wire.encodeToString(PairStart(p.requestId, self.id, selfName(), self.publicKey, PROTOCOL_VERSION, mode, port())))
         } catch (e: Exception) {
+            noted(p, NoteKind.PairEnded)
             end(p, null, false)
             if (e is PeerError && e.status == 426) throw e
             throw PeerError(504, "That device didn't answer. Check LANDrop is open there and try again.")
@@ -232,6 +245,7 @@ class Pairing(
         val p = pairings[requestId] ?: return
         if (p.asker || p.allowed) return
         if (!allow) {
+            noted(p, NoteKind.PairDeclined)
             end(p, null, false)
             scope.launch { runCatching { post(p.otherUrl, Routes.PAIR_CANCEL, wire.encodeToString(PairCancel(p.requestId, "declined"))) } }
             return
@@ -286,6 +300,7 @@ class Pairing(
         if (pairings.values.any { it.otherId == start.fromId }) throw PeerError(409, "Already answering a request from that device")
         val p = begin(P(start.requestId, false, start.mode, start.fromId, start.name, "http://$address:${start.port}", start.publicKey, PairCrypto.nonce()))
         show(p, PairView.Stage.Incoming)
+        noted(p, NoteKind.PairRequest)
         onIncoming(_views.value[p.requestId]!!)
     }
 

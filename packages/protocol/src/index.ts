@@ -87,10 +87,26 @@ export interface KnownDevice extends Device {
   pairEvents?: PairEvent[];
 }
 
-/** A pairing starting or ending, as the chat shows it among the messages. */
+/**
+ * A pairing starting or ending, or a request for chat history, as the chat shows it among the messages.
+ * A history request is one event at the time it was asked, whose kind follows it as it's answered:
+ * asked (this laptop asked), then allowed, restored, empty or declined; asked-by (the other one asked), then sent or refused.
+ */
 export interface PairEvent {
-  kind: "paired" | "unpaired";
+  kind:
+    | "paired"
+    | "unpaired"
+    | "history-asked"
+    | "history-allowed"
+    | "history-restored"
+    | "history-empty"
+    | "history-declined"
+    | "history-asked-by"
+    | "history-sent"
+    | "history-refused";
   at: number;
+  /** History only: messages restored (asked) or sent (gave). */
+  count?: number;
 }
 
 /** Profile photos are small squares made in the browser; anything bigger is refused. */
@@ -311,6 +327,27 @@ export const HistoryAnswerRequestSchema = z.object({ requestId: z.string().uuid(
 
 export const MAX_LOUNGE_NAME_LENGTH = 40;
 
+/**
+ * A Wi-Fi Lounge message as LANDrops pass it to one another. The Lounge belongs to no one: each LANDrop keeps its own
+ * copy and sends what's said on it to the others it finds, which keep theirs. Texts only for now. Not sealed or signed:
+ * anyone on the Wi-Fi can read the Lounge, and a sender's name is only what it says it is.
+ */
+export const LoungeMessageSchema = z.object({
+  id: z.string().uuid(),
+  senderId: z.string().min(1).max(64),
+  senderName: z.string().trim().min(1).max(MAX_DEVICE_NAME_LENGTH),
+  createdAt: z.number().int().positive(),
+  text: z.string().min(1).max(MAX_TEXT_LENGTH),
+  replyTo: z
+    .object({ id: z.string().max(64), senderId: z.string().max(64).optional(), senderName: z.string().max(MAX_DEVICE_NAME_LENGTH), preview: z.string().max(200) })
+    .optional(),
+});
+export type LoungeMessage = z.infer<typeof LoungeMessageSchema>;
+/** Lounge messages said on the LANDrop sending them, or kept there (a catch-up answer). */
+export const LoungeMessagesSchema = z.object({ messages: z.array(LoungeMessageSchema).max(200) });
+/** How far back a LANDrop catches up on the Lounge when it finds another. */
+export const LOUNGE_CATCH_UP_MS = 7 * 86_400_000;
+
 /** What the members of a chat share: its one pinned message and, for the LANDrop group, its name. */
 export interface ChatMeta {
   chatId: string;
@@ -453,6 +490,8 @@ export interface Message {
   text?: string;
   attachment?: Attachment;
   replyTo?: ReplyPreview;
+  /** Removed for everyone: what it said and carried is gone, and it shows as "This message was deleted". */
+  deleted?: true;
 }
 
 const ReplyToIdSchema = z.string().uuid().optional();
@@ -688,6 +727,12 @@ export interface AppNotification {
     | "clip-copied"
     | "clip-unshared"
     | "pair-request"
+    | "pair-asked"
+    | "pair-done"
+    | "pair-declined"
+    | "pair-refused"
+    | "pair-failed"
+    | "pair-unpaired"
     | "history-request"
     | "history-allowed"
     | "history-declined"
@@ -736,8 +781,21 @@ export function describeNotification(n: Pick<AppNotification, "kind" | "deviceId
       return `${who} copied${quoted}`;
     case "clip-unshared":
       return `${who} stopped sharing${n.excerpt ? ` “${n.excerpt}”` : " a clipboard entry"}`;
+    // A pairing keeps one notification, updated as it goes: waiting, then how it ended.
     case "pair-request":
-      return `${n.excerpt ?? who} wants to pair`;
+      return `${n.excerpt ?? who} wants to pair. Waiting for your answer`;
+    case "pair-asked":
+      return `You asked ${n.excerpt ?? who} to pair. Waiting for them to accept`;
+    case "pair-done":
+      return `Paired with ${n.excerpt ?? who}`;
+    case "pair-declined":
+      return `${n.excerpt ?? who} asked to pair. You declined`;
+    case "pair-refused":
+      return `${n.excerpt ?? who} declined to pair`;
+    case "pair-failed":
+      return `Pairing with ${n.excerpt ?? who} didn't finish. It was cancelled or ran out of time`;
+    case "pair-unpaired":
+      return `${n.excerpt ?? who} unpaired. Your chat stays to read`;
     case "history-request":
       return `${n.excerpt ?? who} asks for your chat history`;
     case "history-allowed":
@@ -776,6 +834,8 @@ export type ServerEvent =
       chatMeta: ChatMeta[];
       /** True only for the machine running the LAN server. */
       isHost: boolean;
+      /** The host machine is on a VPN, which takes LANDrop's announcements down the tunnel with everything else. */
+      vpn: boolean;
       /** How many times a page has been opened from the join QR code. */
       qrScans: number;
       /** Clipboard entries shared with every device, newest first. */
@@ -807,6 +867,8 @@ export type ServerEvent =
   | { type: "clip:copied"; id: string; copy: ClipCopy }
   /** To everyone: someone opened LANDrop from the join QR code. */
   | { type: "qr:scanned"; scans: number }
+  /** The host went on or off a VPN. */
+  | { type: "vpn"; on: boolean }
   /** To everyone: a device changed its profile photo. */
   | { type: "device:updated"; device: KnownDevice }
   /** This laptop's window only: the LANDrops heard on the Wi-Fi changed, so the Devices list may have. */
@@ -824,6 +886,8 @@ export type ServerEvent =
   | { type: "message:created"; message: Message }
   | { type: "message:updated"; message: Message }
   | { type: "message:deleted"; messageId: string; chatId: string }
+  /** Deleted for this device only (the Wi-Fi Lounge): it leaves its chat here, and nobody else's. */
+  | { type: "message:hidden"; messageId: string; chatId: string }
   /** To the tab holding a live file: PUT bytes [start, end] (inclusive) of it to routes.streamData(requestId). */
   | { type: "stream:request"; requestId: string; messageId: string; start: number; end: number }
   | { type: "attachment:progress"; messageId: string; bytesReceived: number; bytesPerSecond: number }
@@ -851,6 +915,13 @@ export type ServerEvent =
 export const routes = {
   /** GET → { ok, protocolVersion, host, version? }: `version` is the LANDrop app's, when the host app runs it. */
   health: `${API_PREFIX}/health`,
+  /** The Wi-Fi Lounge between LANDrops: POST hands over messages, GET (?since=) gives the ones kept here. */
+  lounge: `${API_PREFIX}/lounge`,
+  /**
+   * The Lounge as it happens, server-sent events: for a LANDrop that can't be reached back (a phone whose
+   * address is its own, behind the network it dials out of), which follows this one instead of being handed to.
+   */
+  loungeLive: `${API_PREFIX}/lounge/live`,
   /** GET → { urls: string[] }: addresses other devices on the network can open to join. */
   join: `${API_PREFIX}/join`,
   /** GET (host machine only) → { devices, messages, files }: totals for the last 24 hours, for the anonymous usage ping. Never content. */

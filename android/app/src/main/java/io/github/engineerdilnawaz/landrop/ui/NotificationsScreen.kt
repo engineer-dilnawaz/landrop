@@ -1,5 +1,7 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,18 +53,18 @@ import io.github.engineerdilnawaz.landrop.core.Paired
 import io.github.engineerdilnawaz.landrop.core.pairChatId
 import kotlinx.coroutines.launch
 
-/** Every kind of notification the laptops have; the two requests wait for an answer. */
-private enum class Kind { PairRequest, HistoryRequest, HistoryAllowed, HistoryDeclined, HistoryRestored, HistorySent, ClipCopied, ClipUnshared, Joined }
+/** Every kind of entry; the two requests wait for an answer while they're live. */
+private typealias Kind = io.github.engineerdilnawaz.landrop.core.NoteKind
 
 private enum class Filter(val label: String) { All("All"), Requests("Requests"), Clipboard("Clipboard"), History("History"), Devices("Devices") }
 
 private val Kind.filter get() = when (this) {
     Kind.PairRequest, Kind.HistoryRequest -> Filter.Requests
+    Kind.PairAsked, Kind.Paired, Kind.PairDeclined, Kind.PairRefused, Kind.PairEnded, Kind.Unpaired -> Filter.Devices
     Kind.ClipCopied, Kind.ClipUnshared -> Filter.Clipboard
     Kind.Joined -> Filter.Devices
     else -> Filter.History
 }
-private val Kind.isRequest get() = filter == Filter.Requests
 
 /**
  * One notification. [source] is the live request behind it (a PairView or a HistoryAsk) when it needs an answer;
@@ -75,26 +77,43 @@ private data class Note(
 
 /** What happened, after the device's name. */
 private fun Note.what(): String = when (kind) {
-    Kind.PairRequest -> "wants to pair with this phone"
-    Kind.HistoryRequest -> "asks for your chat history"
+    // Live, it waits for your answer; kept after, it says what was asked.
+    Kind.PairRequest -> if (source != null) "wants to pair with this phone. Waiting for your answer" else "asked to pair with this phone"
+    Kind.PairAsked -> "was asked to pair. Waiting for them to accept"
+    Kind.Paired -> "is paired with this phone"
+    Kind.PairDeclined -> "asked to pair. You declined"
+    Kind.PairRefused -> "declined to pair"
+    Kind.PairEnded -> "pairing didn't finish. It was cancelled or ran out of time"
+    Kind.Unpaired -> "unpaired. Your chat stays to read"
+    Kind.HistoryRequest -> if (source != null) "asks for your chat history" else "asked for your chat history"
+    Kind.HistoryRefused -> "asked for your chat history. You declined"
+    Kind.HistoryAsked -> "got your request for your chat history. Waiting for their answer"
+    Kind.HistoryEmpty -> "has no chat history to send"
     Kind.HistoryAllowed -> "is sending your chat history"
     Kind.HistoryDeclined -> "declined to send your chat history"
-    Kind.HistoryRestored -> "sent your chat history back. It's all here"
+    Kind.HistoryRestored -> when (total) {
+        null -> "sent your chat history back. It's all here"
+        0 -> "sent your chat history back. Nothing was missing"
+        1 -> "sent your chat history back. 1 message restored"
+        else -> "sent your chat history back. $total messages restored"
+    }
     Kind.HistorySent -> "has your chat history now"
     Kind.ClipCopied -> "copied what you shared"
     Kind.ClipUnshared -> "stopped sharing a clipboard entry"
     Kind.Joined -> "joined LANDrop on this Wi-Fi"
 }
 
-private fun Kind.label() = when (filter) {
-    Filter.Clipboard -> "Clipboard"
-    Filter.Devices -> "New device"
-    else -> if (this == Kind.PairRequest) "Pairing" else "Chat history"
+private fun Kind.label() = when {
+    filter == Filter.Clipboard -> "Clipboard"
+    this == Kind.Joined -> "New device"
+    this == Kind.PairRequest || filter == Filter.Devices -> "Pairing"
+    else -> "Chat history"
 }
 
 @Composable
 private fun Kind.icon(): ImageVector = when (this) {
-    Kind.PairRequest -> Ico.Link
+    Kind.PairRequest, Kind.PairAsked, Kind.Paired, Kind.Unpaired -> Ico.Link
+    Kind.PairDeclined, Kind.PairRefused, Kind.PairEnded, Kind.HistoryRefused -> Ico.Close
     Kind.ClipCopied -> Ico.Copy
     Kind.ClipUnshared -> Ico.Clipboard
     Kind.Joined -> Ico.Wifi
@@ -107,8 +126,12 @@ private fun Kind.icon(): ImageVector = when (this) {
 @Composable
 private fun Kind.tint(): Color = when (filter) {
     Filter.Clipboard -> Color(0xFFB45309)
-    Filter.Devices -> Color(0xFF15803D)
-    Filter.History, Filter.All -> if (this == Kind.HistoryDeclined) colors.danger else Color(0xFF7C3AED)
+    Filter.Devices -> when (this) {
+        Kind.Joined -> Color(0xFF15803D)
+        Kind.PairDeclined, Kind.PairRefused, Kind.PairEnded, Kind.Unpaired -> colors.danger
+        else -> colors.accentFill
+    }
+    Filter.History, Filter.All -> if (this == Kind.HistoryDeclined || this == Kind.HistoryRefused) colors.danger else Color(0xFF7C3AED)
     Filter.Requests -> if (this == Kind.PairRequest) colors.accentFill else Color(0xFF7C3AED)
 }
 
@@ -119,6 +142,7 @@ private fun Kind.tint(): Color = when (filter) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NotificationsScreen(node: Node, incoming: List<PairView>, asks: List<Paired.HistoryAsk>, go: Go) {
+    val log by node.notes.notes.collectAsStateWithLifecycle()
     val toaster = LocalToaster.current
     // When each pairing request was first seen, for its time; a history request knows when it came.
     val seenAt = remember { mutableStateMapOf<String, Long>() }
@@ -130,10 +154,13 @@ fun NotificationsScreen(node: Node, incoming: List<PairView>, asks: List<Paired.
     var filter by remember { mutableStateOf(Filter.All) }
 
     val live = incoming.map { Note(it.requestId, Kind.PairRequest, it.deviceId, it.name, seenAt[it.requestId] ?: now, source = it) } +
-        asks.map { Note(it.requestId, Kind.HistoryRequest, it.deviceId, it.name, it.at, total = it.total, source = it) }
+        asks.map { Note(it.requestId, Kind.HistoryRequest, it.deviceId, it.name, it.at, total = it.total, source = it) } +
+        // Everything that happened stays listed for reference; a live request shows as its card instead.
+        log.filter { n -> incoming.none { it.requestId == n.id } && asks.none { it.requestId == n.id } }
+            .map { Note("log:${it.id}:${it.kind}", it.kind, it.deviceId, it.name, it.at, total = it.count) }
     val all = live.map { if (it.key in read) it.copy(fresh = false) else it }.sortedByDescending { it.at }
-    val requests = all.filter { it.kind.isRequest }
-    val rest = all.filter { !it.kind.isRequest }
+    val requests = all.filter { it.source != null }
+    val rest = all.filter { it.source == null }
     val shown = if (filter == Filter.All) all else all.filter { it.kind.filter == filter }
     val newCount = rest.count { it.fresh }
 
@@ -173,21 +200,21 @@ fun NotificationsScreen(node: Node, incoming: List<PairView>, asks: List<Paired.
         if (shown.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 when (filter) {
-                    Filter.All -> EmptyState(EmptyKind.Unread, "You’re all caught up", "When a device asks to pair, sends your chat history back, or copies what you shared, it shows here.")
+                    Filter.All -> EmptyState(EmptyKind.Unread, "Nothing here yet", "Pairing, chat history and clipboard news show here, and stay for reference.")
                     Filter.Requests -> EmptyState(EmptyKind.Unread, "Nothing to answer", "Pairing and chat history requests wait here for your Allow.")
                     Filter.Clipboard -> EmptyState(EmptyKind.Clipboard, "No clipboard news", "You’ll see here when someone copies or stops sharing a clip.")
                     Filter.History -> EmptyState(EmptyKind.Files, "No chat history news", "Asking for your earlier messages, and how it went, shows here.")
-                    Filter.Devices -> EmptyState(EmptyKind.Devices, "No new devices", "When a laptop or phone joins LANDrop on this Wi-Fi, it shows here.")
+                    Filter.Devices -> EmptyState(EmptyKind.Devices, "No pairing news", "Pairing, unpairing and new devices on this Wi-Fi show here.")
                 }
             }
         } else {
             LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                val asking = shown.filter { it.kind.isRequest }
+                val asking = shown.filter { it.source != null }
                 if (asking.isNotEmpty()) {
                     item(key = "asking") { DayLabel("Needs your answer") }
                     items(asking, key = { it.key }) { note -> RequestCard(note, Modifier.animateItem(), { answer(note, false) }) { answer(note, true) } }
                 }
-                shown.filter { !it.kind.isRequest }.groupBy { dayLabel(it.at) }.forEach { (day, notes) ->
+                shown.filter { it.source == null }.groupBy { dayLabel(it.at) }.forEach { (day, notes) ->
                     stickyHeader(key = "d$day") { DayLabel(day) }
                     itemsIndexed(notes, key = { _, it -> it.key }) { i, note ->
                         Column(Modifier.animateItem()) {
@@ -231,7 +258,7 @@ private fun RequestCard(note: Note, modifier: Modifier, onDecline: () -> Unit, o
     val hint = when (val s = note.source) {
         is PairView -> if (s.mode == "type") "You’ll type the code it shows" else "You’ll both check a code matches"
         else -> if (note.kind == Kind.PairRequest) "You’ll both check a code matches"
-        else "${if (note.total == 1) "1 message" else "${note.total ?: 0} messages"} · only this chat"
+        else "${if (note.total == 1) "1 message" else "${note.total ?: 0} messages"}${if ((s as? io.github.engineerdilnawaz.landrop.core.Paired.HistoryAsk)?.wantFiles == true) " · with files" else ""} · only this chat"
     }
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(Squircle(24.dp)).background(colors.field).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

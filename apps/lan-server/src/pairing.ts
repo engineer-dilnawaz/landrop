@@ -83,6 +83,8 @@ export interface PairingContext {
   onIncoming(request: { requestId: string; fromId: string; name: string }): void;
   /** A device was just paired (or paired again). */
   onPaired(device: PairedDevice): void;
+  /** How a pairing went, for its one notification: asked, then paired, declined, refused or failed. */
+  onPairNews(news: { requestId: string; kind: "pair-asked" | "pair-done" | "pair-declined" | "pair-refused" | "pair-failed"; deviceId: string; name: string }): void;
   /** How a paired device is listed in the window. */
   listed(device: PairedDevice): KnownDevice;
 }
@@ -123,7 +125,11 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
     return res.status === 204 ? undefined : ((await res.json()) as unknown);
   };
 
+  const news = (p: Pairing, kind: Parameters<PairingContext["onPairNews"]>[0]["kind"]) =>
+    ctx.onPairNews({ requestId: p.requestId, kind, deviceId: p.other.id, name: p.other.name });
+
   const end = (pairing: Pairing, reason: FailReason | undefined, tellOther: boolean) => {
+    if (reason) news(pairing, reason === "declined" && pairing.role === "asker" ? "pair-refused" : "pair-failed");
     clearTimeout(pairing.expires);
     pairings.delete(pairing.requestId);
     if (reason) ctx.tellWindow({ type: "pair:failed", requestId: pairing.requestId, reason });
@@ -204,6 +210,7 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
     // Both confirmations can cross on the wire; the first to see both finishes it.
     if (!p.confirmedHere || !p.confirmedThere || !pairings.has(p.requestId)) return;
     end(p, undefined, false);
+    news(p, "pair-done");
     const device = ctx.contacts.add({ id: p.other.id, name: p.other.name, publicKey: p.other.publicKey!, url: p.other.url });
     ctx.tellWindow({ type: "pair:done", requestId: p.requestId, device: ctx.listed(device) });
     ctx.onPaired(device);
@@ -281,6 +288,7 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
       throw new HttpError(504, "That device didn't answer. Check LANDrop is open there and try again.");
     }
     ctx.tellWindow({ type: "pair:waiting", requestId: p.requestId, name: other.name, mode });
+    news(p, "pair-asked");
     return { requestId: p.requestId };
   });
 
@@ -293,6 +301,7 @@ export function registerPairing(app: FastifyInstance, ctx: PairingContext) {
     if (answer.allow !== undefined) {
       if (p.role !== "asked" || p.allowed) throw new HttpError(409, "Already answered");
       if (!answer.allow) {
+        news(p, "pair-declined");
         end(p, undefined, true);
         void post(p.other.url, routes.pairCancel, { requestId: p.requestId, reason: "declined" }).catch(() => {});
         return reply.code(204).send();

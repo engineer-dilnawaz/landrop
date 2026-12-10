@@ -97,6 +97,7 @@ enum class FileState { Ready, Sending, Failed, Offline }
  * A message in one line, for the pinned bar and quotes: what it carries, named (a file by its name), then its words.
  */
 fun previewOf(m: Message, a: Attach?): String {
+    if (m.deleted) return if (m.senderId == "self") "🚫 You deleted this message" else "🚫 This message was deleted"
     val what = when (a) {
         is Attach.Photo -> if (a.gif) "🎞️ GIF" else "📷 Photo"
         is Attach.Video -> "🎥 Video (${clock(a.seconds)})"

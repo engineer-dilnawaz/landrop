@@ -2,6 +2,9 @@ package io.github.engineerdilnawaz.landrop.core
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.jvm.javaio.toOutputStream
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
@@ -31,6 +34,7 @@ class PeerServer(
     private val loop: CoroutineDispatcher,
     private val pairing: Pairing,
     private val paired: Paired,
+    private val lounge: Lounge,
     private val health: () -> Health,
     private val photo: () -> Photo?,
 ) {
@@ -83,6 +87,19 @@ class PeerServer(
             call.response.header("cache-control", "no-store")
             call.respondBytes(own.bytes, ContentType.parse(own.type))
         }
+        // The Wi-Fi Lounge is open to anyone on this Wi-Fi, as the Lounge itself is: texts only, each one checked,
+        // and none of them speaking for this phone.
+        post(Routes.LOUNGE) {
+            val body = call.text()
+            call.answer<Unit>(null) {
+                if (body.length > 1024 * 1024) throw PeerError(413, "Too much at once")
+                lounge.receive(parse(LoungeMessages.serializer(), body).messages)
+            }
+        }
+        get(Routes.LOUNGE) {
+            val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+            call.answer(LoungeMessages.serializer()) { lounge.kept(since) }
+        }
         post(Routes.PAIR_INCOMING) {
             val body = call.text()
             try {
@@ -103,6 +120,24 @@ class PeerServer(
             val headers = call.request.headers
             val request = SignedRequest(call.request.httpMethod.value, call.request.path(), body, { headers[it] }, call.address)
             call.answer<Unit>(null) { paired.receive(request) }
+        }
+        // The bytes of a file of the chat with the paired device asking, sealed for it, once it's all here.
+        get(Routes.peerFile("{id}")) {
+            val headers = call.request.headers
+            val request = SignedRequest(call.request.httpMethod.value, call.request.path(), "", { headers[it] }, call.address)
+            val id = call.parameters["id"].orEmpty()
+            val served = try {
+                withContext(loop) { paired.servedFile(request, id) }
+            } catch (e: Exception) {
+                return@get call.answer<Unit>(null) { throw e }
+            }
+            call.respond(object : OutgoingContent.WriteChannelContent() {
+                override val contentType = ContentType.Application.OctetStream
+                override val contentLength = served.length
+                override suspend fun writeTo(channel: ByteWriteChannel) {
+                    withContext(Dispatchers.IO) { channel.toOutputStream().use { served.write(it) } }
+                }
+            })
         }
     }
 

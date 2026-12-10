@@ -73,8 +73,10 @@ fun ChatFilesScreen(node: Node, chatId: String, go: Go) {
     val unpaired = device?.unpaired == true
     val here = heard.containsKey(deviceId)
     val messages = stored
-    // Files and media aren't stored with messages yet, so nothing is attached until sending them is built.
-    val attachments = emptyMap<String, Attach>()
+    // Each file as the chat draws it; only what's on this phone counts as shared here.
+    val attachments = remember(messages) {
+        messages.filter { it.attachment?.ready == true }.mapNotNull { m -> attachOf(m, node.store::file, null, here)?.let { m.id to it } }.toMap()
+    }
     val media = remember(messages, attachments) { mediaOf(messages, attachments) }
     val files = remember(messages, attachments) { messages.mapNotNull { m -> (attachments[m.id] as? Attach.File)?.let { m to it } }.asReversed() }
     val links = remember(messages) {
@@ -86,6 +88,12 @@ fun ChatFilesScreen(node: Node, chatId: String, go: Go) {
         here -> "Here, on this Wi-Fi"
         device?.lastSeen != null -> "Last here ${lastHere(device.lastSeen)}"
         else -> "Not seen on this Wi-Fi yet"
+    }
+    var historyChoice by remember { mutableStateOf(false) }
+    if (historyChoice) HistoryChoice(name, { historyChoice = false }) { files ->
+        historyChoice = false
+        node.paired.askHistory(chatId, files)
+        toaster.show("Asked $name. Nothing comes until they allow it.")
     }
     var more by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<Triple<String, String, Preview>?>(null) }
@@ -169,9 +177,9 @@ fun ChatFilesScreen(node: Node, chatId: String, go: Go) {
                                     Modifier.fillMaxWidth().clickable {
                                         // As in the chat: what LANDrop shows opens here, the rest goes to Downloads.
                                         when (val kind = previewOf(f.name)) {
-                                            Preview.Pdf -> if (f.uri != null) pdf = f.name to f.uri else soon("Opening files")
-                                            null -> f.uri?.let { u -> scope.launch { toaster.show(if (saveToDownloads(context, u, f.name)) "Saved ${f.name} to Downloads" else "Couldn't save ${f.name}") } } ?: soon("Saving to this phone")
-                                            else -> if (f.uri != null) preview = Triple(f.name, f.uri, kind) else soon("Opening files")
+                                            Preview.Pdf -> if (f.uri != null) pdf = f.name to f.uri else toaster.show("That file isn't on this phone yet")
+                                            null -> f.uri?.let { u -> scope.launch { toaster.show(if (saveToDownloads(context, u, f.name)) "Saved ${f.name} to Downloads" else "Couldn't save ${f.name}") } } ?: toaster.show("That file isn't on this phone yet")
+                                            else -> if (f.uri != null) preview = Triple(f.name, f.uri, kind) else toaster.show("That file isn't on this phone yet")
                                         }
                                     }.padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -251,7 +259,7 @@ fun ChatFilesScreen(node: Node, chatId: String, go: Go) {
             else node.scope.launch { node.store.setList("pinned_chats", if (pinned) pinnedChats - chatId else pinnedChats + chatId) }
         }
         SheetItem("Ask for message history", Ico.History, enabled = !unpaired) {
-            more = false; node.paired.askHistory(chatId); toaster.show("Asked $name. Nothing comes until they allow it.")
+            more = false; historyChoice = true
         }
         SheetItem("Copy device id", Ico.Copy) { more = false; clipboard.setText(AnnotatedString(deviceId)); toaster.show("Device id copied") }
     }

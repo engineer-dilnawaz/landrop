@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isAvailable, previewKind, type Attachment, type Message } from "@landrop/protocol";
 import type { Progress } from "./landrop";
 // Live files used to twinkle; kept for a special case later.
@@ -206,6 +206,26 @@ export function Bubble({
     },
   };
 
+  // Removed for everyone: only that it was there stays, with nothing to reply to, copy or open.
+  if (message.deleted) {
+    return (
+      <div id={`message-${message.id}`} className={`relative flex items-center gap-2 ${own ? "flex-row-reverse justify-start" : "justify-start"}`}>
+        {avatar && <span className="shrink-0 self-start">{avatar}</span>}
+        <div
+          data-bubble
+          className={`flex max-w-[85%] flex-wrap items-end gap-x-2 rounded-(--bubble-radius) px-3 pb-2 pt-2 text-(length:--chat-text) leading-(--chat-leading) md:max-w-[65%] ${
+            own ? "bg-bubble-out text-bubble-out-ink" : "bg-bubble-in text-foreground"
+          }`}
+        >
+          <span className="italic">{own ? "You deleted this message" : "This message was deleted"}</span>
+          <span className="ml-auto">
+            <Meta at={message.createdAt} own={false} />
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       id={`message-${message.id}`}
@@ -381,7 +401,10 @@ export function Bubble({
           </div>
         )}
         {a && !preview && (
-          <div className={`flex min-w-60 flex-col gap-1 md:min-w-72 ${message.text ? "mb-1" : ""}`}>
+          <div
+            // Its own comfortable width, but never wider than the bubble: a narrow chat column shrinks it.
+            className={`flex w-60 max-w-full flex-col gap-1 md:w-72 ${message.text ? "mb-1" : ""}`}
+          >
             <div className="-mx-1 flex items-center gap-2.5 rounded-md bg-black/5 p-2.5 dark:bg-black/20">
               {/* A PDF, text or code file opens in LANDrop's viewer when its card is pressed. */}
               <FileCardBody open={a.folder || !isAvailable(a) || !onOpenFile ? undefined : () => !gestureConsumedClick.current && onOpenFile()}>
@@ -395,7 +418,8 @@ export function Bubble({
                 </span>
               )}
               <div className="min-w-0 flex-1">
-                <p className="break-all text-[14.5px] leading-5">{a.folder ? a.name.replace(/\.zip$/, "") : a.name}</p>
+                {/* Long names wrap at their words; only one with no break in it at all is cut anywhere. */}
+                <p className="text-[14.5px] leading-5 break-words [overflow-wrap:anywhere]">{a.folder ? a.name.replace(/\.zip$/, "") : a.name}</p>
                 <p className="text-[12px] opacity-65">
                   {a.folder && `${a.folder.files.toLocaleString()} ${a.folder.files === 1 ? "file" : "files"} · `}
                   {formatBytes(a.size)}
@@ -447,6 +471,7 @@ export function Bubble({
       </div>
       <QuickActions
         text={message.text}
+        picture={a && isAvailable(a) && previewKind(a) === "image" ? downloadUrl : undefined}
         save={a && isAvailable(a) ? { url: downloadUrl, name: a.name } : undefined}
         upload={uploading && preview ? { size: a!.size, progress } : undefined}
       />
@@ -464,7 +489,8 @@ function AlbumBody({ tiles, own, receipt, pinned, captioned, onOpen }: { tiles: 
   // Still sending while any is; a failed one shows, like a single photo's.
   const status = statuses.includes("uploading") ? "uploading" : statuses.includes("failed") ? "failed" : last.attachment!.status;
   return (
-    <div className="relative">
+    // As wide as its tiles and no wider: the time and ticks sit in the album's own bottom corner, not short of it.
+    <div className="relative w-fit max-w-full">
       <AlbumTiles tiles={tiles} onOpen={onOpen} />
       {/* With a caption, the time and ticks go after its words instead. */}
       {!captioned && <span className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-end justify-end rounded-b-(--media-radius) bg-linear-to-b from-transparent to-black/45 px-2 pb-1 text-white">
@@ -474,6 +500,49 @@ function AlbumBody({ tiles, own, receipt, pinned, captioned, onOpen }: { tiles: 
   );
 }
 
+/**
+ * Whether this browser will put a picture on the clipboard at all: only a secure page (this device's own, or
+ * https), with the permission not refused. Asked once, so the button is only offered where it works.
+ */
+let pictureCopying: Promise<boolean> | undefined;
+function canCopyPictures(): Promise<boolean> {
+  pictureCopying ??= (async () => {
+    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return false;
+    try {
+      // Chrome answers; Firefox has no such permission to ask about and allows the copy itself.
+      return (await navigator.permissions.query({ name: "clipboard-write" as PermissionName })).state !== "denied";
+    } catch {
+      return true;
+    }
+  })();
+  return pictureCopying;
+}
+
+/**
+ * Puts a picture on the clipboard. Browsers take PNG and little else, so anything else is drawn once
+ * and re-encoded; the clipboard is given the promise, so the whole thing still counts as this click.
+ */
+async function copyPicture(url: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": asPng(url) })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function asPng(url: string): Promise<Blob> {
+  const blob = await fetch(url).then((r) => r.blob());
+  if (blob.type === "image/png") return blob;
+  const picture = await createImageBitmap(blob);
+  const canvas = document.createElement("canvas");
+  canvas.width = picture.width;
+  canvas.height = picture.height;
+  canvas.getContext("2d")!.drawImage(picture, 0, 0);
+  picture.close();
+  return await new Promise<Blob>((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error("Couldn't read that picture"))), "image/png"));
+}
+
 const QUICK_ACTION =
   "flex size-8 items-center justify-center rounded-full bg-panel/90 text-muted hover:text-foreground";
 
@@ -481,11 +550,34 @@ const QUICK_ACTION =
  * Copy and Save, always beside the bubble; the press-and-hold sheet has every action. While your photo
  * or video uploads, how far it has got stands where Save will be.
  */
-function QuickActions({ text, save, upload }: { text?: string; save?: { url: string; name: string }; upload?: { size: number; progress?: Progress } }) {
+function QuickActions({ text, picture, save, upload }: { text?: string; picture?: string; save?: { url: string; name: string }; upload?: { size: number; progress?: Progress } }) {
   const [copied, setCopied] = useState(false);
+  const [copiedPicture, setCopiedPicture] = useState(false);
+  const [copies, setCopies] = useState(false);
+  useEffect(() => {
+    canCopyPictures().then(setCopies);
+  }, []);
   if (!text && !save && !upload) return null;
   return (
     <div className="flex shrink-0 gap-1">
+      {/* A picture copies like words do, where the browser allows it: only over localhost or https, never plain LAN http. */}
+      {picture && copies && (
+        <button
+          onClick={() => {
+            // The fetch and re-encode stay inside the click: a browser only accepts a copy the person just asked for.
+            copyPicture(picture).then((ok) => {
+              if (!ok) return;
+              setCopiedPicture(true);
+              setTimeout(() => setCopiedPicture(false), 1500);
+            });
+          }}
+          aria-label={copiedPicture ? "Copied" : "Copy picture"}
+          title={copiedPicture ? "Copied" : "Copy picture"}
+          className={QUICK_ACTION}
+        >
+          {copiedPicture ? <TickIcon /> : <CopyIcon />}
+        </button>
+      )}
       {text && (
         <button
           onClick={() => {

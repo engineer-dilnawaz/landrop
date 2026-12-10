@@ -53,7 +53,7 @@ export function AlbumTiles({ tiles: sent, onOpen }: { tiles: AlbumTileData[]; on
   const more = tiles.length - SHOWN;
   const batch = batchProgress(tiles);
   return (
-    <div className="relative grid w-[min(330px,70vw)] grid-cols-2 gap-[2px] overflow-hidden rounded-(--media-radius)">
+    <div className="relative grid w-[min(330px,70vw)] max-w-full grid-cols-2 gap-[2px] overflow-hidden rounded-(--media-radius)">
       {shown.map((tile, i) => {
         const last = i === shown.length - 1;
         return (
@@ -223,7 +223,10 @@ function FileTile({ tile, natural, onOpen }: { tile: AlbumTileData; natural: boo
     >
       {badge}
       <span className={`min-w-0 ${natural ? "flex-1" : "w-full"}`}>
-        <span className={`block break-all text-[12.5px] leading-4 ${natural ? "text-[14.5px] leading-5" : "line-clamp-2"}`}>{a.name}</span>
+        {/* Long names wrap at their words, as in a file's own bubble: never cut mid-extension. */}
+        <span className={`block break-words [overflow-wrap:anywhere] text-[12.5px] leading-4 ${natural ? "text-[14.5px] leading-5" : "line-clamp-2"}`}>
+          {a.name}
+        </span>
         <span className="block text-[11.5px] leading-4 text-muted">{status}</span>
       </span>
     </Body>

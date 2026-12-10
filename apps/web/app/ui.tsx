@@ -441,6 +441,14 @@ export const ExpandAllIcon = ({ size = 24 }: IconProps) => (
 );
 
 /** Two chevrons closing together: fold everything. */
+/** A wand with a spark: the offer to repair JSON that doesn't parse. */
+export const WandIcon = ({ size = 24 }: IconProps) => (
+  <svg {...sized(size)}>
+    <path d="M14.5 4.5 19 9M4 20 16.5 7.5a1.5 1.5 0 0 1 2.1 0l1.9 1.9a1.5 1.5 0 0 1 0 2.1L8 24" />
+    <path d="M6 4v3M4.5 5.5h3M17 16v2.5M15.75 17.25h2.5" />
+  </svg>
+);
+
 export const CollapseAllIcon = ({ size = 24 }: IconProps) => (
   <svg {...sized(size)}>
     <path d="m7 4 5 5 5-5M7 20l5-5 5 5" />
@@ -501,6 +509,21 @@ export const Logo = ({ size = 72, animated = false }: IconProps & { animated?: b
       <path className="logo-arc logo-arc-inner" d="M5.5 9.3a7.6 7.6 0 0 1 13 0" opacity={0.55} />
     </g>
     <path fill="currentColor" d="M12 6.6S8.3 11.8 8.3 14.1a3.7 3.7 0 0 0 7.4 0C15.7 11.8 12 6.6 12 6.6Z" />
+  </svg>
+);
+
+/**
+ * A Wi-Fi mark whose arcs light up from the dot outwards, like the logo's: shown where something is stopping
+ * this device being heard on the Wi-Fi. Still for people who ask for less motion.
+ */
+export const WifiSignal = ({ size = 22 }: IconProps) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden className="wifi-animated">
+    <g fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
+      <path className="logo-arc logo-arc-outer" d="M2.6 8.6a14 14 0 0 1 18.8 0" opacity={0.35} />
+      <path className="logo-arc logo-arc-inner" d="M6 12.1a9.2 9.2 0 0 1 12 0" opacity={0.55} />
+      <path className="logo-arc logo-arc-near" d="M9.3 15.6a4.4 4.4 0 0 1 5.4 0" />
+    </g>
+    <circle cx="12" cy="19" r="1.4" fill="currentColor" />
   </svg>
 );
 
@@ -582,6 +605,14 @@ export function linkify(text: string, own: boolean, biggerEmoji = true) {
       part
     ),
   );
+}
+
+/**
+ * Words too long to be a message, as a file to send instead: named for what they are, with no stamp in it —
+ * a stamp only makes a bubble unreadable, and the chat already shows the time.
+ */
+export function textAsFile(text: string, json: boolean): File {
+  return new File([text], `Pasted text.${json ? "json" : "txt"}`, { type: json ? "application/json" : "text/plain" });
 }
 
 export function formatBytes(bytes: number): string {

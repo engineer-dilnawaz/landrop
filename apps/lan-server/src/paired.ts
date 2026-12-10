@@ -44,7 +44,8 @@ export interface PairedContext {
   /** News waits for a paired device that couldn't be reached where it was last heard: worth looking for it. */
   onUnreachable(id: string): void;
   /** A paired device's pairing ended, from either side: its entry in the window changes. */
-  onUnpaired(id: string): void;
+  /** [byThem]: the other device unpaired, rather than this laptop's user. */
+  onUnpaired(id: string, byThem: boolean): void;
   /** A step of a history request, for the window's Alerts; the alert opens the request's record. */
   onHistoryNews(kind: "history-request" | "history-allowed" | "history-declined" | "history-restored" | "history-sent", device: PairedDevice, requestId: string): void;
   /** A paired device copied a clip, for the window's Notifications when it's one this laptop's user shared. */
@@ -363,6 +364,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
         const message = contacts.message(event.messageId);
         if (message?.chatId === chatId && message.senderId === device.id) {
           contacts.deleteMessage(message.id);
+          await rm(filePath(message.id), { force: true });
           ctx.tellWindow(() => ({ type: "message:deleted", messageId: message.id, chatId }));
         }
         break;
@@ -401,7 +403,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       }
       case "unpair": {
         contacts.unpair(device.id);
-        ctx.onUnpaired(device.id);
+        ctx.onUnpaired(device.id, true);
         break;
       }
       case "history:request": {
@@ -594,6 +596,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
       const message = contacts.message(messageId)!;
       if (message.senderId !== "self") throw new HttpError(403, "Only messages you sent can be deleted for both");
       contacts.deleteMessage(messageId);
+      void rm(filePath(messageId), { force: true });
       ctx.tellWindow(() => ({ type: "message:deleted", messageId, chatId: message.chatId }));
       tell(otherOf(message.chatId).id, { type: "delete", messageId });
     },
@@ -669,7 +672,7 @@ export function registerPaired(app: FastifyInstance, ctx: PairedContext) {
     unpair(id: string) {
       contacts.unpair(id);
       tell(id, { type: "unpair" });
-      ctx.onUnpaired(id);
+      ctx.onUnpaired(id, false);
     },
 
     /** This laptop's user shared a clip: every paired device gets it, now or when it's back. */

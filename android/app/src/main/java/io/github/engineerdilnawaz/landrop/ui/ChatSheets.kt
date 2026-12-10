@@ -40,6 +40,8 @@ fun ChatMenuSheet(
     name: String,
     pinned: Boolean,
     unpaired: Boolean,
+    /** The Wi-Fi Lounge: no device to unpair, no history to ask for, and no files in it yet. */
+    lounge: Boolean = false,
     onDismiss: () -> Unit,
     onFiles: () -> Unit,
     onAskHistory: () -> Unit,
@@ -48,12 +50,12 @@ fun ChatMenuSheet(
     onClear: () -> Unit,
     onUnpair: () -> Unit,
 ) = Sheet(onDismiss, name) {
-    SheetItem("Media and files", Ico.Gallery) { onDismiss(); onFiles() }
-    if (!unpaired) SheetItem("Ask $name for history", Ico.History) { onDismiss(); onAskHistory() }
+    if (!lounge) SheetItem("Media and files", Ico.Gallery) { onDismiss(); onFiles() }
+    if (!unpaired && !lounge) SheetItem("Ask $name for history", Ico.History) { onDismiss(); onAskHistory() }
     SheetItem(if (pinned) "Unpin chat" else "Pin chat to top", Ico.Pin) { onDismiss(); onPin() }
     SheetItem("Close chat", Ico.Close) { onDismiss(); onClose() }
     SheetItem("Clear chat", Ico.Trash, danger = true) { onDismiss(); onClear() }
-    if (!unpaired) SheetItem("Unpair", Ico.LinkOff, danger = true) { onDismiss(); onUnpair() }
+    if (!unpaired && !lounge) SheetItem("Unpair", Ico.LinkOff, danger = true) { onDismiss(); onUnpair() }
 }
 
 /** A question with Cancel and one danger answer. */
@@ -69,6 +71,8 @@ fun SelectionSheet(
     count: Int,
     full: Boolean,
     canRemove: Boolean,
+    /** In the Lounge anyone may delete anything, for themselves alone. */
+    forMe: Boolean = false,
     hasText: Boolean,
     onDismiss: () -> Unit,
     onInfo: () -> Unit,
@@ -83,7 +87,7 @@ fun SelectionSheet(
     }
     if (full) SheetItem("Forward", Ico.Forward) { onDismiss(); onForward() }
     if (hasText) SheetItem("Copy", Ico.Copy) { onDismiss(); onCopy() }
-    if (canRemove) SheetItem("Remove for everyone", Ico.Trash, danger = true) { onDismiss(); onRemove() }
+    if (canRemove) SheetItem(if (forMe) "Delete for me" else "Remove for everyone", Ico.Trash, danger = true) { onDismiss(); onRemove() }
 }
 
 /** The + menu: what can be attached. */
@@ -186,3 +190,24 @@ private fun InfoTile(label: String, count: Int, tint: Color, modifier: Modifier)
         Text(label, fontSize = 12.sp, color = colors.muted)
     }
 }
+
+/** Asking a paired device for this chat's history: its messages, or its messages with their pictures and files, as the laptops offer. */
+@Composable
+fun HistoryChoice(name: String, onDismiss: () -> Unit, onPick: (wantFiles: Boolean) -> Unit) {
+    Sheet(onDismiss, title = "Ask $name for your history", subtitle = "Only this chat. Nothing comes until they allow it.") {
+        SheetItem("Messages only", Ico.Chats, hint = "Quick, and light on space") { onPick(false) }
+        SheetItem("Messages and files", Ico.Gallery, hint = "Pictures and files too, fetched after the messages") { onPick(true) }
+    }
+}
+
+/** A paired device asks for this chat's history: allow or decline, as on the Notifications card. */
+@Composable
+fun HistoryAnswer(ask: io.github.engineerdilnawaz.landrop.core.Paired.HistoryAsk, onDismiss: () -> Unit, onAnswer: (allow: Boolean) -> Unit) {
+    Sheet(onDismiss, title = "${ask.name} asks for your history", subtitle = historyAskHint(ask)) {
+        SheetItem("Allow", Ico.Tick) { onAnswer(true) }
+        SheetItem("Decline", Ico.Close, danger = true) { onAnswer(false) }
+    }
+}
+
+fun historyAskHint(ask: io.github.engineerdilnawaz.landrop.core.Paired.HistoryAsk) =
+    "${if (ask.total == 1) "1 message" else "${ask.total} messages"}${if (ask.wantFiles) " · with files" else ""} · only this chat"

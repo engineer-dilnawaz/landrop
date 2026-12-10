@@ -90,19 +90,23 @@ export function ForwardSheet({ chats, count, onPick, onClose }: { chats: ChatSum
 }
 
 /** Removing messages is for everyone and can't be undone, so it asks first. */
-export function ConfirmRemoveSheet({ count, onConfirm, onClose }: { count: number; onConfirm: () => void; onClose: () => void }) {
+/** Removing picked messages: for everyone in a chat, or (`forMe`, the Lounge) from this device's chat only. */
+export function ConfirmRemoveSheet({ count, forMe, onConfirm, onClose }: { count: number; forMe?: boolean; onConfirm: () => void; onClose: () => void }) {
+  const what = count === 1 ? "this message" : `${count} messages`;
   return (
     <Sheet label="Remove messages" onClose={onClose}>
       <div className="px-6 pb-2 pt-2">
-        <h2 className="text-[17px] font-medium">Remove {count === 1 ? "this message" : `${count} messages`} for everyone?</h2>
-        <p className="mt-1 text-[14px] text-muted">They disappear from every device in this chat. This can&apos;t be undone.</p>
+        <h2 className="text-[17px] font-medium">{forMe ? `Delete ${what} for you?` : `Remove ${what} for everyone?`}</h2>
+        <p className="mt-1 text-[14px] text-muted">
+          {forMe ? "The Lounge belongs to everyone on the Wi-Fi: they keep their copy." : "They disappear from every device in this chat."} This can&apos;t be undone.
+        </p>
       </div>
       <div className="flex justify-end gap-2 px-4 pt-2">
         <button onClick={onClose} className={TEXT_BUTTON} autoFocus>
           Cancel
         </button>
         <button onClick={onConfirm} className={`${FILLED_BUTTON} !bg-danger !text-panel`}>
-          Remove
+          {forMe ? "Delete" : "Remove"}
         </button>
       </div>
     </Sheet>

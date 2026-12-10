@@ -1,7 +1,8 @@
 "use client";
 
+import { parseJson } from "./json-viewer";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { MAX_ATTACHMENT_BYTES, isAvailable, previewKind, type Message, type PairEvent } from "@landrop/protocol";
+import { MAX_ATTACHMENT_BYTES, MAX_TEXT_LENGTH, isAvailable, previewKind, type Message, type PairEvent } from "@landrop/protocol";
 import { Bubble, LONG_PRESS_MS, TIME_GAP_MS } from "./bubble";
 import type { AlbumTileData } from "./album";
 import { groupAlbums, tileKind } from "./albums";
@@ -28,6 +29,7 @@ import {
   PlusIcon,
   SHEET_ITEM,
   SearchIcon,
+  TEXT_BUTTON,
   SendIcon,
   Sheet,
   Spinner,
@@ -36,6 +38,7 @@ import {
   formatBytes,
   formatDay,
   formatTime,
+  textAsFile,
 } from "./ui";
 
 /**
@@ -341,7 +344,7 @@ export function ChatView({
     const mark = (e: PairEvent): PairMark => ({
       key: `${e.kind}-${e.at}`,
       kind: e.kind,
-      text: `${e.kind === "paired" ? `Paired with ${chat.title}` : "Unpaired"} · ${formatDay(e.at)}, ${formatTime(e.at)}`,
+      text: `${pairEventText(e, chat.title)} · ${formatDay(e.at)}, ${formatTime(e.at)}`,
     });
     let next = 0;
     for (const m of messages) {
@@ -412,8 +415,18 @@ export function ChatView({
     if (focusId && showMessage(focusId, false)) onFocused();
   });
 
+  /** Words pasted that are too long to be a message, waiting on the answer to whether they go as a file. */
+  const [longPaste, setLongPaste] = useState<string>();
+
   /** Pasting an image or file anywhere in the chat attaches it, like dropping it. */
   function attachPasted(e: React.ClipboardEvent) {
+    // Too long to be a message: asked here, as it's pasted, so it never lands in the box to fail on send.
+    const words = e.clipboardData.getData("text/plain");
+    if (words.length > MAX_TEXT_LENGTH) {
+      e.preventDefault();
+      setLongPaste(words);
+      return;
+    }
     const pasted = [...e.clipboardData.files];
     if (!pasted.length) return;
     // Copied text (e.g. alongside an image from a web page) still goes into the message as usual.
@@ -423,6 +436,16 @@ export function ChatView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" onPaste={attachPasted}>
+      {longPaste !== undefined && (
+        <LongPasteSheet
+          text={longPaste}
+          onConfirm={() => {
+            composer.chooseFiles([textAsFile(longPaste, parseJson(longPaste) !== undefined)]);
+            setLongPaste(undefined);
+          }}
+          onClose={() => setLongPaste(undefined)}
+        />
+      )}
       {selection ? (
         <SelectionBar
           count={selection.ids.size}
@@ -633,11 +656,12 @@ export function ChatView({
             <div ref={bottomRef} />
           </div>
         </main>
-        {/* Who's typing, just above the box: what they're writing as it forms (Live typing), or "typing…". */}
+        {/* Who's typing, just above the box: what they're writing as it forms (Live typing), or "typing…". It starts where
+            their bubbles do, past the avatar column (size-8 and the row's gap-2). */}
         {(liveDrafts.length > 0 || chat.typing) && (
           <div aria-live="polite" aria-label="Typing now" className="mx-auto flex max-h-48 w-full max-w-4xl shrink-0 flex-col items-start gap-1 overflow-y-auto px-3 pb-2 md:px-[7%]">
             {liveDrafts.map((t) => (
-              <div key={t.id} className="message-in ml-2 max-w-[80%] rounded-(--bubble-radius) bg-bubble-in px-3 py-1.5 text-(length:--chat-text) leading-(--chat-leading)">
+              <div key={t.id} className="message-in ml-10 max-w-[80%] rounded-(--bubble-radius) bg-bubble-in px-3 py-1.5 text-(length:--chat-text) leading-(--chat-leading)">
                 {chat.kind !== "private" && (
                   <span className="flex items-center gap-2 text-[12.5px] font-medium" style={{ color: colourFor(t.id) }}>
                     {t.name}
@@ -651,7 +675,7 @@ export function ChatView({
               </div>
             ))}
             {chat.typing && (
-              <span className="ml-2 flex items-center gap-2 rounded-(--bubble-radius) bg-bubble-in px-3 py-1.5 text-[13px] font-medium text-muted">
+              <span className="ml-10 flex items-center gap-2 rounded-(--bubble-radius) bg-bubble-in px-3 py-1.5 text-[13px] font-medium text-muted">
                 <span className="text-accent">
                   <TypingDots />
                 </span>
@@ -1035,8 +1059,9 @@ const MessageRow = memo(function MessageRow({
       selecting={selecting}
       selected={selected}
       highlighted={highlighted}
-      onToggle={() => actions.onToggle(m)}
-      onHold={() => actions.onLongPress(m)}
+      // A deleted message can't be picked: there's nothing left to copy, forward or delete.
+      onToggle={() => !m.deleted && actions.onToggle(m)}
+      onHold={() => !m.deleted && actions.onLongPress(m)}
       label={`Select message from ${nameOf(m.senderId, m.senderName)}`}
     >
       <Bubble
@@ -1187,6 +1212,23 @@ interface PairMark {
   text: string;
 }
 
+/** What a pairing or history request says in the chat; [name] is the other device. */
+function pairEventText(e: PairEvent, name: string): string {
+  const messages = (n = 0) => `${n} message${n === 1 ? "" : "s"}`;
+  switch (e.kind) {
+    case "paired": return `Paired with ${name}`;
+    case "unpaired": return "Unpaired";
+    case "history-asked": return `You asked ${name} for your chat history`;
+    case "history-allowed": return `${name} is sending your chat history`;
+    case "history-restored": return `${name} sent your chat history · ${e.count ? `${messages(e.count)} new` : "nothing new"}`;
+    case "history-empty": return `${name} had no chat history to send`;
+    case "history-declined": return `${name} declined to send your chat history`;
+    case "history-asked-by": return `${name} asked for your chat history`;
+    case "history-sent": return `You sent your chat history to ${name} · ${messages(e.count)}`;
+    case "history-refused": return `You declined ${name}'s history request`;
+  }
+}
+
 /** The marks for any of an album's messages, or none (kept undefined so the memoized row isn't redrawn). */
 const marksFor = (before: ReadonlyMap<string, PairMark[]>, ids: readonly string[]) => {
   const marks = ids.flatMap((id) => before.get(id) ?? []);
@@ -1197,7 +1239,9 @@ function PairMarks({ marks }: { marks: readonly PairMark[] }) {
   return marks.map((mark) => (
     <p key={mark.key} className="mx-auto mb-3 mt-1 flex w-fit max-w-full items-center gap-1.5 rounded-full bg-panel/85 px-3 py-1 text-center text-[12px] text-muted backdrop-blur">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        {mark.kind === "paired" ? (
+        {mark.kind.startsWith("history") ? (
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" />
+        ) : mark.kind === "paired" ? (
           <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
         ) : (
           <path d="M17 7l3-3M4 20l3-3M9 4v2M4 9h2M15 20v-2M20 15h-2M10.5 13.5 7 17a3.5 3.5 0 0 1-5-5l3.5-3.5M13.5 10.5 17 7a3.5 3.5 0 0 0-5-5L8.5 5.5" />
@@ -1311,5 +1355,32 @@ function rowAvatar(
     </button>
   ) : (
     <Avatar name={name} seed={m.senderId ?? m.senderName} />
+  );
+}
+
+/**
+ * What's pasted can be longer than a message is allowed to be. Rather than letting it into the box to fail on
+ * send, it's offered as a file here: a file has no limit, and the words still open in LANDrop's viewer.
+ */
+function LongPasteSheet({ text, onConfirm, onClose }: { text: string; onConfirm: () => void; onClose: () => void }) {
+  const json = parseJson(text) !== undefined;
+  return (
+    <Sheet label="Paste as a file" onClose={onClose}>
+      <div className="px-6 pb-2 pt-2">
+        <h2 className="text-[17px] font-medium">Send what you pasted as a file?</h2>
+        <p className="mt-1 text-[14px] text-muted">
+          {formatBytes(text.length)} of {json ? "JSON" : "text"} is more than a message holds ({Math.round(MAX_TEXT_LENGTH / 1024)} KB). As a file there&rsquo;s
+          no limit, and it still opens here without leaving LANDrop.
+        </p>
+      </div>
+      <div className="flex justify-end gap-2 px-4 pt-2">
+        <button onClick={onClose} className={TEXT_BUTTON}>
+          Cancel
+        </button>
+        <button onClick={onConfirm} className={FILLED_BUTTON} autoFocus>
+          Send as a file
+        </button>
+      </div>
+    </Sheet>
   );
 }

@@ -100,13 +100,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.engineerdilnawaz.landrop.LanDropApp
 import io.github.engineerdilnawaz.landrop.BuildConfig
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import io.github.engineerdilnawaz.landrop.core.LOUNGE_CHAT_ID
+import io.github.engineerdilnawaz.landrop.core.MAX_TEXT_LENGTH
+import io.github.engineerdilnawaz.landrop.core.LOUNGE_NAME
 import io.github.engineerdilnawaz.landrop.core.Message
+import io.github.engineerdilnawaz.landrop.core.Paired
 import kotlinx.coroutines.launch
 
 /** A row of the message list, newest first: a message with its place in its run, a day chip, or the card at the top. */
@@ -114,6 +119,7 @@ private sealed interface Line {
     val key: String
     class Msg(val m: Message, val first: Boolean, val last: Boolean) : Line { override val key = m.id }
     class Day(val at: Long, id: String) : Line { override val key = "day:$id" }
+    class Event(val e: io.github.engineerdilnawaz.landrop.core.ChatEvent) : Line { override val key = "event:${e.kind}:${e.at}" }
     object Scope : Line { override val key = "scope" }
 }
 
@@ -126,13 +132,20 @@ private fun sameRun(a: Message, b: Message) =
 /** How many messages a chat reads at a time. */
 private const val PAGE = 200
 
-private fun lines(newestFirst: List<Message>, allLoaded: Boolean): List<Line> = buildList {
+/** Each pairing, unpairing and history request sits just before the first message after it, as on the laptops. */
+private fun lines(newestFirst: List<Message>, allLoaded: Boolean, events: List<io.github.engineerdilnawaz.landrop.core.ChatEvent>): List<Line> = buildList {
+    var next = events.size - 1
+    fun eventsAfter(at: Long) { while (next >= 0 && events[next].at > at) add(Line.Event(events[next--])) }
     for ((i, m) in newestFirst.withIndex()) {
         val newer = newestFirst.getOrNull(i - 1)
         val older = newestFirst.getOrNull(i + 1)
+        if (i == 0) eventsAfter(m.createdAt)
         add(Line.Msg(m, first = older == null || !sameRun(older, m), last = newer == null || !sameRun(m, newer)))
+        // Older events wait until every message is read, so they never land in the wrong place.
+        if (older != null || allLoaded) eventsAfter(older?.createdAt ?: Long.MIN_VALUE)
         if (older == null || !chatSameDay(older.createdAt, m.createdAt)) add(Line.Day(m.createdAt, m.id))
     }
+    if (newestFirst.isEmpty() && allLoaded) eventsAfter(Long.MIN_VALUE)
     if (allLoaded) add(Line.Scope)
 }
 
@@ -148,7 +161,9 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     val deviceId = chatId.removePrefix("pair:")
-    val device = query(node, null, chatId) { node.store.byId(deviceId) }
+    // The Wi-Fi Lounge: no device of its own, open to everyone here, texts only, and deleting is for this phone alone.
+    val lounge = chatId == LOUNGE_CHAT_ID
+    val device = query(node, null, chatId) { if (lounge) null else node.store.byId(deviceId) }
     // A page of the newest messages, growing as you scroll back; null until the first page is read, so the chat
     // appears already at its newest message instead of scrolling there. A bigger page keeps the one before on screen.
     var limit by rememberSaveable(chatId) { mutableIntStateOf(PAGE) }
@@ -163,9 +178,11 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val others = query(node, emptyList(), chatId) { node.store.paired().filter { it.id != deviceId && !it.unpaired } }
     val lastByChat = query(node, emptyMap(), chatId) { node.store.lastMessages() }
     val asked = query(node, null, chatId) { node.paired.asked(deviceId) }
+    val theyAsk = node.paired.asks.collectAsStateWithLifecycle().value[deviceId]
+    var answering by remember { mutableStateOf(false) }
     val heard by node.discovery.heard.collectAsStateWithLifecycle()
     val typing by node.paired.typing.collectAsStateWithLifecycle()
-    val name = device?.name.orEmpty()
+    val name = if (lounge) LOUNGE_NAME else device?.name.orEmpty()
     val unpaired = device?.unpaired == true
     // Not restored from the last visit: a chat always opens at its newest message.
     val list = remember(chatId) { androidx.compose.foundation.lazy.LazyListState() }
@@ -174,41 +191,15 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val opened = remember { System.currentTimeMillis() }
     // Nothing shows until the page and the device are both in, so the chat opens once, already at its newest message,
     // instead of growing and sliding down as each arrives.
-    val ready = page != null && device != null
-    // What you sent from what you picked: shown here until sending files is built, never sent anywhere.
-    var sent by remember(chatId) { mutableStateOf(listOf<Pair<Message, Attach>>()) }
-    val messages = remember(ready, page, sent) {
-        if (!ready) emptyList()
-        else if (sent.isEmpty()) stored
-        else (stored + sent.map { it.first }).sortedBy { it.createdAt }
+    val ready = page != null && (lounge || device != null)
+    // What's on its way, and whether they're here: a file that hasn't come yet waits for them.
+    val progress by node.paired.progress.collectAsStateWithLifecycle()
+    val here = heard.containsKey(deviceId)
+    val folded = remember(ready, page, progress, here) {
+        if (!ready) Folded.EMPTY else fold(stored) { attachOf(it, node.store::file, progress[it.id], here) }
     }
-    val attachments = remember(sent) { sent.associate { it.first.id to it.second } }
-    // What you sent waits while they're away, as a real send would; once they're here, files fill up to done and
-    // everything gets its ticks.
-    val here = node.discovery.heard.collectAsStateWithLifecycle().value.containsKey(deviceId)
-    // Trying a failed message again: a spinner where its red "!" was, then it goes if they're here, else the "!" comes back.
-    var retrying by remember(chatId) { mutableStateOf(setOf<String>()) }
-    var resent by remember(chatId) { mutableStateOf(setOf<String>()) }
-    fun retry(id: String) {
-        retrying = retrying + id
-        scope.launch {
-            delay(1400)
-            retrying = retrying - id
-            if (here) resent = resent + id else toaster.show("Couldn't reach $name. Try again when they're here", alert = true)
-        }
-    }
-    LaunchedEffect(sent.any { !it.first.delivered }, here) {
-        if (!here) return@LaunchedEffect
-        while (sent.any { !it.first.delivered }) {
-            delay(100)
-            sent = sent.map { (m, a) ->
-                if (a is Attach.File && a.state == FileState.Sending) {
-                    val next = (a.progress + 0.04f).coerceAtMost(1f)
-                    if (next >= 1f) m.copy(delivered = true) to a.copy(state = FileState.Ready, progress = 1f) else m to a.copy(progress = next)
-                } else if (!m.delivered) m.copy(delivered = true) to a else m to a
-            }
-        }
-    }
+    val messages = folded.messages
+    val attachments = folded.attachments
     // The keyboard goes away before anything else takes the screen, and comes up when a reply is started.
     val focus = LocalFocusManager.current
     val composerFocus = remember { FocusRequester() }
@@ -220,6 +211,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val live = query(node, false) { node.store.switch("live_typing", false) }
     var told by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
     LaunchedEffect(draft, live) {
+        if (lounge) return@LaunchedEffect
         val typing = draft.isNotBlank()
         if (!typing) {
             if (told?.second == true) { node.paired.sendTyping(chatId, false, null); told = System.currentTimeMillis() to false }
@@ -231,7 +223,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     }
     // Leaving the chat stops typing there.
     val stillTyping by rememberUpdatedState(told?.second == true)
-    DisposableEffect(chatId) { onDispose { if (stillTyping) node.paired.sendTyping(chatId, false, null) } }
+    DisposableEffect(chatId) { onDispose { if (stillTyping && !lounge) node.paired.sendTyping(chatId, false, null) } }
     var replyTo by remember { mutableStateOf<Message?>(null) }
     var picked by remember { mutableStateOf(emptySet<String>()) }
     var searching by remember { mutableStateOf(false) }
@@ -309,10 +301,10 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     // The keyboard comes up only when you tap the message box or the search field, never by itself.
     fun startReply(m: Message?) { calm(); replyTo = m }
 
-    // Open on screen: its messages are read, and need no notification.
-    DisposableEffect(chatId) {
+    // Open on screen, with the app in front: its messages are read, and need no notification.
+    LifecycleResumeEffect(chatId) {
         app.openChat = chatId
-        onDispose { if (app.openChat == chatId) app.openChat = null }
+        onPauseOrDispose { if (app.openChat == chatId) app.openChat = null }
     }
     // A new message at the bottom: follow it if you're already there or sent it. Older pages coming in don't move
     // anything, and the first page needs no scroll: the list starts at its newest.
@@ -330,12 +322,16 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             // Just opened (the rest of the chat landing a moment late): snap, so it opens at the newest. Later: glide.
             if (System.currentTimeMillis() - opened < 2000) list.scrollToItem(0) else list.animateScrollToItem(0)
         }
-        node.paired.read(chatId)
+        if (lounge) node.lounge.read() else node.paired.read(chatId)
     }
 
     val newestFirst = remember(messages) { messages.asReversed() }
-    val rows = remember(newestFirst, allLoaded) { lines(newestFirst, allLoaded) }
+    val events = query(node, emptyList(), chatId) { if (lounge) emptyList() else node.store.chatEvents(deviceId) }
+    val rows = remember(newestFirst, allLoaded, events) { lines(newestFirst, allLoaded, events) }
     val byId = remember(messages) { messages.associateBy { it.id } }
+    // A note landing below the newest message (a history request answered, say) comes into view if you were at the bottom.
+    val bottomKey = rows.firstOrNull()?.key
+    LaunchedEffect(bottomKey) { if (rows.firstOrNull() is Line.Event && wasAtEnd) list.animateScrollToItem(0) }
     // Near the oldest loaded message, the next page is read before you reach it, so scrolling back never hits an end.
     LaunchedEffect(list, page, ready) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
@@ -391,6 +387,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
         node.scope.launch { node.store.setList("pinned_messages:$chatId", if (id in pinnedIds) pinnedIds - id else pinnedIds + id) }
     }
     val soon = { what: String -> toaster.show("$what is coming soon") }
+    val notYet = { toaster.show("That file isn't on this phone yet") }
     fun chatMedia() = mediaOf(messages, attachments)
     // Saving to Downloads: what's on this phone is copied there; what's still only on the other device comes later.
     fun save(a: Attach) {
@@ -401,10 +398,18 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             is Attach.Video -> a.uri to "Video.mp4"
             else -> null to ""
         }
-        if (uri == null) { soon("Saving to this phone"); return }
+        if (uri == null) { notYet(); return }
         scope.launch {
             if (saveToDownloads(context, uri, fileName)) toaster.show("Saved $fileName to Downloads")
             else toaster.show("Couldn't save $fileName", alert = true)
+        }
+    }
+    // A picture goes on the clipboard under a proper name, so any app can paste it.
+    fun putPictureOnClipboard(m: Message, uri: String) {
+        val a = node.store.message(m.id)?.attachment
+        scope.launch {
+            if (copyPicture(context, m.id, uri, a?.mimeType, a?.name)) toaster.show("Picture copied")
+            else toaster.show("Couldn't copy that picture", alert = true)
         }
     }
     fun openAttachment(m: Message, a: Attach) {
@@ -415,19 +420,27 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             is Attach.Folder -> if (a.uri != null) folder = a
             // What LANDrop can show opens here; anything else goes to Downloads.
             is Attach.File -> when (val kind = previewOf(a.name)) {
-                Preview.Pdf -> if (a.uri != null) { pdf = a.name; pdfUri = a.uri } else soon("Opening files")
+                Preview.Pdf -> if (a.uri != null) { pdf = a.name; pdfUri = a.uri } else notYet()
                 null -> save(a)
-                else -> if (a.uri != null) preview = Triple(a.name, a.uri, kind) else soon("Opening files")
+                else -> if (a.uri != null) preview = Triple(a.name, a.uri, kind) else notYet()
             }
             else -> Unit
         }
     }
+    var historyChoice by remember { mutableStateOf(false) }
     val askHistory = {
         if (unpaired) toaster.show("You're no longer paired with $name. Pair again to ask.", alert = true)
-        else {
-            node.paired.askHistory(chatId)
-            toaster.show("Asked $name. Nothing comes until they allow it.")
-        }
+        else historyChoice = true
+    }
+    if (answering && theyAsk != null) HistoryAnswer(theyAsk, { answering = false }) { allow ->
+        answering = false
+        node.paired.answerHistory(theyAsk.deviceId, theyAsk.requestId, allow)
+        toaster.show(if (allow) "Sending your history to $name" else "Declined")
+    }
+    if (historyChoice) HistoryChoice(name, { historyChoice = false }) { files ->
+        historyChoice = false
+        node.paired.askHistory(chatId, files)
+        toaster.show("Asked $name. Nothing comes until they allow it.")
     }
 
     var forward by remember { mutableStateOf(false) }
@@ -490,17 +503,20 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                     onClose = { calm(); searching = false; search = ""; typed = "" },
                 )
                 else -> ChatBar(
-                    name = name, seed = device?.face ?: deviceId, deviceId = deviceId,
+                    name = name, seed = if (lounge) LOUNGE_CHAT_ID else device?.face ?: deviceId, deviceId = deviceId,
+                    here = !lounge && heard.containsKey(deviceId), unpaired = unpaired, lounge = lounge,
                     status = when {
+                        // However many are here, the Lounge is the whole Wi-Fi, so that's what it says.
+                        lounge -> "Everyone on this Wi-Fi"
                         chatId in typing -> "typing…"
                         unpaired -> "Unpaired"
-                        heard.containsKey(deviceId) -> "Here, on this Wi-Fi"
-                        device?.lastSeen != null -> "Away · last here ${lastHere(device.lastSeen)}"
-                        else -> "Away"
+                        heard.containsKey(deviceId) -> null
+                        device?.lastSeen != null -> "Last seen ${lastHere(device.lastSeen)}"
+                        else -> null
                     },
-                    typing = chatId in typing,
+                    typing = !lounge && chatId in typing,
                     onBack = { calm(); go.back() },
-                    onTitle = { calm(); go.files(chatId) },
+                    onTitle = { if (!lounge) { calm(); go.files(chatId) } },
                     onSearch = { searching = true },
                     onMore = { calm(); menu = true },
                 )
@@ -508,6 +524,9 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
 
             // Under the header, one at a time: the history on its way, the pinned message.
             val notices = buildList {
+                if (theyAsk != null) {
+                    add(Notice(key = "asks", icon = Ico.History, title = "$name asks for your history", body = "Tap to allow or decline") { calm(); answering = true })
+                }
                 asked?.let { a ->
                     val waiting = a.total == null
                     add(Notice(
@@ -544,7 +563,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             ) {
                 items(rows.size, key = { rows[it].key }, contentType = { rows[it]::class }) { i ->
                     when (val row = rows[i]) {
-                        is Line.Msg -> ChatBubble(
+                        is Line.Msg -> if (row.m.deleted) DeletedBubble(row.m, row.first) { ChatFace(row.m, lounge, name, device?.face ?: deviceId, deviceId) } else ChatBubble(
                             m = row.m,
                             theyRead = theyRead,
                             first = row.first,
@@ -560,17 +579,27 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                             onPick = { togglePick(row.m.id) },
                             onActions = { calm(); swiped = row.m.id; actions = true },
                             failed = false,
-                            retrying = row.m.id in retrying,
-                            onRetry = { calm(); retry(row.m.id) },
+                            onRetry = {
+                                calm()
+                                node.scope.launch {
+                                    node.paired.retryFile(row.m.id).join()
+                                    if (node.store.message(row.m.id)?.attachment?.status == "failed") toaster.show("Couldn't read that file. Send it again", alert = true)
+                                }
+                            },
                             onQuote = { calm(); jumpTo(it) },
-                            attach = attachments.get(row.m.id)?.let { a -> if (row.m.id in resent && a is Attach.File) a.copy(state = FileState.Ready) else a },
+                            attach = attachments[row.m.id],
                             onSoon = { calm(); soon(it) },
                             onSnippet = { calm(); snippet = it },
                             onOpen = { calm(); attachments[row.m.id]?.let { a -> openAttachment(row.m, a) } },
                             onSave = { calm(); attachments[row.m.id]?.let(::save) },
+                            onCopyPicture = (attachments[row.m.id] as? Attach.Photo)?.uri?.let { uri -> { calm(); putPictureOnClipboard(row.m, uri) } },
+                            avatar = { ChatFace(row.m, lounge, name, device?.face ?: deviceId, deviceId) },
+                            sender = if (lounge) row.m.senderName else null,
+                            ticks = !lounge,
                         )
                         is Line.Day -> DayChip(row.at)
-                        Line.Scope -> ScopeCard(
+                        is Line.Event -> EventChip(row.e, name)
+                        Line.Scope -> if (lounge) LoungeScopeCard() else ScopeCard(
                             name, waiting = asked != null, canAsk = messages.isNotEmpty() && !unpaired, onAsk = askHistory,
                             onStop = { node.paired.stopWaiting(chatId); toaster.show("Stopped waiting for $name") },
                         )
@@ -587,11 +616,11 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                 Spacer(Modifier.height(12.dp))
                 Text("No messages yet", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground)
                 Spacer(Modifier.height(4.dp))
-                Text("Say hi to $name", fontSize = 14.sp, color = colors.muted, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(if (lounge) "Say hi to everyone on this Wi-Fi" else "Say hi to $name", fontSize = 14.sp, color = colors.muted, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(16.dp))
                 Text(
                     "Say hi 👋",
-                    Modifier.clip(Pill).background(colors.chipOn).clickable { calm(); node.paired.sendText(chatId, "👋") }.padding(horizontal = 20.dp, vertical = 10.dp),
+                    Modifier.clip(Pill).background(colors.chipOn).clickable { calm(); if (lounge) node.lounge.say("👋") else node.paired.sendText(chatId, "👋") }.padding(horizontal = 20.dp, vertical = 10.dp),
                     fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.chipOnInk,
                 )
             }
@@ -650,11 +679,43 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
                     replyTo = replyTo,
                     replyPreview = replyTo?.let { previewOf(it, attachments.get(it.id)) }.orEmpty(),
                     onCancelReply = { replyTo = null },
-                    onAttach = { calm(); attach = true },
+                    onAttach = { calm(); if (lounge) toaster.show("The Lounge takes words only for now") else attach = true },
                     focusRequester = composerFocus,
-                    onSend = {
+                    onSend = send@{
+                        val words = draft.trim()
+                        // Too long to be a message: on its own it goes as a file, which has no limit and opens in
+                        // the viewer; as a caption, or in the Lounge, there's nowhere for it to go.
+                        if (words.length > MAX_TEXT_LENGTH) {
+                            when {
+                                lounge -> toaster.show("That's too long for the Lounge, which takes words only for now", alert = true)
+                                tray.isNotEmpty() -> toaster.show("Those words are too long to go with a file. Send them on their own.", alert = true)
+                                else -> {
+                                    scope.launch {
+                                        node.paired.sendFiles(chatId, listOf(textAsFile(context, words)), "")
+                                        toaster.show("That's too long for a message (over ${MAX_TEXT_LENGTH / 1024} KB), so it went as a file")
+                                    }
+                                    draft = ""
+                                    replyTo = null
+                                }
+                            }
+                            return@send
+                        }
                         // Picked things go with the words as their caption; words alone go to the other device.
-                        if (tray.isNotEmpty()) { sent = sent + pickedMessages(tray, draft.trim(), chatId, System.currentTimeMillis()); tray = emptyList() }
+                        if (lounge && tray.isNotEmpty()) {
+                            toaster.show("The Lounge takes words only for now", alert = true)
+                            tray = emptyList()
+                            if (draft.isNotBlank()) node.lounge.say(draft.trim(), replyTo?.id)
+                        }
+                        else if (tray.isNotEmpty()) {
+                            // As on the laptops, folders can't go to a paired device yet.
+                            if (tray.any { it.folderFiles != null }) toaster.show("Folders can't be sent to paired devices yet", alert = true)
+                            val files = tray.filter { it.folderFiles == null }
+                            if (files.isNotEmpty() || draft.isNotBlank()) {
+                                node.paired.sendFiles(chatId, files.map { Paired.Pick(it.uri, it.name, it.size, it.mime, it.ratio, it.seconds) }, draft.trim())
+                            }
+                            tray = emptyList()
+                        }
+                        else if (lounge) node.lounge.say(draft.trim(), replyTo?.id)
                         else node.paired.sendText(chatId, draft.trim(), replyTo?.id)
                         draft = ""
                         replyTo = null
@@ -669,7 +730,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     }
 
     if (menu) ChatMenuSheet(
-        name = name, pinned = chatId in pinnedChats, unpaired = unpaired,
+        name = name, pinned = chatId in pinnedChats, unpaired = unpaired, lounge = lounge,
         onDismiss = { menu = false },
         onFiles = { go.files(chatId) },
         onAskHistory = askHistory,
@@ -687,7 +748,9 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             count = chosen.size,
             // From the header, Info and Forward are already up there; a swipe's sheet has everything.
             full = swiped != null,
-            canRemove = chosen.isNotEmpty() && chosen.all { it.senderId == "self" },
+            // In the Lounge anyone may delete anything, for themselves alone; elsewhere only your own go, for both.
+            canRemove = chosen.isNotEmpty() && (lounge || chosen.all { it.senderId == "self" }),
+            forMe = lounge,
             hasText = chosen.any { !it.text.isNullOrEmpty() },
             onDismiss = { actions = false },
             onInfo = { info = chosen.firstOrNull(); done() },
@@ -705,11 +768,19 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     }
     if (forward) ForwardScreen(target.size, others, lastByChat, onDismiss = { forward = false }) { to ->
         forward = false
-        // Their words go, oldest first, as new messages from this phone.
-        val texts = messages.filter { it.id in target && !isLocal(it.id) && !it.text.isNullOrEmpty() }.map { it.text!! }
-        if (texts.isEmpty()) { toaster.show("Sample messages stay in this chat"); done(); return@ForwardScreen }
-        for (t in texts) node.paired.sendText(pairChatId(to.id), t)
-        toaster.show(if (texts.size == 1) "Forwarded to ${to.name}" else "Forwarded ${texts.size} messages to ${to.name}", action = "Open") { go.chat(pairChatId(to.id)) }
+        // Their words and files go, oldest first, as new messages from this phone; files only once they're here.
+        val ids = folded.expand(target).toSet()
+        val chosen = stored.filter { it.id in ids && (!it.text.isNullOrEmpty() || it.attachment?.ready == true) }
+        if (chosen.isEmpty()) { notYet(); done(); return@ForwardScreen }
+        val toChat = pairChatId(to.id)
+        node.scope.launch {
+            for (m in chosen) {
+                val a = m.attachment?.takeIf { it.ready }
+                if (a != null) node.paired.sendFiles(toChat, listOf(Paired.Pick(android.net.Uri.fromFile(node.store.file(m.id)).toString(), a.name, a.size, a.mimeType, a.ratio, a.seconds)), m.text.orEmpty()).join()
+                else node.paired.sendText(toChat, m.text!!).join()
+            }
+        }
+        toaster.show(if (chosen.size == 1) "Forwarded to ${to.name}" else "Forwarded ${chosen.size} messages to ${to.name}", action = "Open") { go.chat(toChat) }
         done()
     }
     if (attach) AttachSheet(name, onDismiss = { attach = false }) { what ->
@@ -734,7 +805,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     snippet?.let { SnippetViewer(it) { snippet = null } }
     preview?.let { (n, u, k) -> FilePreview(n, u, k, onSave = { scope.launch { if (saveToDownloads(context, u, n)) toaster.show("Saved $n to Downloads") else toaster.show("Couldn't save $n", alert = true) } }) { preview = null } }
     album?.let { (from, items, files) ->
-        AlbumGrid(from, items, files, soon, onFile = { soon("Opening files") }, onOpen = { media = items to it }) { album = null }
+        AlbumGrid(from, items, files, soon, onFile = { n -> stored.lastOrNull { it.attachment?.name == n }?.let { m -> attachments[m.id]?.let { openAttachment(m, it) } } }, onOpen = { media = items to it }) { album = null }
     }
     pdf?.let { name ->
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -754,32 +825,47 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             onDismiss = { ask = null },
         ) { node.paired.unpair(deviceId) }
         Ask.Remove -> ChatConfirmSheet(
-            if (target.size == 1) "Remove this message for everyone?" else "Remove ${target.size} messages for everyone?",
-            "They disappear from every device in this chat. This can't be undone.", "Remove",
+            when {
+                lounge && target.size == 1 -> "Delete this message for you?"
+                lounge -> "Delete ${target.size} messages for you?"
+                target.size == 1 -> "Remove this message for everyone?"
+                else -> "Remove ${target.size} messages for everyone?"
+            },
+            if (lounge) "The Lounge belongs to everyone on the Wi-Fi: they keep their copy. This can't be undone."
+            else "They disappear from every device in this chat. This can't be undone.",
+            if (lounge) "Delete" else "Remove",
             onDismiss = { ask = null },
         ) {
-            for (id in target) if (!isLocal(id)) node.paired.deleteForBoth(id)
+            val ids = folded.expand(target)
+            if (lounge) node.lounge.forget(ids) else for (id in ids) node.paired.deleteForBoth(id)
             done()
         }
         null -> {}
     }
 }
 
+/** Beside a message: in the Lounge the face of whoever wrote it, elsewhere the one device of the chat. */
+@Composable
+private fun ChatFace(m: Message, lounge: Boolean, name: String, seed: String, deviceId: String) {
+    if (lounge) Avatar(m.senderName, m.senderId, 32.dp, deviceId = m.senderId)
+    else Avatar(name, seed, 32.dp, deviceId = deviceId)
+}
+
 /** The header: back, who it is and whether they're here, search and the menu. */
 @Composable
-private fun ChatBar(name: String, seed: String, deviceId: String, status: String, typing: Boolean, onBack: () -> Unit, onTitle: () -> Unit, onSearch: () -> Unit, onMore: () -> Unit) {
+private fun ChatBar(name: String, seed: String, deviceId: String, here: Boolean, unpaired: Boolean, lounge: Boolean, status: String?, typing: Boolean, onBack: () -> Unit, onTitle: () -> Unit, onSearch: () -> Unit, onMore: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(colors.panel).statusBarsPadding().height(64.dp).padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) { Icon(Ico.Back, "Back", tint = colors.foreground) }
         Row(Modifier.weight(1f).clip(Squircle(14.dp)).clickable(onClick = onTitle).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(name, seed, 40.dp, deviceId = deviceId)
+            if (lounge) LoungeMark(40.dp) else OnlineAvatar(name, seed, deviceId, here, 40.dp, away = !unpaired)
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 // Too long to fit: it scrolls by slowly, round and round, instead of being cut short.
-                Text(
+                if (status != null) Text(
                     status, Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1500, spacing = MarqueeSpacing(32.dp), velocity = 28.dp),
                     fontSize = 13.sp, color = if (typing) colors.accent else colors.muted, maxLines = 1,
                 )
@@ -864,7 +950,7 @@ private fun TypingBubble(draft: String?) {
     if (!draft.isNullOrBlank()) {
         Text(
             draft,
-            Modifier.padding(start = 10.dp, end = 48.dp, bottom = 6.dp).clip(Squircle(6.dp, 20.dp, 20.dp, 20.dp)).background(colors.bubbleIn)
+            Modifier.padding(start = 50.dp, end = 48.dp, bottom = 6.dp).clip(Squircle(6.dp, 20.dp, 20.dp, 20.dp)).background(colors.bubbleIn)
                 .animateContentSize().padding(horizontal = 12.dp, vertical = 8.dp),
             style = chatText, color = colors.muted,
         )
@@ -872,7 +958,7 @@ private fun TypingBubble(draft: String?) {
     }
     val t = rememberInfiniteTransition(label = "typing")
     val phase by t.animateFloat(0f, 3f, infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart), label = "dots")
-    Row(Modifier.padding(start = 10.dp, bottom = 6.dp).clip(Squircle(6.dp, 20.dp, 20.dp, 20.dp)).background(colors.bubbleIn).padding(horizontal = 16.dp, vertical = 14.dp)) {
+    Row(Modifier.padding(start = 50.dp, bottom = 6.dp).clip(Squircle(6.dp, 20.dp, 20.dp, 20.dp)).background(colors.bubbleIn).padding(horizontal = 16.dp, vertical = 14.dp)) {
         for (i in 0..2) {
             val lift = (1f - kotlin.math.abs(phase - i - 0.5f).coerceAtMost(1f))
             Box(Modifier.padding(horizontal = 2.5.dp).offset(y = (-3 * lift).dp).size(7.dp).clip(CircleShape).background(colors.accent.copy(alpha = 0.45f + 0.55f * lift)))
