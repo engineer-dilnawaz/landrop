@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,7 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -73,7 +73,6 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
     val copies by node.paired.copies.collectAsStateWithLifecycle()
     val selfId = node.store.identity.id
     val toaster = LocalToaster.current
-    val clipboard = LocalClipboardManager.current
     var search by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable { mutableStateOf("copied") }
     var whoCopied by remember { mutableStateOf<Clip?>(null) }
@@ -91,7 +90,7 @@ fun ClipboardScreen(node: Node, go: Go, modifier: Modifier) {
 
     // Who copied a clip of yours.
     fun copiersOf(c: Clip): List<Pair<String, Long>> = copies[c.id].orEmpty()
-    fun copy(text: String) = clipboard.setText(AnnotatedString(text))
+    fun copy(text: String) = copyText(context, text)
     // A picture goes back on the clipboard from this app's copy; labelled as LANDrop's so it isn't noted again.
     fun copyImage(c: Copied) {
         val file = java.io.File(io.github.engineerdilnawaz.landrop.core.copiedDir(context), c.image ?: return)

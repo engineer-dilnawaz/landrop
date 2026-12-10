@@ -126,6 +126,8 @@ fun captureClipboard(context: Context, store: Store): String? {
     if (!store.clipboardSettings().on) return null
     if (description.label == INCOMING_LABEL) return null
     if (Build.VERSION.SDK_INT >= 33 && description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) return null
+    // Copied in LANDrop: its words are in the description, so the clipboard itself is never read.
+    description.extras?.getString(OWN_TEXT)?.trim()?.takeIf { it.isNotEmpty() }?.let { store.addCopied(it); return it }
     val item = manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return null
     // A picture: a copy of it is kept here (up to 25 MB), since the app that copied it may not lend it again.
     if (description.hasMimeType("image/*")) {
@@ -152,6 +154,19 @@ fun captureClipboard(context: Context, store: Store): String? {
     if (text.isNullOrEmpty()) return null
     store.addCopied(text)
     return text
+}
+
+/** Where LANDrop's own copies carry their words, in the copy's description, which can be read without a "pasted" notice. */
+private const val OWN_TEXT = "io.github.engineerdilnawaz.landrop.text"
+
+/**
+ * Copies words from LANDrop itself. The words ride in the copy's description too, so the history notes them without
+ * reading the clipboard back, which Android would announce as "LANDrop pasted from your clipboard".
+ */
+fun copyText(context: Context, text: String, label: String = "LANDrop copy") {
+    val clip = android.content.ClipData.newPlainText(label, text)
+    clip.description.extras = android.os.PersistableBundle().apply { putString(OWN_TEXT, text) }
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
 }
 
 /** The clipboard label LANDrop gives what a paired device shared. */

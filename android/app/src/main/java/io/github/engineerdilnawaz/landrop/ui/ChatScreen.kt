@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.content.consume
@@ -93,7 +94,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -157,7 +157,6 @@ private enum class Ask { Clear, Unpair, Remove }
 fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
     val node = app.node
     val toaster = LocalToaster.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     val deviceId = chatId.removePrefix("pair:")
@@ -759,7 +758,7 @@ fun ChatScreen(app: LanDropApp, chatId: String, go: Go) {
             onCopy = {
                 val text = if (chosen.size == 1) chosen[0].text.orEmpty()
                 else chosen.filter { !it.text.isNullOrEmpty() }.joinToString("\n") { "${whoSent(it.senderId, it.senderName)}: ${it.text}" }
-                clipboard.setText(AnnotatedString(text))
+                copyText(context, text)
                 toaster.show(if (chosen.size == 1) "Copied" else "Copied ${chosen.size} messages")
                 done()
             },

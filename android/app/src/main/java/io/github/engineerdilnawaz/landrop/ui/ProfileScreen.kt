@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -47,7 +48,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -69,7 +69,7 @@ fun ProfileScreen(node: Node, go: Go) {
     val paired = query(node, 0) { node.store.paired().size }
     val address = query(node, null as String?) { node.address() }
     val toaster = LocalToaster.current
-    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var copied by rememberCopied()
 
     Column(Modifier.fillMaxSize().background(colors.panel)) {
@@ -110,7 +110,7 @@ fun ProfileScreen(node: Node, go: Go) {
                     InfoDivider()
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            clipboard.setText(AnnotatedString(address))
+                            copyText(context, address)
                             copied = true
                             toaster.show("Address copied")
                         }.padding(horizontal = 18.dp, vertical = 14.dp),

@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -42,7 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
@@ -62,7 +62,6 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatFilesScreen(node: Node, chatId: String, go: Go) {
     val toaster = LocalToaster.current
-    val clipboard = LocalClipboardManager.current
     val uri = LocalUriHandler.current
     val deviceId = chatId.removePrefix("pair:")
     val device = query(node, null, chatId) { node.store.byId(deviceId) }
@@ -261,7 +260,7 @@ fun ChatFilesScreen(node: Node, chatId: String, go: Go) {
         SheetItem("Ask for message history", Ico.History, enabled = !unpaired) {
             more = false; historyChoice = true
         }
-        SheetItem("Copy device id", Ico.Copy) { more = false; clipboard.setText(AnnotatedString(deviceId)); toaster.show("Device id copied") }
+        SheetItem("Copy device id", Ico.Copy) { more = false; copyText(context, deviceId); toaster.show("Device id copied") }
     }
 
     when (ask) {

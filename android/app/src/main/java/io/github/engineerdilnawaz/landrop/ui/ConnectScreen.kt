@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -147,7 +148,7 @@ private fun MyCode(node: Node) {
     val name = query(node, "") { node.selfName() }
     var copied by rememberCopied()
     fun copy() {
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LANDrop address", url))
+        copyText(context, url ?: return, "LANDrop address")
         copied = true
         toaster.show("Address copied")
     }

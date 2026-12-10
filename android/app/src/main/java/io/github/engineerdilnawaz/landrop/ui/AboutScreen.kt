@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import android.os.Build
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.shape.CircleShape
@@ -46,7 +47,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -66,13 +66,13 @@ import io.github.engineerdilnawaz.landrop.core.Node
 @Composable
 fun AboutScreen(node: Node, go: Go) {
     val toaster = LocalToaster.current
-    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var versionCopied by rememberCopied()
     var idCopied by rememberCopied()
     val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     val id = node.store.identity.id
     fun copyVersion() {
-        clipboard.setText(AnnotatedString("LANDrop $version"))
+        copyText(context, "LANDrop $version")
         versionCopied = true
         toaster.show("Version copied")
     }
@@ -190,7 +190,7 @@ fun AboutScreen(node: Node, go: Go) {
             Card {
                 Row(
                     Modifier.fillMaxWidth().clickable {
-                        clipboard.setText(AnnotatedString(id))
+                        copyText(context, id)
                         idCopied = true
                         toaster.show("Device id copied")
                     }.padding(horizontal = 18.dp, vertical = 14.dp),

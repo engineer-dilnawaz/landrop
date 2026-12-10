@@ -1,5 +1,6 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,7 +41,6 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -65,7 +65,7 @@ import org.json.JSONObject
 @Composable
 fun SnippetViewer(s: Snippet, onSave: (() -> Unit)? = null, onDismiss: () -> Unit) {
     BackHandler(onBack = onDismiss)
-    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var copied by rememberCopied()
     var wrap by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf(false) }
@@ -89,7 +89,7 @@ fun SnippetViewer(s: Snippet, onSave: (() -> Unit)? = null, onDismiss: () -> Uni
                 }
                 else -> Toggle("Wrap", wrap) { wrap = !wrap }
             }
-            IconButton(onClick = { clipboard.setText(AnnotatedString(s.code)); copied = true }) { CopyTick(copied, 22.dp, colors.muted) }
+            IconButton(onClick = { copyText(context, s.code); copied = true }) { CopyTick(copied, 22.dp, colors.muted) }
             if (onSave != null) HeaderIcon(Ico.Save, "Save to Downloads", onClick = onSave)
         }
         when {

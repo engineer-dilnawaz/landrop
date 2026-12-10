@@ -1,9 +1,9 @@
 package io.github.engineerdilnawaz.landrop.ui
 
+import io.github.engineerdilnawaz.landrop.core.copyText
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -245,7 +245,7 @@ fun ChatBubble(
 ) {
     val mine = m.senderId == "self"
     var choose by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val toaster = LocalToaster.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -350,7 +350,7 @@ fun ChatBubble(
                             if (choose && saves != null) Sheet({ choose = false }) {
                                 SheetItem(saves, Ico.Save) { choose = false; onSave() }
                                 if (copiesPicture) SheetItem("Copy picture", Ico.Copy) { choose = false; onCopyPicture?.invoke() }
-                                if (text.isNotEmpty()) SheetItem("Copy text", Ico.Copy) { choose = false; clipboard.setText(AnnotatedString(text)); toaster.show("Copied") }
+                                if (text.isNotEmpty()) SheetItem("Copy text", Ico.Copy) { choose = false; copyText(context, text); toaster.show("Copied") }
                             }
                         }
                     }
@@ -458,11 +458,11 @@ private fun BubbleMeta(m: Message, theyRead: Long, pinned: Boolean, mine: Boolea
 /** Copies a message's words; the tick shows it worked, then it's back to the copy icon. */
 @Composable
 private fun CopyButton(text: String) {
-    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var copied by rememberCopied()
     Box(
         Modifier.padding(horizontal = 6.dp).size(32.dp).clip(CircleShape).background(colors.panel.copy(alpha = 0.9f))
-            .clickable(onClickLabel = "Copy message") { clipboard.setText(AnnotatedString(text)); copied = true },
+            .clickable(onClickLabel = "Copy message") { copyText(context, text); copied = true },
         contentAlignment = Alignment.Center,
     ) {
         CopyTick(copied, 17.dp, colors.muted)
